@@ -33,6 +33,26 @@ Egresscope 提供原生 **macOS**（SwiftUI + Go 守护进程，区分 Apple Sil
   - `Egresscope-v*-android-universal.apk`（Android 通用版：ARM64 + x86_64）
 - 源码结构、构建指南与 GPL-3.0 协议说明见 [`clients/README.md`](clients/README.md)。
 
+### macOS 首次安装提示「已损坏」或「无法验证开发者」
+
+预构建的 macOS `.dmg` 采用开源自签名（ad-hoc signing），未经 Apple Developer ID 公证，首次从浏览器下载并拖入「应用程序（`/Applications`）」后可能会被 macOS Gatekeeper 拦截，提示 **「"Egresscope" 已损坏，无法打开」** 或 **「无法验证开发者」**。可按以下任一方式修复：
+
+1. **终端一键移除隔离属性（推荐）**：将 `Egresscope.app` 拖入 `/Applications` 后，打开「终端」执行：
+
+   ```bash
+   xattr -cr /Applications/Egresscope.app
+   ```
+
+   如移除隔离属性后仍提示签名异常，可在本地补充执行一次 ad-hoc 重签：
+
+   ```bash
+   codesign --force --deep --sign - /Applications/Egresscope.app
+   ```
+
+2. **通过系统设置放行**（仅提示「无法验证开发者」时适用）：
+   - 先尝试双击打开一次，点击「完成」或「取消」；
+   - 打开 **系统设置 → 隐私与安全性**，滑到「安全性」区域，点击 `Egresscope` 右侧的 **仍要打开**。
+
 ## 统计边界
 
 Egresscope 从 mihomo 控制器读取连接累计计数器。采集器默认每 2 秒观察连接、每 10 秒将完整区间增量原子写入 SQLite；连接结束后仍可查询目标、规则、出口链路与累计字节。

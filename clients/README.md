@@ -21,6 +21,24 @@ Prebuilt binaries are published on [GitHub Releases](https://github.com/Rhythmic
 - **Android (ARM64 slim)**: `Egresscope-v<ver>-android-arm64-v8a.apk` — recommended for modern 64-bit ARM Android phones.
 - **Android (Universal)**: `Egresscope-v<ver>-android-universal.apk` — includes `arm64-v8a` and `x86_64` native libraries.
 
+### macOS First-Launch Gatekeeper Fix
+
+Prebuilt macOS `.dmg` packages use ad-hoc signing (not notarized with a paid Apple Developer ID). On first launch after downloading, macOS Gatekeeper may report **"Egresscope is damaged and can't be opened"** or **"Apple could not verify Egresscope"**:
+
+1. **Recommended (Terminal)** — drag `Egresscope.app` into `/Applications`, then clear the download quarantine attribute:
+
+   ```bash
+   xattr -cr /Applications/Egresscope.app
+   ```
+
+   If macOS still refuses to launch, re-apply a local ad-hoc signature:
+
+   ```bash
+   codesign --force --deep --sign - /Applications/Egresscope.app
+   ```
+
+2. **System Settings (GUI)** — when prompted that the developer cannot be verified, open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to `Egresscope`.
+
 ## Building From Source
 
 ### Shared Go Core Tests
