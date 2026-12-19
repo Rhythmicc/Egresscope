@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { Stack, WarningCircle } from "@phosphor-icons/react";
+import { WarningCircle } from "@phosphor-icons/react";
 
 function AuthCard({ title, children }) {
   return (
     <main className="login-screen">
       <section className="login-card">
-        <div className="login-brand"><span className="brand-mark"><Stack weight="fill" /></span><strong>Egresscope</strong></div>
+        <div className="login-brand"><span className="brand-mark"><img src="/favicon.svg" alt="" className="brand-mark-img" /></span><strong>Egresscope</strong></div>
         <div className="login-copy"><h1>{title}</h1></div>
         {children}
       </section>

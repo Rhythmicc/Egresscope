@@ -1,12 +1,30 @@
-# Egresscope
+<p align="center">
+  <img src="docs/assets/icon.png" width="96" height="96" alt="Egresscope" />
+</p>
 
-[![Docker](https://img.shields.io/docker/v/rhythmlian/egresscope?sort=semver&label=Docker)](https://hub.docker.com/r/rhythmlian/egresscope)
-[![Architectures](https://img.shields.io/badge/architectures-amd64%20%7C%20arm64%20%7C%20armv7-4c8bf5)](https://hub.docker.com/r/rhythmlian/egresscope/tags)
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+<h1 align="center">Egresscope</h1>
 
-Egresscope 是一个面向 [mihomo](https://github.com/MetaCubeX/mihomo) 网关的多用户控制面与持久化流量审计系统。它将节点来源、分流规则和策略拓扑解耦，并持续记录设备、目标主机、命中规则与真实出口节点的累计流量。
+<p align="center">
+  <a href="https://hub.docker.com/r/rhythmlian/egresscope"><img src="https://img.shields.io/docker/v/rhythmlian/egresscope?sort=semver&label=Docker" alt="Docker" /></a>
+  <a href="https://hub.docker.com/r/rhythmlian/egresscope/tags"><img src="https://img.shields.io/badge/architectures-amd64%20%7C%20arm64%20%7C%20armv7-4c8bf5" alt="Architectures" /></a>
+  <a href="https://github.com/Rhythmicc/Egresscope/releases"><img src="https://img.shields.io/github/v/release/Rhythmicc/Egresscope?label=Clients" alt="Clients Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2F%20GPL--3.0-blue.svg" alt="License" /></a>
+</p>
 
-> Egresscope is a self-hosted, multi-user control plane for a mihomo gateway, with durable traffic attribution and responsive Web administration.
+Egresscope 是一套围绕 [mihomo](https://github.com/MetaCubeX/mihomo) 构建的跨平台网络代理与流量控制套件，包含**自托管 Docker Web 网关控制面**、**原生 macOS 客户端**与**原生 Android 客户端**。它将节点来源、分流规则和策略拓扑解耦，并在网关端持续记录设备、目标主机、命中规则与真实出口节点的累计流量。
+
+> Egresscope is a multi-platform mihomo control suite spanning a self-hosted Docker Web gateway panel (`clients/docker`) and native macOS/Android clients (`clients/macos`, `clients/android`).
+
+## 客户端与目录结构
+
+所有端形态统一收拢在 [`clients/`](clients/README.md) 目录下，品牌图标与文档资产统一位于 [`docs/assets/`](docs/assets/)：
+
+| 目录 | 形态 | 协议 | 说明 |
+| --- | --- | --- | --- |
+| [`clients/docker`](clients/docker/README.md) | Docker / Web 网关控制面 | [AGPL-3.0](LICENSE) | FastAPI + React/Vite 多用户面板、持久化流量审计与 Docker Compose 部署配置 |
+| [`clients/macos`](clients/macos/README.md) | macOS 原生客户端 | [GPL-3.0](clients/LICENSE) | SwiftUI + `egresscoped` Go 守护进程（Apple Silicon `arm64` 专版 & `universal` 通用版） |
+| [`clients/android`](clients/android) | Android 原生客户端 | [GPL-3.0](clients/LICENSE) | Kotlin + Jetpack Compose + 嵌入式 Go/Mihomo `VpnService`（`arm64-v8a` & `universal`） |
+| [`clients/core`](clients/core) | 共享 Go 内核层 | [GPL-3.0](clients/LICENSE) | macOS 与 Android 共用的订阅解析、规范化路由模板、规则热重载与 Tailscale/Headscale 组网模块 |
 
 ## 核心能力
 
@@ -59,13 +77,13 @@ Egresscope 从 mihomo 控制器读取连接累计计数器。采集器默认每 
 
 Egresscope 不是 TLS 中间人或完整 DPI 系统。对加密连接通常可记录主机名或目标 IP、端口和 mihomo 元数据，但不会看到 HTTPS 请求路径、正文或凭据。采集器启用之前发生的流量也无法追溯。
 
-## 快速部署
+## 快速部署（Docker 网关控制面）
 
-要求：Linux、Docker Compose、`/dev/net/tun`，以及可用的 mihomo 节点与规则配置。
+要求：Linux、Docker Compose、`/dev/net/tun`，以及可用的 mihomo 节点与规则配置。部署文件位于 [`clients/docker/`](clients/docker/README.md)：
 
 ```sh
 git clone https://github.com/Rhythmicc/Egresscope.git
-cd Egresscope
+cd Egresscope/clients/docker
 cp .env.example .env
 mkdir -p runtime/mihomo runtime/panel
 cp deploy/mihomo.example.yaml runtime/mihomo/config.yaml
@@ -107,7 +125,7 @@ rhythmlian/egresscope:mihomo-1.19.29
 | `EGRESSCOPE_SESSION_SECRET` | 至少 32 字符的独立随机会话密钥 |
 | `EGRESSCOPE_ADMIN_PASSWORD` | 首次启动创建管理员；数据库已有用户后不再读取 |
 
-`EGRESSCOPE_SECURE_COOKIE` 默认 `true`，时区默认 `Asia/Shanghai`，连接明细默认保留 30 天，月度与年度汇总不会随明细清理。设备别名格式见 [`devices.example.json`](devices.example.json)。
+`EGRESSCOPE_SECURE_COOKIE` 默认 `true`，时区默认 `Asia/Shanghai`，连接明细默认保留 30 天，月度与年度汇总不会随明细清理。设备别名格式见 [`clients/docker/devices.example.json`](clients/docker/devices.example.json)。
 
 已有 mihomo 实例时，可以只运行 `panel` 服务，并将控制器地址和只读配置挂载指向现有实例。`SSSLAB_*` 环境变量与旧数据库文件名仅作为升级兼容层保留；新部署应使用 `EGRESSCOPE_*`。
 
@@ -144,18 +162,24 @@ docker compose up -d
 
 ## 开发
 
+Docker / Web 控制面位于 `clients/docker`：
+
 ```sh
+cd clients/docker
 npm ci
 npm run dev
 .venv/bin/python -m unittest discover -s tests -v
-npm run test:sites
+npm run test:proxy
 npm run build
 npm audit --audit-level=high
 docker compose config
 ```
 
+原生客户端（macOS / Android / Go 共享内核）的本地编译与测试请见 [`clients/README.md`](clients/README.md)。
+
 架构边界见 [`docs/architecture.md`](docs/architecture.md)，贡献说明见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，版本变化见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## License
 
-[GNU Affero General Public License v3.0 or later](LICENSE)。通过网络向用户提供修改版本时，也必须向这些用户提供对应源代码。
+- [`clients/docker/`](clients/docker)（Docker / Web 网关控制面）：[GNU Affero General Public License v3.0 or later](LICENSE)。通过网络向用户提供修改版本时，也必须向这些用户提供对应源代码。
+- [`clients/core/`](clients/core)、[`clients/macos/`](clients/macos)、[`clients/android/`](clients/android)（原生客户端与共享 Go 内核）：[GNU General Public License v3.0](clients/LICENSE)。

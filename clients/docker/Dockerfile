@@ -6,10 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY index.html vite.config.mjs ./
 COPY public ./public
-COPY .openai ./.openai
 COPY src ./src
-COPY scripts ./scripts
-COPY worker ./worker
 COPY tests ./tests
 RUN npm run build
 

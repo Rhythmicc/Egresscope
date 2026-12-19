@@ -1,14 +1,14 @@
 # Egresscope architecture
 
-Egresscope is a single-node gateway appliance. The architecture should optimize for clear ownership,
+Egresscope's Docker/Web gateway control plane (under `clients/docker/`) is a single-node gateway appliance. The architecture should optimize for clear ownership,
 testability, and safe migrations before it optimizes for horizontal scale.
 
 ## Boundaries
 
-### Server
+### Server (`clients/docker/server/`)
 
 The FastAPI application is the composition root. It may create services and bind routes, but domain
-logic should live outside `server/main.py`.
+logic should live outside `clients/docker/server/main.py`.
 
 | Boundary | Responsibility | Must not own |
 | --- | --- | --- |
@@ -22,10 +22,10 @@ logic should live outside `server/main.py`.
 | `gateway/` | runtime accounting and operational events | generic traffic queries |
 | `api/` | route modules and dependency wiring | SQL and controller implementation details |
 
-`server/main.py` remains a compatibility composition root while these areas move incrementally. Public
+`clients/docker/server/main.py` remains a compatibility composition root while these areas move incrementally. Public
 helpers imported by existing tests must be re-exported until their callers migrate.
 
-### Web
+### Web (`clients/docker/src/`)
 
 The Web application has four layers:
 

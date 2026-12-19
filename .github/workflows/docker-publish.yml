@@ -3,12 +3,7 @@ name: Publish multi-architecture images
 on:
   pull_request:
     paths:
-      - Dockerfile
-      - Dockerfile.mihomo
-      - requirements.lock
-      - package-lock.json
-      - server/**
-      - src/**
+      - clients/docker/**
       - .github/workflows/docker-publish.yml
   push:
     branches:
@@ -47,8 +42,8 @@ jobs:
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: Dockerfile
+          context: clients/docker
+          file: clients/docker/Dockerfile
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -72,8 +67,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: Dockerfile.mihomo
+          context: clients/docker
+          file: clients/docker/Dockerfile.mihomo
           platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ env.IMAGE_NAME }}:mihomo-1.19.29

@@ -1,16 +1,23 @@
-# Egresscope Clients (macOS & Android)
+<p align="center">
+  <img src="../docs/assets/icon.png" width="64" height="64" alt="Egresscope" />
+</p>
 
-Native desktop and mobile clients for Egresscope, sharing a unified Go core ([`clients/core`](core)) for subscription management, canonical routing templates, custom rules & rule-sets with instant hot-reload/rollback, GeoIP, and built-in Tailscale / Headscale (`tsnet`) mesh coexistence.
+<h1 align="center">Egresscope Clients</h1>
 
-> **License**: All client source code under `clients/` is licensed under the **GNU General Public License v3.0 ([`clients/LICENSE`](LICENSE))** for full compatibility with the embedded [Mihomo](https://github.com/MetaCubeX/mihomo) core.
+All Egresscope client distributions live under `clients/`: the self-hosted **Docker / Web gateway control plane** (`clients/docker`) and the native **macOS** & **Android** desktop/mobile clients sharing a unified Go core ([`clients/core`](core)) for subscription management, canonical routing templates, custom rules & rule-sets with instant hot-reload/rollback, GeoIP, and built-in Tailscale / Headscale (`tsnet`) mesh coexistence.
+
+> **Licenses**:
+> - [`clients/docker/`](docker) is licensed under the **GNU Affero General Public License v3.0 or later ([`../LICENSE`](../LICENSE))**.
+> - Native clients and shared Go core (`core/`, `macos/`, `android/`) are licensed under the **GNU General Public License v3.0 ([`clients/LICENSE`](LICENSE))** for full compatibility with the embedded [Mihomo](https://github.com/MetaCubeX/mihomo) core.
 
 ## Directory Layout
 
-| Directory | Description |
-| --- | --- |
-| [`clients/core`](core) | Shared Go packages (`config`, `profile`, `tailscale`, `core`, `api`, `sysproxy`, `service`) used by both macOS and Android |
-| [`clients/macos`](macos) | Native macOS SwiftUI client + `egresscoped` Go supervisor daemon (Apple Silicon `arm64` & `universal` builds, macOS 14+) |
-| [`clients/android`](android) | Native Android Kotlin + Jetpack Compose client + NDK-compiled embedded Mihomo/tsnet core (`libegresscope.so`) over `VpnService` (Android 7.0+ / API 24+) |
+| Directory | License | Description |
+| --- | --- | --- |
+| [`clients/docker`](docker) | AGPL-3.0 | Self-hosted Docker Compose + FastAPI + React/Vite Web control plane and persistent traffic audit gateway |
+| [`clients/core`](core) | GPL-3.0 | Shared Go packages (`config`, `profile`, `tailscale`, `core`, `api`, `sysproxy`, `service`) used by both macOS and Android |
+| [`clients/macos`](macos) | GPL-3.0 | Native macOS SwiftUI client + `egresscoped` Go supervisor daemon (Apple Silicon `arm64` & `universal` builds, macOS 14+) |
+| [`clients/android`](android) | GPL-3.0 | Native Android Kotlin + Jetpack Compose client + NDK-compiled embedded Mihomo/tsnet core (`libegresscope.so`) over `VpnService` (Android 7.0+ / API 24+) |
 
 ## Release Artifacts
 
@@ -40,6 +47,19 @@ Prebuilt macOS `.dmg` packages use ad-hoc signing (not notarized with a paid App
 2. **System Settings (GUI)** — when prompted that the developer cannot be verified, open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to `Egresscope`.
 
 ## Building From Source
+
+### Docker / Web Gateway Control Plane
+
+```bash
+cd clients/docker
+npm ci
+npm run build
+npm run test:proxy
+python3 -m unittest discover -s tests -v
+docker compose config
+```
+
+See [`clients/docker/README.md`](docker/README.md) for deployment and `.env` configuration.
 
 ### Shared Go Core Tests
 

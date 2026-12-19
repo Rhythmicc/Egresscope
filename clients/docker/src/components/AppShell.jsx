@@ -1,4 +1,4 @@
-import { Desktop, Moon, Rows, SignOut, Stack, Sun } from "@phosphor-icons/react";
+import { Desktop, Moon, Rows, SignOut, Sun } from "@phosphor-icons/react";
 import { visiblePages } from "../app/page-map";
 
 function StatusPill({ online }) {
@@ -41,7 +41,7 @@ export function Sidebar({ page, setPage, collapsed, setCollapsed, online, theme,
   return (
     <aside className={`sidebar ${collapsed ? "is-collapsed" : ""}`}>
       <button className="brand" onClick={() => setPage("dashboard")} aria-label="返回状态概览">
-        <span className="brand-mark"><Stack weight="fill" /></span>
+        <span className="brand-mark"><img src="/favicon.svg" alt="" className="brand-mark-img" /></span>
         <span>Egresscope</span>
       </button>
       <nav className="nav-list" aria-label="主导航">

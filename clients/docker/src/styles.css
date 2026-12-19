@@ -108,7 +108,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .sidebar { width: 184px; position: fixed; inset: 0 auto 0 0; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 0 10px 14px; z-index: 20; transition: width .2s ease; }
 .sidebar.is-collapsed { width: 68px; }
 .brand { height: 60px; border: 0; background: transparent; display: flex; align-items: center; gap: 10px; padding: 0 8px; font-size: 15px; font-weight: 700; white-space: nowrap; cursor: pointer; }
-.brand-mark { flex: 0 0 auto; width: 30px; height: 30px; display: grid; place-items: center; color: #fff; background: var(--primary); border-radius: 9px; font-size: 20px; box-shadow: 0 2px 6px color-mix(in srgb, var(--primary) 32%, transparent); }
+.brand-mark { flex: 0 0 auto; width: 30px; height: 30px; display: grid; place-items: center; background: transparent; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
+.brand-mark-img { width: 100%; height: 100%; display: block; }
 .nav-list { min-height: 0; display: grid; gap: 5px; overflow-y: auto; scrollbar-width: none; }
 .nav-list::-webkit-scrollbar { display: none; }
 .nav-item { height: 40px; display: flex; align-items: center; gap: 11px; border: 0; background: transparent; color: var(--muted); border-radius: 8px; padding: 0 12px; cursor: pointer; white-space: nowrap; text-align: left; font-size: 13px; font-weight: 500; transition: color .12s ease, background .12s ease; }

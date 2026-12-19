@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Egresscope">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191D26"/>
+      <stop offset="100%" stop-color="#0D1016"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="14" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#E7ECF3"/>
+      <stop offset="100%" stop-color="#C8D0DC"/>
+    </linearGradient>
+    <radialGradient id="dotGlow" cx="32" cy="32" r="9.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="dotFill" x1="29" y1="28" x2="35" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="url(#bg)" stroke="#272D39" stroke-width="1.2"/>
+  <path d="M 31 15 A 17 17 0 1 0 49 33" fill="none" stroke="url(#ring)" stroke-width="5.2" stroke-linecap="butt"/>
+  <path d="M 36.5 15 L 49 15 L 49 27.5" fill="none" stroke="url(#ring)" stroke-width="5.2" stroke-linecap="butt" stroke-linejoin="miter"/>
+  <circle cx="32" cy="32" r="9.5" fill="url(#dotGlow)"/>
+  <circle cx="32" cy="32" r="4.1" fill="url(#dotFill)"/>
+</svg>
