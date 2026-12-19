@@ -1,0 +1,228 @@
+import AppKit
+import SwiftUI
+
+struct MenuBarView: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.egressForceSolidFallback) private var forceSolidFallback
+    @Environment(\.egressIsOffscreenPreview) private var isOffscreenPreview
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            headerSection
+            if !appState.connected {
+                HStack(spacing: 6) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .foregroundStyle(EgressTheme.destructive)
+                    Text("后台服务已断开")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EgressTheme.primaryText)
+                    Spacer()
+                    Button("重连") {
+                        Task { await appState.reconnectDaemon() }
+                    }
+                    .secondaryGlassButton()
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(EgressTheme.destructive.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            modePickerSection
+            togglesSection
+            if let selector = appState.primarySelectorGroup {
+                quickSelectorSection(selector)
+            }
+            Rectangle()
+                .fill(EgressTheme.divider)
+                .frame(height: 1)
+            footerButtons
+        }
+        .padding(14)
+        .frame(width: 340)
+        .background(EgressTheme.canvas)
+        .onAppear { appState.setMenuBarVisible(true) }
+        .onDisappear { appState.setMenuBarVisible(false) }
+    }
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                AppBrandIcon(size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Egresscope")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(EgressTheme.primaryText)
+                    if let profile = appState.status.activeProfile {
+                        Text(profile.name)
+                            .font(.caption2)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .lineLimit(1)
+                    } else {
+                        Text("未选择配置")
+                            .font(.caption2)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                    }
+                }
+                Spacer()
+                StatusPill(
+                    label: appState.status.privileged ? "Service" : "User",
+                    symbol: appState.status.privileged ? "lock.open.fill" : "person.fill",
+                    tone: appState.status.privileged ? .green : .orange
+                )
+            }
+
+            MenuBarTrafficStrip()
+        }
+    }
+
+    private var modePickerSection: some View {
+        EgressSegmentedControl(
+            title: "出站模式",
+            selection: Binding(
+                get: { appState.status.settings.mode },
+                set: { newMode in Task { await appState.setMode(newMode) } }
+            ),
+            options: [
+                EgressPickerOption("规则", value: "rule"),
+                EgressPickerOption("全局", value: "global"),
+                EgressPickerOption("直连", value: "direct"),
+            ]
+        )
+    }
+
+    private var togglesSection: some View {
+        VStack(spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("系统代理")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(EgressTheme.primaryText)
+                    Text("127.0.0.1:\(String(appState.status.settings.mixedPort))")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(EgressTheme.secondaryText)
+                }
+                Spacer()
+                Toggle("系统代理", isOn: Binding(
+                    get: { appState.status.settings.systemProxy },
+                    set: { enabled in Task { await appState.setSystemProxy(enabled) } }
+                ))
+                .toggleStyle(.egressSwitch(showsLabel: false))
+            }
+
+            Rectangle()
+                .fill(EgressTheme.divider)
+                .frame(height: 1)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text("TUN 虚拟网卡")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(EgressTheme.primaryText)
+                        if !appState.status.privileged {
+                            Image(systemName: "lock.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Text(appState.status.privileged ? appState.status.settings.tunStack : "未授权")
+                        .font(.caption2)
+                        .foregroundStyle(EgressTheme.secondaryText)
+                }
+                Spacer()
+                Toggle("TUN 虚拟网卡", isOn: Binding(
+                    get: { appState.status.settings.tunEnabled },
+                    set: { enabled in Task { await appState.setTUNEnabled(enabled) } }
+                ))
+                .toggleStyle(.egressSwitch(showsLabel: false))
+            }
+        }
+        .padding(11)
+        .glassPanel(cornerRadius: 14)
+    }
+
+    private func quickSelectorSection(_ group: ProxyNode) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(group.name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(EgressTheme.secondaryText)
+                Spacer()
+                if let now = group.now {
+                    Text(now)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .foregroundStyle(EgressTheme.primaryText)
+                }
+            }
+            if let nodes = group.all, !nodes.isEmpty {
+                EgressMenuPicker(
+                    title: group.name,
+                    selection: Binding(
+                        get: { group.now ?? nodes.first ?? "" },
+                        set: { target in
+                            Task { await appState.selectProxy(group: group.name, node: target) }
+                        }
+                    ),
+                    options: nodes.map { EgressPickerOption($0, value: $0) }
+                )
+            }
+        }
+        .padding(10)
+        .glassPanel(cornerRadius: 12)
+    }
+
+    private var footerButtons: some View {
+        GlassCluster(spacing: 8) {
+            Button {
+                NSApp.setActivationPolicy(.regular)
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label("主界面", systemImage: "macwindow")
+            }
+            .primaryGlassButton()
+
+            Spacer()
+
+            Button {
+                Task { await appState.toggleCoreRunning() }
+            } label: {
+                Text(appState.status.running ? "停止" : "启动")
+            }
+            .secondaryGlassButton()
+
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Image(systemName: "power")
+            }
+            .secondaryGlassButton()
+            .help("退出 Egresscope")
+        }
+        .controlSize(.small)
+    }
+}
+
+private struct MenuBarTrafficStrip: View {
+    @EnvironmentObject private var telemetry: TelemetryStore
+
+    var body: some View {
+        HStack {
+            Label(ByteFormat.rate(telemetry.traffic.down), systemImage: "arrow.down")
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(EgressTheme.accentText)
+                .contentTransition(.numericText())
+            Spacer()
+            Label(ByteFormat.rate(telemetry.traffic.up), systemImage: "arrow.up")
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(EgressTheme.teal)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .glassPanel(cornerRadius: 10)
+    }
+}

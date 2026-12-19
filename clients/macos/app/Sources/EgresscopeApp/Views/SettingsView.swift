@@ -1,0 +1,415 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SettingsView: View {
+    @EnvironmentObject private var appState: AppState
+    @FocusState private var focusedField: SettingsField?
+    @State private var draftPort: String = "7890"
+    @State private var draftController: String = "127.0.0.1:9090"
+    @State private var draftAllowLan: Bool = false
+    @State private var draftLogLevel: String = "info"
+    @State private var draftTunStack: String = "mixed"
+    @State private var synced: Bool = false
+
+    private enum SettingsField { case port, controller }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                serviceModeCard
+                networkTakeoverCard
+                coreConfigCard
+                geoIPCard
+                runtimeInfoCard
+            }
+            .padding(.top, 6)
+            .frame(maxWidth: EgressTheme.contentWidth)
+            .padding(.horizontal, EgressTheme.inset)
+            .padding(.bottom, EgressTheme.inset)
+            .frame(maxWidth: .infinity)
+        }
+        .egressScrollEdgeEffect()
+        .onAppear { syncDraftFromState() }
+        .onChange(of: appState.status.settings) { _, _ in
+            syncDraftFromState()
+        }
+    }
+
+    private var serviceModeCard: some View {
+        WorkspaceCard(inset: 20, radius: 20) {
+            HStack(alignment: .center, spacing: 12) {
+                FeatureIcon(
+                    symbol: appState.status.privileged ? "lock.open.fill" : "lock.shield",
+                    tone: appState.status.privileged ? .green : .orange,
+                    size: 40
+                )
+                Text("Service Mode")
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(EgressTheme.primaryText)
+                StatusPill(
+                    label: appState.status.privileged ? "已授权" : "未授权",
+                    symbol: appState.status.privileged ? "checkmark.circle.fill" : "exclamationmark.circle",
+                    tone: appState.status.privileged ? .green : .orange
+                )
+
+                Spacer(minLength: 10)
+
+                GlassCluster(spacing: 8) {
+                    if appState.status.privileged || appState.status.serviceInstalled {
+                        Button("卸载服务") {
+                            Task { await appState.uninstallServiceMode() }
+                        }
+                        .secondaryGlassButton(destructive: true)
+                    }
+                    if !appState.status.privileged {
+                        Button("安装服务") {
+                            Task { await appState.installServiceMode(enableTUNAfterward: false) }
+                        }
+                        .primaryGlassButton()
+                    }
+                }
+            }
+        }
+    }
+
+    private var networkTakeoverCard: some View {
+        WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeading(title: "流量接管")
+
+                settingRow("系统代理") {
+                    Toggle("系统代理", isOn: Binding(
+                        get: { appState.status.settings.systemProxy },
+                        set: { enabled in Task { await appState.setSystemProxy(enabled) } }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
+                }
+
+                if !appState.status.sysproxyServices.isEmpty {
+                    settingRow("生效网卡") {
+                        Text(appState.status.sysproxyServices.joined(separator: "、"))
+                            .font(.subheadline)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("TUN 虚拟网卡") {
+                    HStack(spacing: 8) {
+                        if !appState.status.privileged {
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        Toggle("TUN 虚拟网卡", isOn: Binding(
+                            get: { appState.status.settings.tunEnabled },
+                            set: { enabled in Task { await appState.setTUNEnabled(enabled) } }
+                        ))
+                        .toggleStyle(.egressSwitch(showsLabel: false))
+                    }
+                }
+
+                settingRow("协议栈") {
+                    EgressMenuPicker(
+                        title: "协议栈",
+                        selection: $draftTunStack,
+                        options: [
+                            EgressPickerOption("Mixed", value: "mixed"),
+                            EgressPickerOption("System", value: "system"),
+                            EgressPickerOption("gVisor", value: "gvisor"),
+                        ]
+                    )
+                    .frame(width: 170)
+                }
+
+                settingRow("网卡状态") {
+                    StatusPill(
+                        label: appState.status.tunInterfaceActive ? "utun 活跃" : "未激活",
+                        symbol: appState.status.tunInterfaceActive ? "checkmark.shield.fill" : "shield.slash",
+                        tone: appState.status.tunInterfaceActive ? .green : EgressTheme.secondaryText
+                    )
+                }
+            }
+        }
+    }
+
+    private var coreConfigCard: some View {
+        WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    SectionHeading(title: "内核网络")
+                    Spacer()
+                    GlassCluster(spacing: 8) {
+                        Button(appState.status.running ? "停止" : "启动") {
+                            Task { await appState.toggleCoreRunning() }
+                        }
+                        .secondaryGlassButton()
+                        .disabled(!appState.connected)
+
+                        Button("应用") {
+                            Task { await commitDraftSettings() }
+                        }
+                        .primaryGlassButton()
+                        .disabled(!appState.connected)
+                    }
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("混合端口") {
+                    egressTextField("7890", text: $draftPort, field: .port)
+                        .frame(width: 120)
+                }
+
+                settingRow("局域网共享") {
+                    Toggle("局域网共享", isOn: $draftAllowLan)
+                        .toggleStyle(.egressSwitch(showsLabel: false))
+                }
+
+                settingRow("控制器地址") {
+                    egressTextField("127.0.0.1:9090", text: $draftController, field: .controller)
+                        .frame(width: 210)
+                }
+
+                settingRow("日志级别") {
+                    EgressMenuPicker(
+                        title: "日志级别",
+                        selection: $draftLogLevel,
+                        options: [
+                            EgressPickerOption("Silent", value: "silent"),
+                            EgressPickerOption("Error", value: "error"),
+                            EgressPickerOption("Warning", value: "warning"),
+                            EgressPickerOption("Info", value: "info"),
+                            EgressPickerOption("Debug", value: "debug"),
+                        ]
+                    )
+                    .frame(width: 150)
+                }
+            }
+        }
+    }
+
+    private static let geoDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return df
+    }()
+
+    private var geoIPCard: some View {
+        let geoip = appState.status.geoip
+        return WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    SectionHeading(title: "GeoIP 数据库")
+                    StatusPill(
+                        label: geoip.available ? "已就绪" : "未安装",
+                        symbol: geoip.available ? "checkmark.circle.fill" : "exclamationmark.circle",
+                        tone: geoip.available ? .green : .orange
+                    )
+                    Spacer(minLength: 10)
+                    GlassCluster(spacing: 8) {
+                        Button("导入") {
+                            openGeoIPPicker()
+                        }
+                        .secondaryGlassButton()
+                        .disabled(!appState.connected || appState.updatingGeoIP)
+
+                        Button {
+                            Task { await appState.updateGeoIP() }
+                        } label: {
+                            if appState.updatingGeoIP {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .frame(width: 28)
+                            } else {
+                                Text("更新")
+                            }
+                        }
+                        .primaryGlassButton()
+                        .disabled(!appState.connected || appState.updatingGeoIP)
+                    }
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("数据文件") {
+                    HStack(spacing: 8) {
+                        Text(geoip.available ? "\(geoip.fileName) · \(ByteCountFormatter.string(fromByteCount: geoip.size, countStyle: .file))" : "未安装")
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                        if geoip.available, !geoip.path.isEmpty {
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: geoip.path)])
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .secondaryGlassButton()
+                            .controlSize(.small)
+                            .help("在 Finder 中显示")
+                        }
+                    }
+                }
+
+                settingRow("更新时间") {
+                    Text(geoip.updatedAt.map { Self.geoDateFormatter.string(from: $0) } ?? "-")
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(EgressTheme.secondaryText)
+                }
+
+                settingRow("自动更新") {
+                    Toggle("自动更新", isOn: Binding(
+                        get: { appState.status.settings.geoAutoUpdate },
+                        set: { enabled in Task { await appState.setGeoAutoUpdate(enabled) } }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
+                    .disabled(!appState.connected)
+                }
+
+                if appState.status.settings.geoAutoUpdate {
+                    settingRow("更新周期") {
+                        let interval = appState.status.settings.geoUpdateInterval
+                        let options: [EgressPickerOption<Int>] = {
+                            var items = [
+                                EgressPickerOption("12 小时", value: 12),
+                                EgressPickerOption("24 小时", value: 24),
+                                EgressPickerOption("72 小时", value: 72),
+                                EgressPickerOption("7 天", value: 168),
+                            ]
+                            if ![12, 24, 72, 168].contains(interval) {
+                                items.append(EgressPickerOption("\(interval) 小时", value: interval))
+                            }
+                            return items
+                        }()
+                        EgressMenuPicker(
+                            title: "更新周期",
+                            selection: Binding(
+                                get: { interval },
+                                set: { hours in Task { await appState.setGeoUpdateInterval(hours) } }
+                            ),
+                            options: options
+                        )
+                        .frame(width: 150)
+                        .disabled(!appState.connected)
+                    }
+                }
+            }
+        }
+    }
+
+    private func openGeoIPPicker() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "选择 GeoIP 数据库"
+        var types: [UTType] = [UTType(filenameExtension: "metadb"), UTType(filenameExtension: "mmdb")].compactMap { $0 }
+        if types.isEmpty {
+            types = [.data]
+        }
+        panel.allowedContentTypes = types
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await appState.importGeoIP(fileURL: url) }
+        }
+    }
+
+    private var runtimeInfoCard: some View {
+        WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeading(title: "运行信息")
+
+                settingRow("数据目录") {
+                    HStack(spacing: 8) {
+                        Text(appState.dataDir)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: appState.dataDir)])
+                        } label: {
+                            Image(systemName: "folder")
+                        }
+                        .secondaryGlassButton()
+                        .controlSize(.small)
+                        .help("在 Finder 中显示")
+                    }
+                }
+
+                settingRow("进程") {
+                    Text("Daemon \(appState.status.daemonPid) · Mihomo \(appState.status.corePid) · \(appState.status.coreVersion.isEmpty ? "-" : appState.status.coreVersion)")
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(EgressTheme.secondaryText)
+                }
+            }
+        }
+    }
+
+    private func egressTextField(_ placeholder: String, text: Binding<String>, field: SettingsField) -> some View {
+        let isFocused = focusedField == field
+        return TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13.5, design: .monospaced))
+            .foregroundStyle(EgressTheme.primaryText)
+            .focused($focusedField, equals: field)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(EgressTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isFocused ? EgressTheme.accent : EgressTheme.controlBorder, lineWidth: isFocused ? 1.5 : 1)
+            }
+            .accessibilityLabel(placeholder)
+    }
+
+    private func settingRow<Trailing: View>(_ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(EgressTheme.primaryText)
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 13))
+                        .foregroundStyle(EgressTheme.secondaryText)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+    }
+
+    private func syncDraftFromState() {
+        let s = appState.status.settings
+        draftPort = "\(s.mixedPort)"
+        draftController = s.controllerAddr
+        draftAllowLan = s.allowLan
+        draftLogLevel = s.logLevel
+        draftTunStack = s.tunStack
+        synced = true
+    }
+
+    private func commitDraftSettings() async {
+        guard synced else { return }
+        var next = appState.status.settings
+        if let port = Int(draftPort.trimmingCharacters(in: .whitespaces)), (1...65535).contains(port) {
+            next.mixedPort = port
+        }
+        next.allowLan = draftAllowLan
+        next.logLevel = draftLogLevel
+        next.tunStack = draftTunStack
+        let ctrl = draftController.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ctrl.isEmpty {
+            next.controllerAddr = ctrl
+        }
+        await appState.applySettings(next)
+    }
+}

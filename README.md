@@ -22,6 +22,17 @@ Egresscope 是一个面向 [mihomo](https://github.com/MetaCubeX/mihomo) 网关�
 - 网关设置 → 代理接入：管理员可查看实时 HTTP/SOCKS5 地址、端口、认证账户和免认证来源，或一键复制含 `BASIC_PROXY` 及大小写代理环境变量的终端配置；密码默认隐藏，点击显示或复制时才读取
 - 深浅色主题，以及桌面、平板和手机响应式布局
 
+## 桌面与移动客户端（macOS / Android）
+
+Egresscope 提供原生 **macOS**（SwiftUI + Go 守护进程，区分 Apple Silicon `arm64` 专版与 `universal` 通用版）及 **Android**（Kotlin + Jetpack Compose + 嵌入式 Go/Mihomo `VpnService`）客户端，支持订阅模板统一、自定义规则与规则集热重载、以及内置 Tailscale / Headscale 私有组网共存。
+
+- 下载预构建安装包：前往 [GitHub Releases](https://github.com/Rhythmicc/Egresscope/releases) 获取：
+  - `Egresscope-v*-macos-arm64.dmg`（Apple Silicon M 系列专用精简版）
+  - `Egresscope-v*-macos-universal.dmg`（Apple Silicon + Intel 通用版）
+  - `Egresscope-v*-android-arm64-v8a.apk`（Android ARM64 主流机型精简版）
+  - `Egresscope-v*-android-universal.apk`（Android 通用版：ARM64 + x86_64）
+- 源码结构、构建指南与 GPL-3.0 协议说明见 [`clients/README.md`](clients/README.md)。
+
 ## 统计边界
 
 Egresscope 从 mihomo 控制器读取连接累计计数器。采集器默认每 2 秒观察连接、每 10 秒将完整区间增量原子写入 SQLite；连接结束后仍可查询目标、规则、出口链路与累计字节。

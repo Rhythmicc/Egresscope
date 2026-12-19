@@ -25,3 +25,17 @@ docs/page-map.md
 .coverage
 .audit/
 docs/DEPLOYMENT_HANDOFF.md
+
+# Desktop & Mobile Clients (macOS / Android)
+clients/macos/build/
+clients/macos/dist/
+clients/macos/app/.build/
+clients/android/.gradle/
+clients/android/build/
+clients/android/app/build/
+clients/android/dist/
+clients/android/local.properties
+clients/android/app/src/main/jniLibs/
+clients/android/app/src/main/assets/geoip.metadb
+*.keystore
+*.jks

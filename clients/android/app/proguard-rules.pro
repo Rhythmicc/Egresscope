@@ -1,0 +1,4 @@
+-keep class com.egresscope.android.core.NativeBridge { *; }
+-keep interface com.egresscope.android.core.SocketProtector { *; }
+-keep class * implements com.egresscope.android.core.SocketProtector { *; }
+-keepattributes Signature, InnerClasses, EnclosingMethod

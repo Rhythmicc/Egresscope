@@ -1,0 +1,1206 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftUI
+
+@MainActor
+final class TelemetryStore: ObservableObject {
+    @Published var traffic: TrafficSample = TrafficSample(up: 0, down: 0, timestamp: Date())
+    @Published var trafficHistory: [TrafficSample] = []
+    @Published var memory: Int64 = 0
+    @Published var uploadTotal: Int64 = 0
+    @Published var downloadTotal: Int64 = 0
+    @Published var activeConnections: Int = 0
+
+    func apply(from status: DaemonStatus) {
+        if traffic != status.traffic { traffic = status.traffic }
+        if trafficHistory != status.trafficHistory { trafficHistory = status.trafficHistory }
+        if memory != status.memory { memory = status.memory }
+        if uploadTotal != status.uploadTotal { uploadTotal = status.uploadTotal }
+        if downloadTotal != status.downloadTotal { downloadTotal = status.downloadTotal }
+        if activeConnections != status.activeConnections { activeConnections = status.activeConnections }
+    }
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var selectedTab: SidebarTab = .overview
+    @Published var connected: Bool = false
+    @Published var status: DaemonStatus = .empty
+    @Published var profiles: [Profile] = []
+    @Published var activeProfileId: String = ""
+    @Published var proxies: [String: ProxyNode] = [:]
+    @Published private(set) var sortedProxyGroups: [ProxyNode] = []
+    @Published var groupDelays: [String: Int] = [:]
+    @Published var connections: ConnectionsSnapshot = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
+    @Published var logs: [LogEntry] = []
+    @Published var rulesWorkspace: RulesWorkspace = .empty
+
+    @Published var busyMessage: String?
+    @Published var errorBanner: String?
+    @Published var toastMessage: String?
+    @Published var showServiceInstallPrompt: Bool = false
+    @Published var testingLatencyGroup: String?
+    @Published var updatingGeoIP: Bool = false
+    @Published var appMemoryBytes: Int64 = 0
+    @Published var probingServices: Bool = false
+    @Published var refreshingEgress: Bool = false
+    @Published var switchingExitNode: Bool = false
+    @Published var refreshingRuleSets: Bool = false
+
+    let telemetry = TelemetryStore()
+    let client = DaemonClient()
+    let dataDir: String
+    let ipcPort: Int
+
+    private var spawnedDaemon: Process?
+    private var pollingTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
+    private var bootstrapping: Bool = false
+    private let previewMode: Bool
+    private var isMenuBarVisible: Bool = false
+
+    init() {
+        let env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        if let customDir = env["EGRESSCOPE_DATA_DIR"], !customDir.isEmpty {
+            self.dataDir = customDir
+        } else {
+            self.dataDir = home.appendingPathComponent("Library/Application Support/Egresscope").path
+        }
+        if let customPort = env["EGRESSCOPE_IPC_PORT"].flatMap(Int.init), (1...65535).contains(customPort) {
+            self.ipcPort = customPort
+        } else {
+            self.ipcPort = 19098
+        }
+        self.previewMode = false
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.cleanupOnAppExit()
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.previewMode, self.connected else { return }
+                await self.pollTick(tick: 0)
+            }
+        }
+    }
+
+    init(
+        previewTab: SidebarTab = .overview,
+        connected: Bool = true,
+        status: DaemonStatus,
+        profiles: [Profile] = [],
+        activeProfileId: String = "",
+        proxies: [String: ProxyNode] = [:],
+        groupDelays: [String: Int] = [:],
+        connections: ConnectionsSnapshot = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: []),
+        logs: [LogEntry] = [],
+        rulesWorkspace: RulesWorkspace = .empty,
+        errorBanner: String? = nil,
+        appMemoryBytes: Int64 = 96 * 1024 * 1024
+    ) {
+        self.dataDir = "/tmp/egresscope-preview"
+        self.ipcPort = 19098
+        self.previewMode = true
+        self.selectedTab = previewTab
+        self.connected = connected
+        self.status = status
+        self.profiles = profiles
+        self.activeProfileId = activeProfileId
+        self.proxies = proxies
+        self.groupDelays = groupDelays
+        self.connections = connections
+        self.logs = logs
+        self.rulesWorkspace = rulesWorkspace
+        self.errorBanner = errorBanner
+        self.appMemoryBytes = appMemoryBytes
+        self.telemetry.apply(from: status)
+        self.rebuildSortedProxyGroups()
+    }
+
+    var primarySelectorGroup: ProxyNode? {
+        let selectors = sortedProxyGroups.filter { $0.type == "Selector" && $0.name != "GLOBAL" && $0.isGroup }
+        if let main = selectors.first(where: { $0.name == "🚀 节点选择" }) {
+            return main
+        }
+        if let preferred = selectors.first(where: {
+            $0.name.localizedCaseInsensitiveContains("proxy")
+            || $0.name.contains("选择")
+            || $0.name.contains("节点")
+        }) {
+            return preferred
+        }
+        return selectors.first ?? proxies["GLOBAL"]
+    }
+
+    var activeSelectedNodeName: String? {
+        if status.settings.mode == "global" {
+            return proxies["GLOBAL"]?.now
+        }
+        return primarySelectorGroup?.now
+    }
+
+    var activeSelectedNodeDelay: Int? {
+        guard let node = activeSelectedNodeName else { return nil }
+        return groupDelays[node] ?? proxies[node]?.latestDelay
+    }
+
+    var activeNodeUnreachable: Bool {
+        guard status.running, let delay = activeSelectedNodeDelay else { return false }
+        return delay <= 0
+    }
+
+    var activeConnectionCount: Int {
+        max(telemetry.activeConnections, connections.connections.count)
+    }
+
+    func setMenuBarVisible(_ visible: Bool) {
+        isMenuBarVisible = visible
+        if visible && !previewMode && connected {
+            Task { await pollTick(tick: 0) }
+        }
+    }
+
+    private func rebuildSortedProxyGroups() {
+        let allowedTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance"]
+        let global = proxies["GLOBAL"]
+        let named = proxies.values
+            .filter { $0.name != "GLOBAL" && allowedTypes.contains($0.type) && $0.isGroup }
+            .sorted { Self.groupSortKey($0) < Self.groupSortKey($1) }
+        let next: [ProxyNode]
+        if let global, status.settings.mode == "global" || named.isEmpty {
+            next = [global] + named
+        } else {
+            next = named
+        }
+        if sortedProxyGroups != next {
+            sortedProxyGroups = next
+        }
+    }
+
+    private static let regionOrder: [String] = [
+        "🇺🇸 美国", "🇯🇵 日本", "🇭🇰 香港", "🇸🇬 新加坡", "🇬🇧 英国", "🇨🇳 台湾",
+        "🇩🇪 德国", "🇰🇷 韩国", "🇫🇷 法国", "🇨🇦 加拿大", "🇦🇺 澳大利亚", "🇳🇱 荷兰"
+    ]
+
+    private static let serviceOrder: [String] = [
+        "💬 Ai平台", "🌍 国外媒体", "📹 油管视频", "🎥 奈飞视频", "📲 电报信息",
+        "🍎 苹果服务", "Ⓜ️ 微软服务", "Ⓜ️ 微软Bing", "Ⓜ️ 微软云盘", "🎮 游戏平台",
+        "📺 哔哩哔哩", "📺 巴哈姆特", "🌏 国内媒体", "📢 谷歌FCM"
+    ]
+
+    private static let utilityOrder: [String] = [
+        "🎯 全球直连", "🛑 全球拦截", "🍃 应用净化", "🐟 漏网之鱼"
+    ]
+
+    private static func groupSortKey(_ node: ProxyNode) -> (Int, Int, String) {
+        let name = node.name
+        if name == "🚀 节点选择" { return (0, 0, name) }
+        if name == "🔧 手动切换" { return (0, 1, name) }
+        if name == "🌐 Tailscale" { return (0, 2, name) }
+        if name.hasSuffix("最佳") || name.hasSuffix("智能")
+            || node.type == "URLTest" || node.type == "LoadBalance" || node.type == "Fallback" {
+            let base = name.replacingOccurrences(of: "最佳", with: "").replacingOccurrences(of: "智能", with: "")
+            let regRank = regionRank(base)
+            let subRank = name.hasSuffix("智能") ? 1 : 0
+            return (4, regRank * 2 + subRank, name)
+        }
+        if let idx = serviceOrder.firstIndex(of: name) {
+            return (2, idx, name)
+        }
+        if let idx = utilityOrder.firstIndex(of: name) {
+            return (3, idx, name)
+        }
+        return (1, regionRank(name), name)
+    }
+
+    private static func regionRank(_ name: String) -> Int {
+        if let idx = regionOrder.firstIndex(of: name) {
+            return idx
+        }
+        if name == "🌐 其他" {
+            return 10_000
+        }
+        return 5_000
+    }
+
+    private func applyStatus(_ next: DaemonStatus) {
+        telemetry.apply(from: next)
+        let modeChanged = status.settings.mode != next.settings.mode
+        if !Self.isStructurallyEqual(status, next) {
+            status = next
+            if modeChanged {
+                rebuildSortedProxyGroups()
+            }
+        }
+    }
+
+    private static func isStructurallyEqual(_ lhs: DaemonStatus, _ rhs: DaemonStatus) -> Bool {
+        lhs.running == rhs.running
+            && lhs.mode == rhs.mode
+            && lhs.privileged == rhs.privileged
+            && lhs.serviceInstalled == rhs.serviceInstalled
+            && lhs.serviceLoaded == rhs.serviceLoaded
+            && lhs.daemonPid == rhs.daemonPid
+            && lhs.corePid == rhs.corePid
+            && lhs.coreVersion == rhs.coreVersion
+            && lhs.lastError == rhs.lastError
+            && lhs.settings == rhs.settings
+            && lhs.activeProfile == rhs.activeProfile
+            && lhs.sysproxyServices == rhs.sysproxyServices
+            && lhs.tunInterfaceActive == rhs.tunInterfaceActive
+            && lhs.geoip == rhs.geoip
+            && lhs.coreStartedAt == rhs.coreStartedAt
+            && lhs.lanIp == rhs.lanIp
+            && lhs.tailscale == rhs.tailscale
+            && lhs.rulesSummary == rhs.rulesSummary
+            && lhs.egress == rhs.egress
+            && lhs.services == rhs.services
+    }
+
+    private static func currentAppResidentMemory() -> Int64 {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+        let kerr: kern_return_t = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard kerr == KERN_SUCCESS else { return 0 }
+        return Int64(info.resident_size)
+    }
+
+    func start() {
+        guard !previewMode, pollingTask == nil else { return }
+        Task {
+            await connectOrStartDaemon()
+            startPollingLoop()
+        }
+    }
+
+    func cleanupOnAppExit() {
+        pollingTask?.cancel()
+        pollingTask = nil
+        if let proc = spawnedDaemon, proc.isRunning {
+            proc.terminate()
+        }
+        spawnedDaemon = nil
+    }
+
+    func connectOrStartDaemon() async {
+        guard !bootstrapping else { return }
+        bootstrapping = true
+        defer { bootstrapping = false }
+
+        if await tryAttachRunningDaemon() {
+            await refreshAll()
+            return
+        }
+
+        do {
+            try spawnUserDaemon()
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(120))
+                if await tryAttachRunningDaemon() {
+                    await refreshAll()
+                    errorBanner = nil
+                    return
+                }
+            }
+            errorBanner = "无法连接到后台守护进程（等待 runtime.json 超时）"
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func tryAttachRunningDaemon() async -> Bool {
+        let runtimePath = URL(fileURLWithPath: dataDir).appendingPathComponent("runtime.json")
+        guard let data = try? Data(contentsOf: runtimePath),
+              let runtime = try? DaemonClient.decodeRuntime(from: data) else {
+            return false
+        }
+        do {
+            let health = try await client.checkHealth(ipcAddr: runtime.ipcAddr)
+            guard health.ok else { return false }
+            client.configure(ipcAddr: runtime.ipcAddr, token: runtime.ipcToken)
+            connected = true
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func resolvedDaemonBinary() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        if let exeURL = Bundle.main.executableURL {
+            candidates.append(exeURL.deletingLastPathComponent().appendingPathComponent("egresscoped"))
+        }
+        if let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent() as URL? {
+            candidates.append(bundleParent.appendingPathComponent("egresscoped"))
+        }
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build/egresscoped"))
+
+        for url in candidates where fm.isExecutableFile(atPath: url.path) {
+            return url
+        }
+        return nil
+    }
+
+    private func resolvedCoreDirectory() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        if let resURL = Bundle.main.resourceURL {
+            candidates.append(resURL.appendingPathComponent("core"))
+        }
+        if let exeURL = Bundle.main.executableURL {
+            candidates.append(exeURL.deletingLastPathComponent().appendingPathComponent("core"))
+        }
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build/core"))
+
+        for url in candidates where fm.isExecutableFile(atPath: url.appendingPathComponent("mihomo").path) {
+            return url
+        }
+        return nil
+    }
+
+    private func spawnUserDaemon() throws {
+        guard let daemonURL = resolvedDaemonBinary() else {
+            throw NSError(
+                domain: "Egresscope",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "未找到 egresscoped 守护进程二进制文件（请使用 make bundle 打包运行）"]
+            )
+        }
+
+        let proc = Process()
+        proc.executableURL = daemonURL
+        var args = ["-mode", "user", "-data-dir", dataDir, "-ipc-port", "\(ipcPort)"]
+        if let coreDir = resolvedCoreDirectory() {
+            args.append(contentsOf: ["-core-dir", coreDir.path])
+        }
+        proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        spawnedDaemon = proc
+    }
+
+    private var isForegroundOrVisible: Bool {
+        if isMenuBarVisible || NSApp.isActive {
+            return true
+        }
+        return NSApp.windows.contains { win in
+            win.isVisible && !win.isMiniaturized && !win.className.contains("StatusBar")
+        }
+    }
+
+    private func startPollingLoop() {
+        pollingTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.pollTick(tick: tick)
+                tick += 1
+                let delayMs = self.isForegroundOrVisible ? 1000 : 5000
+                try? await Task.sleep(for: .milliseconds(delayMs))
+            }
+        }
+    }
+
+    private func pollTick(tick: Int) async {
+        if !connected {
+            if await tryAttachRunningDaemon() {
+                await refreshAll()
+            } else if spawnedDaemon == nil || spawnedDaemon?.isRunning == false {
+                await connectOrStartDaemon()
+            }
+            return
+        }
+
+        do {
+            let nextStatus = try await client.getStatus()
+            applyStatus(nextStatus)
+            let rss = Self.currentAppResidentMemory()
+            if abs(rss - appMemoryBytes) > 512 * 1024 || appMemoryBytes == 0 {
+                appMemoryBytes = rss
+            }
+            if !nextStatus.lastError.isEmpty && errorBanner != nextStatus.lastError {
+                self.errorBanner = nextStatus.lastError
+            }
+            if tick % 4 == 0 {
+                await refreshProfiles()
+            }
+            if nextStatus.running {
+                if selectedTab == .proxies || selectedTab == .overview || isMenuBarVisible || tick % 4 == 0 {
+                    await refreshProxies()
+                }
+                if selectedTab == .connections || (selectedTab == .overview && tick % 2 == 0) {
+                    await refreshConnections()
+                }
+            } else {
+                if !proxies.isEmpty {
+                    self.proxies = [:]
+                    rebuildSortedProxyGroups()
+                }
+                if !connections.connections.isEmpty || connections.downloadTotal != 0 || connections.uploadTotal != 0 || connections.memory != 0 {
+                    self.connections = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
+                }
+            }
+            if selectedTab == .logs {
+                await refreshLogs()
+            }
+            if selectedTab == .rules && tick % 4 == 0 {
+                await refreshRules()
+            }
+        } catch {
+            connected = false
+            client.reset()
+        }
+    }
+
+    func refreshAll() async {
+        do {
+            let nextStatus = try await client.getStatus()
+            applyStatus(nextStatus)
+            let rss = Self.currentAppResidentMemory()
+            if abs(rss - appMemoryBytes) > 512 * 1024 || appMemoryBytes == 0 {
+                appMemoryBytes = rss
+            }
+            await refreshProfiles()
+            await refreshRules()
+            if nextStatus.running {
+                await refreshProxies()
+                await refreshConnections()
+            }
+            await refreshLogs()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func refreshProfiles() async {
+        do {
+            let resp = try await client.getProfiles()
+            if self.profiles != resp.profiles {
+                self.profiles = resp.profiles
+            }
+            if self.activeProfileId != resp.activeProfileId {
+                self.activeProfileId = resp.activeProfileId
+            }
+        } catch {
+            // Keep existing list on transient poll failure.
+        }
+    }
+
+    func refreshProxies() async {
+        do {
+            let next = try await client.getProxies()
+            if self.proxies != next {
+                self.proxies = next
+                rebuildSortedProxyGroups()
+            }
+        } catch {
+            // Core may be restarting.
+        }
+    }
+
+    func refreshConnections() async {
+        do {
+            let next = try await client.getConnections()
+            if self.connections != next {
+                self.connections = next
+            }
+        } catch {
+            // Ignore transient error.
+        }
+    }
+
+    func refreshLogs() async {
+        do {
+            let next = try await client.getLogs()
+            if self.logs != next {
+                self.logs = next
+            }
+        } catch {
+            // Ignore transient error.
+        }
+    }
+
+    func toggleCoreRunning() async {
+        busyMessage = status.running ? "正在停止核心..." : "正在启动核心..."
+        defer { busyMessage = nil }
+        do {
+            let next = status.running ? try await client.stopCore() : try await client.startCore()
+            applyStatus(next)
+            errorBanner = nil
+            await refreshProxies()
+        } catch let err as DaemonClientError where err.apiCode == "service_required" {
+            showServiceInstallPrompt = true
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func setSystemProxy(_ enabled: Bool) async {
+        var next = status.settings
+        next.systemProxy = enabled
+        await applySettings(next)
+    }
+
+    func setTUNEnabled(_ enabled: Bool) async {
+        if enabled && !status.privileged {
+            showServiceInstallPrompt = true
+            return
+        }
+        var next = status.settings
+        next.tunEnabled = enabled
+        await applySettings(next)
+    }
+
+    func setMode(_ mode: String) async {
+        var next = status.settings
+        next.mode = mode
+        await applySettings(next)
+    }
+
+    func setAllowLan(_ enabled: Bool) async {
+        var next = status.settings
+        next.allowLan = enabled
+        await applySettings(next)
+    }
+
+    func refreshEgress() async {
+        guard !refreshingEgress, connected else { return }
+        refreshingEgress = true
+        defer { refreshingEgress = false }
+        do {
+            let info = try await client.refreshEgress()
+            var next = status
+            next.egress = info
+            status = next
+        } catch {
+            // Keep cached egress info on transient failure.
+        }
+    }
+
+    func checkServices() async {
+        guard !probingServices, connected else { return }
+        probingServices = true
+        defer { probingServices = false }
+        do {
+            let snap = try await client.checkServices()
+            var next = status
+            next.services = snap
+            status = next
+        } catch {
+            // Keep cached service status on transient failure.
+        }
+    }
+
+    func saveTailscale(_ payload: TailscaleUpdateRequest) async {
+        busyMessage = "正在应用 Tailscale 配置..."
+        defer { busyMessage = nil }
+        do {
+            let next = try await client.updateTailscale(payload)
+            applyStatus(next)
+            await refreshProxies()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func logoutTailscale() async {
+        busyMessage = "正在重置 Tailscale 登录状态..."
+        defer { busyMessage = nil }
+        do {
+            let next = try await client.logoutTailscale()
+            applyStatus(next)
+            await refreshProxies()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func retryTailscaleConnect() async {
+        guard connected else { return }
+        do {
+            let next = try await client.connectTailscale()
+            applyStatus(next)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func requestTailscaleLogin() async {
+        guard connected else { return }
+        do {
+            let next = try await client.requestTailscaleLogin()
+            applyStatus(next)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func setTailscaleExitNode(_ exitNode: String) async {
+        guard connected, !switchingExitNode else { return }
+        switchingExitNode = true
+        defer { switchingExitNode = false }
+        do {
+            let next = try await client.setTailscaleExitNode(exitNode)
+            applyStatus(next)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func pingTailscalePeer(_ addr: String) async -> TailscalePingResult {
+        guard connected else {
+            return TailscalePingResult(target: addr, error: "后台未连接")
+        }
+        do {
+            return try await client.pingTailscalePeer(addr)
+        } catch {
+            return TailscalePingResult(target: addr, error: error.localizedDescription)
+        }
+    }
+
+    func updateProfileTailscale(profile: Profile, upstream: String, disabled: Bool) async {
+        busyMessage = "正在更新 Tailscale 上游..."
+        defer { busyMessage = nil }
+        do {
+            _ = try await client.editProfile(
+                id: profile.id,
+                name: profile.name,
+                tailscaleUpstream: upstream,
+                tailscaleDisabled: disabled
+            )
+            await refreshAll()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func setGeoAutoUpdate(_ enabled: Bool) async {
+        var next = status.settings
+        next.geoAutoUpdate = enabled
+        await applySettings(next)
+    }
+
+    func setGeoUpdateInterval(_ hours: Int) async {
+        var next = status.settings
+        next.geoUpdateInterval = hours
+        await applySettings(next)
+    }
+
+    func updateGeoIP() async {
+        updatingGeoIP = true
+        defer { updatingGeoIP = false }
+        do {
+            _ = try await client.updateGeoIP()
+            await refreshAll()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func importGeoIP(fileURL: URL) async {
+        updatingGeoIP = true
+        defer { updatingGeoIP = false }
+        do {
+            let scoped = fileURL.startAccessingSecurityScopedResource()
+            defer {
+                if scoped {
+                    fileURL.stopAccessingSecurityScopedResource()
+                }
+            }
+            let data = try Data(contentsOf: fileURL)
+            _ = try await client.importGeoIP(data: data)
+            await refreshAll()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func applySettings(_ settings: Settings) async {
+        busyMessage = "正在应用配置..."
+        defer { busyMessage = nil }
+        do {
+            let next = try await client.updateSettings(settings)
+            applyStatus(next)
+            errorBanner = nil
+            if next.running {
+                await refreshProxies()
+            }
+        } catch let err as DaemonClientError where err.apiCode == "service_required" {
+            showServiceInstallPrompt = true
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func importProfile(name: String, url: String, kind: String = "subscription") async throws {
+        busyMessage = "正在拉取订阅并校验节点…"
+        defer { busyMessage = nil }
+        _ = try await client.addProfile(name: name, url: url, kind: kind, activate: true)
+        await refreshAll()
+        errorBanner = nil
+    }
+
+    func importLocalYAML(name: String, yaml: String, kind: String = "local_yaml") async throws {
+        busyMessage = "正在校验并加载本地 YAML…"
+        defer { busyMessage = nil }
+        _ = try await client.addLocalYAMLProfile(name: name, yaml: yaml, kind: kind, activate: true)
+        await refreshAll()
+        errorBanner = nil
+    }
+
+    func editProfile(
+        _ profile: Profile,
+        name: String,
+        url: String? = nil,
+        yaml: String? = nil,
+        tailscaleUpstream: String? = nil,
+        tailscaleDisabled: Bool? = nil
+    ) async throws {
+        let hasURL = !(url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasYAML = !(yaml?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if hasURL {
+            busyMessage = "正在更新订阅链接并校验节点…"
+        } else if hasYAML {
+            busyMessage = "正在校验并更新本地 YAML…"
+        } else {
+            busyMessage = "正在保存配置…"
+        }
+        defer { busyMessage = nil }
+        _ = try await client.editProfile(
+            id: profile.id,
+            name: name,
+            url: url,
+            yaml: yaml,
+            tailscaleUpstream: tailscaleUpstream,
+            tailscaleDisabled: tailscaleDisabled
+        )
+        await refreshAll()
+        errorBanner = nil
+    }
+
+    func reconnectDaemon() async {
+        busyMessage = "正在重连后台守护进程…"
+        defer { busyMessage = nil }
+        await connectOrStartDaemon()
+    }
+
+    func updateProfile(_ profile: Profile) async {
+        busyMessage = "正在更新订阅 \(profile.name)..."
+        defer { busyMessage = nil }
+        do {
+            _ = try await client.updateProfile(id: profile.id)
+            await refreshAll()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func activateProfile(_ profile: Profile) async {
+        busyMessage = "正在切换订阅 \(profile.name)..."
+        defer { busyMessage = nil }
+        do {
+            let next = try await client.activateProfile(id: profile.id)
+            applyStatus(next)
+            await refreshAll()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func deleteProfile(_ profile: Profile) async {
+        busyMessage = "正在删除订阅..."
+        defer { busyMessage = nil }
+        do {
+            let resp = try await client.deleteProfile(id: profile.id)
+            self.profiles = resp.profiles
+            self.activeProfileId = resp.activeProfileId
+            await refreshAll()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func selectProxy(group: String, node: String) async {
+        do {
+            try await client.selectProxy(group: group, target: node)
+            await refreshProxies()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func testGroupLatency(group: String) async {
+        testingLatencyGroup = group
+        defer { testingLatencyGroup = nil }
+        do {
+            let delays = try await client.testGroupDelay(group: group)
+            for (k, v) in delays {
+                groupDelays[k] = v
+            }
+            await refreshProxies()
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func testSingleLatency(node: String) async {
+        do {
+            let delay = try await client.testProxyDelay(name: node)
+            groupDelays[node] = delay
+            await refreshProxies()
+        } catch {
+            groupDelays[node] = -1
+        }
+    }
+
+    func closeAllConnections() async {
+        do {
+            try await client.closeAllConnections()
+            await refreshConnections()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func closeConnection(id: String) async {
+        do {
+            try await client.closeConnection(id: id)
+            await refreshConnections()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    // MARK: - Rules
+
+    func showToast(_ message: String) {
+        toastDismissTask?.cancel()
+        toastMessage = message
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.8))
+            guard !Task.isCancelled else { return }
+            self?.toastMessage = nil
+        }
+    }
+
+    private func applyRulesWorkspace(_ ws: RulesWorkspace) {
+        if rulesWorkspace != ws {
+            rulesWorkspace = ws
+        }
+        if status.rulesSummary != ws.summary {
+            status.rulesSummary = ws.summary
+        }
+    }
+
+    func refreshRules() async {
+        guard connected, !previewMode else { return }
+        do {
+            let ws = try await client.getRules()
+            applyRulesWorkspace(ws)
+        } catch {
+            // Preserve existing workspace on transient failure.
+        }
+    }
+
+    func addCustomRule(content: String, placement: String = "before", note: String = "", enabled: Bool = true) async throws {
+        let ws = try await client.addCustomRule(content: content, placement: placement, note: note, enabled: enabled)
+        applyRulesWorkspace(ws)
+        errorBanner = nil
+        showToast("已添加规则并热重载")
+    }
+
+    func addQuickCustomRule(content: String, note: String = "") async {
+        guard connected else { return }
+        do {
+            try await addCustomRule(content: content, placement: "before", note: note, enabled: true)
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func updateCustomRule(id: String, content: String? = nil, placement: String? = nil, note: String? = nil, enabled: Bool? = nil) async throws {
+        let ws = try await client.updateCustomRule(id: id, content: content, placement: placement, note: note, enabled: enabled)
+        applyRulesWorkspace(ws)
+        errorBanner = nil
+        showToast("规则已更新并生效")
+    }
+
+    func toggleCustomRule(id: String, enabled: Bool) async {
+        guard connected else { return }
+        do {
+            let ws = try await client.updateCustomRule(id: id, enabled: enabled)
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func deleteCustomRule(id: String) async {
+        guard connected else { return }
+        do {
+            let ws = try await client.deleteCustomRule(id: id)
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+            showToast("自定义规则已删除")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func moveCustomRule(id: String, direction: String) async {
+        guard connected else { return }
+        do {
+            let ws = try await client.moveCustomRule(id: id, direction: direction)
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func addRuleSet(name: String, url: String, policy: String, interval: Int, behavior: String, format: String) async throws {
+        let ws = try await client.addRuleSet(name: name, url: url, policy: policy, interval: interval, behavior: behavior, format: format)
+        applyRulesWorkspace(ws)
+        errorBanner = nil
+        showToast("规则集已添加并热重载")
+    }
+
+    func updateRuleSet(
+        id: String,
+        name: String? = nil,
+        url: String? = nil,
+        policy: String? = nil,
+        interval: Int? = nil,
+        behavior: String? = nil,
+        format: String? = nil,
+        enabled: Bool? = nil
+    ) async throws {
+        let ws = try await client.updateRuleSet(id: id, name: name, url: url, policy: policy, interval: interval, behavior: behavior, format: format, enabled: enabled)
+        applyRulesWorkspace(ws)
+        errorBanner = nil
+        if enabled == nil {
+            showToast("规则集已更新并生效")
+        }
+    }
+
+    func toggleRuleSet(id: String, enabled: Bool) async {
+        guard connected else { return }
+        do {
+            let ws = try await client.updateRuleSet(id: id, enabled: enabled)
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func deleteRuleSet(id: String) async {
+        guard connected else { return }
+        do {
+            let ws = try await client.deleteRuleSet(id: id)
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+            showToast("规则集已删除")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func moveRuleSet(id: String, direction: String) async {
+        guard connected else { return }
+        do {
+            let ws = try await client.moveRuleSet(id: id, direction: direction)
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func refreshRuleSets(id: String? = nil) async {
+        guard connected, !refreshingRuleSets else { return }
+        refreshingRuleSets = true
+        defer { refreshingRuleSets = false }
+        do {
+            let count = try await client.refreshRuleSets(id: id)
+            errorBanner = nil
+            showToast(count > 0 ? "已刷新 \(count) 个规则源" : "没有已启用的规则集")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func resetRuleSets() async {
+        guard connected else { return }
+        busyMessage = "正在恢复默认规则集…"
+        defer { busyMessage = nil }
+        do {
+            let ws = try await client.resetRuleSets()
+            applyRulesWorkspace(ws)
+            errorBanner = nil
+            showToast("已恢复默认规则集（自定义规则已保留）")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func installServiceMode(enableTUNAfterward: Bool) async {
+        guard let daemonBin = resolvedDaemonBinary(),
+              let coreDir = resolvedCoreDirectory() else {
+            errorBanner = "找不到 Egresscope 内置核心组件，无法安装 Service Mode"
+            return
+        }
+
+        busyMessage = "正在等待管理员授权安装 Service Mode..."
+        defer { busyMessage = nil }
+
+        do {
+            let scripts = try await client.getServiceScripts(
+                appDaemonBin: daemonBin.path,
+                appCoreDir: coreDir.path,
+                dataDir: dataDir,
+                ownerUID: Int(getuid()),
+                ownerGID: Int(getgid()),
+                ipcPort: ipcPort
+            )
+
+            // Shut down user-mode daemon cleanly before LaunchDaemon binds the IPC port.
+            try? await client.shutdownDaemon()
+            spawnedDaemon?.terminate()
+            spawnedDaemon = nil
+            connected = false
+            client.reset()
+            try? await Task.sleep(for: .milliseconds(250))
+
+            try runAdminShellScript(scripts.installScript)
+
+            busyMessage = "正在等待 Service Mode 后台服务就绪..."
+            for _ in 0..<50 {
+                try? await Task.sleep(for: .milliseconds(150))
+                if await tryAttachRunningDaemon() {
+                    let st = try? await client.getStatus()
+                    if st?.privileged == true {
+                        if let st { applyStatus(st) }
+                        if enableTUNAfterward {
+                            var next = (st ?? self.status).settings
+                            next.tunEnabled = true
+                            let updated = try await client.updateSettings(next)
+                            applyStatus(updated)
+                        }
+                        await refreshAll()
+                        errorBanner = nil
+                        return
+                    }
+                }
+            }
+            errorBanner = "Service Mode 安装完成但等待服务连接超时，请检查 /Library/Logs/egresscope-daemon.err.log"
+        } catch {
+            errorBanner = error.localizedDescription
+            await connectOrStartDaemon()
+        }
+    }
+
+    func uninstallServiceMode() async {
+        busyMessage = "正在卸载 Service Mode..."
+        defer { busyMessage = nil }
+
+        do {
+            if status.settings.tunEnabled || status.settings.systemProxy {
+                var next = status.settings
+                next.tunEnabled = false
+                next.systemProxy = false
+                let updated = try await client.updateSettings(next)
+                applyStatus(updated)
+            }
+
+            let uninstallScript: String
+            if let daemonBin = resolvedDaemonBinary(), let coreDir = resolvedCoreDirectory(),
+               let resp = try? await client.getServiceScripts(
+                appDaemonBin: daemonBin.path,
+                appCoreDir: coreDir.path,
+                dataDir: dataDir,
+                ownerUID: Int(getuid()),
+                ownerGID: Int(getgid())
+               ) {
+                uninstallScript = resp.uninstallScript
+            } else {
+                uninstallScript = """
+                set -e
+                launchctl bootout system/com.egresscope.daemon >/dev/null 2>&1 || true
+                rm -f '/Library/LaunchDaemons/com.egresscope.daemon.plist'
+                rm -rf '/Library/Application Support/Egresscope'
+                """
+            }
+
+            connected = false
+            client.reset()
+            try runAdminShellScript(uninstallScript)
+            try? await Task.sleep(for: .milliseconds(300))
+            await connectOrStartDaemon()
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    private func runAdminShellScript(_ script: String) throws {
+        let tmpFile = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("egresscope-admin-\(UUID().uuidString).sh")
+        try script.write(to: tmpFile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tmpFile.path)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let escapedPath = tmpFile.path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let appleScriptSource = "do shell script \"/bin/bash '\" & \"\(escapedPath)\" & \"'\" with administrator privileges"
+
+        guard let appleScript = NSAppleScript(source: appleScriptSource) else {
+            throw NSError(domain: "Egresscope", code: 2, userInfo: [NSLocalizedDescriptionKey: "无法创建管理员授权脚本"])
+        }
+        var errDict: NSDictionary?
+        appleScript.executeAndReturnError(&errDict)
+        if let errDict {
+            let num = errDict[NSAppleScript.errorNumber] as? Int ?? -1
+            if num == -128 {
+                throw NSError(domain: "Egresscope", code: -128, userInfo: [NSLocalizedDescriptionKey: "已取消管理员授权"])
+            }
+            let msg = (errDict[NSAppleScript.errorMessage] as? String) ?? "管理员授权命令执行失败"
+            throw NSError(domain: "Egresscope", code: num, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+    }
+}

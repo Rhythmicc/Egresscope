@@ -1,0 +1,53 @@
+# Egresscope Clients (macOS & Android)
+
+Native desktop and mobile clients for Egresscope, sharing a unified Go core ([`clients/core`](core)) for subscription management, canonical routing templates, custom rules & rule-sets with instant hot-reload/rollback, GeoIP, and built-in Tailscale / Headscale (`tsnet`) mesh coexistence.
+
+> **License**: All client source code under `clients/` is licensed under the **GNU General Public License v3.0 ([`clients/LICENSE`](LICENSE))** for full compatibility with the embedded [Mihomo](https://github.com/MetaCubeX/mihomo) core.
+
+## Directory Layout
+
+| Directory | Description |
+| --- | --- |
+| [`clients/core`](core) | Shared Go packages (`config`, `profile`, `tailscale`, `core`, `api`, `sysproxy`, `service`) used by both macOS and Android |
+| [`clients/macos`](macos) | Native macOS SwiftUI client + `egresscoped` Go supervisor daemon (Apple Silicon `arm64` & `universal` builds, macOS 14+) |
+| [`clients/android`](android) | Native Android Kotlin + Jetpack Compose client + NDK-compiled embedded Mihomo/tsnet core (`libegresscope.so`) over `VpnService` (Android 7.0+ / API 24+) |
+
+## Release Artifacts
+
+Prebuilt binaries are published on [GitHub Releases](https://github.com/Rhythmicc/Egresscope/releases) under `app-v*` tags:
+
+- **macOS (Apple Silicon slim)**: `Egresscope-v<ver>-macos-arm64.dmg` — native `arm64` only, smaller download for M1/M2/M3/M4+ Macs.
+- **macOS (Universal)**: `Egresscope-v<ver>-macos-universal.dmg` — native `arm64` + `x86_64` (`GOAMD64=v1` compatible Mihomo + `minos 14.0` Go/Swift slices) for both Apple Silicon and Intel Macs.
+- **Android (ARM64 slim)**: `Egresscope-v<ver>-android-arm64-v8a.apk` — recommended for modern 64-bit ARM Android phones.
+- **Android (Universal)**: `Egresscope-v<ver>-android-universal.apk` — includes `arm64-v8a` and `x86_64` native libraries.
+
+## Building From Source
+
+### Shared Go Core Tests
+
+```bash
+cd clients/core
+go test -v ./...
+```
+
+### macOS (`arm64` & `universal` DMGs)
+
+```bash
+cd clients/macos
+make test
+make dmg TARGET_ARCH=arm64      # dist/Egresscope-v0.1.0-macos-arm64.dmg
+make dmg TARGET_ARCH=universal  # dist/Egresscope-v0.1.0-macos-universal.dmg
+# Or build both:
+make dmg-all
+```
+
+### Android (`arm64-v8a` & `universal` APKs)
+
+Requires JDK 17, Go 1.25+, Android SDK (API 35), Build-Tools 35, and Android NDK r27+:
+
+```bash
+cd clients/android
+./scripts/build-apk.sh
+```
+
+Outputs verified release APKs under `clients/android/dist/`.

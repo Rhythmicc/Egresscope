@@ -1,0 +1,268 @@
+package com.egresscope.android.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class TailscaleSettings(
+    val enabled: Boolean = false,
+    val hostname: String = "",
+    val authKeyConfigured: Boolean = false,
+    val controlUrl: String = "",
+    val acceptRoutes: Boolean = true,
+    val acceptDns: Boolean = true,
+    val exitNode: String = "",
+    val exitNodeAllowLan: Boolean = false,
+    val ephemeral: Boolean = false,
+    val defaultUpstream: String = "DIRECT",
+    val extraRoutes: List<String> = emptyList(),
+)
+
+@Serializable
+data class AppSettings(
+    val mode: String = "rule",
+    val mixedPort: Int = 7890,
+    val allowLan: Boolean = false,
+    val systemProxy: Boolean = false,
+    val tunEnabled: Boolean = false,
+    val tunStack: String = "mixed",
+    val logLevel: String = "info",
+    val controllerAddr: String = "127.0.0.1:9090",
+    val geoAutoUpdate: Boolean = true,
+    val geoUpdateInterval: Int = 24,
+    val tailscale: TailscaleSettings = TailscaleSettings(),
+)
+
+@Serializable
+data class GeoIPStatus(
+    val available: Boolean = false,
+    val fileName: String = "geoip.metadb",
+    val path: String = "",
+    val size: Long = 0,
+    val updatedAt: String? = null,
+    val source: String = "",
+)
+
+@Serializable
+data class ProfileItem(
+    val id: String = "",
+    val name: String = "",
+    val sourceType: String = "subscription",
+    val displayUrl: String = "",
+    val nodeCount: Int = 0,
+    val updatedAt: String = "",
+    val uploadBytes: Long = 0,
+    val downloadBytes: Long = 0,
+    val totalBytes: Long = 0,
+    val expireUnix: Long = 0,
+    val tailscaleUpstream: String = "",
+    val tailscaleDisabled: Boolean = false,
+)
+
+@Serializable
+data class TrafficSample(
+    val up: Long = 0,
+    val down: Long = 0,
+)
+
+@Serializable
+data class MeshPeer(
+    val id: String = "",
+    val name: String = "",
+    val dnsName: String = "",
+    val ip: String = "",
+    val os: String = "",
+    val online: Boolean = false,
+    val active: Boolean = false,
+    val isSelf: Boolean = false,
+    val exitNode: Boolean = false,
+    val exitNodeOption: Boolean = false,
+    val relay: String = "",
+    val curAddr: String = "",
+)
+
+@Serializable
+data class TailscaleRuntime(
+    val enabled: Boolean = false,
+    val state: String = "disabled",
+    val selfName: String = "",
+    val tailscaleIp: String = "",
+    val tailscaleDns: String = "",
+    val tailnetName: String = "",
+    val magicDnsSuffix: String = "",
+    val loginUrl: String = "",
+    val exitNode: String = "",
+    val effectiveUpstream: String = "DIRECT",
+    val peerCount: Int = 0,
+    val onlineCount: Int = 0,
+    val peers: List<MeshPeer> = emptyList(),
+    val lastError: String = "",
+)
+
+@Serializable
+data class TailscalePingResult(
+    val ok: Boolean = false,
+    val target: String = "",
+    val latencyMs: Double = 0.0,
+    val via: String = "",
+    val endpoint: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class RulesSummary(
+    val customCount: Int = 0,
+    val enabledCustomCount: Int = 0,
+    val ruleSetCount: Int = 0,
+    val enabledRuleSetCount: Int = 0,
+)
+
+@Serializable
+data class CustomRuleItem(
+    val id: String = "",
+    val enabled: Boolean = true,
+    val content: String = "",
+    val placement: String = "before",
+    val note: String = "",
+)
+
+@Serializable
+data class RuleSetItem(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val policy: String = "",
+    val enabled: Boolean = true,
+    val interval: Int = 86400,
+    val behavior: String = "classical",
+    val format: String = "text",
+)
+
+@Serializable
+data class RulesWorkspace(
+    val customRules: List<CustomRuleItem> = emptyList(),
+    val ruleSets: List<RuleSetItem> = emptyList(),
+    val availablePolicies: List<String> = listOf("🚀 节点选择", "🎯 全球直连", "🛑 全球拦截", "DIRECT", "REJECT"),
+    val fallbackRules: List<String> = emptyList(),
+    val summary: RulesSummary = RulesSummary(),
+)
+
+@Serializable
+data class EgressInfo(
+    val ip: String = "",
+    val country: String = "",
+    val countryCode: String = "",
+    val org: String = "",
+    val viaProxy: Boolean = false,
+    val error: String = "",
+)
+
+@Serializable
+data class ServiceProbeItem(
+    val id: String = "",
+    val name: String = "",
+    val ok: Boolean = false,
+    val latencyMs: Int = 0,
+    val error: String = "",
+)
+
+@Serializable
+data class ServiceProbesSnapshot(
+    val items: List<ServiceProbeItem> = emptyList(),
+)
+
+@Serializable
+data class DaemonStatus(
+    val running: Boolean = false,
+    val mode: String = "android",
+    val coreVersion: String = "",
+    val lastError: String = "",
+    val settings: AppSettings = AppSettings(),
+    val activeProfile: ProfileItem? = null,
+    val traffic: TrafficSample = TrafficSample(),
+    val uploadTotal: Long = 0,
+    val downloadTotal: Long = 0,
+    val activeConnections: Int = 0,
+    val tunInterfaceActive: Boolean = false,
+    val geoip: GeoIPStatus = GeoIPStatus(),
+    val lanIp: String = "",
+    val tailscale: TailscaleRuntime = TailscaleRuntime(),
+    val rulesSummary: RulesSummary = RulesSummary(),
+    val egress: EgressInfo = EgressInfo(),
+    val services: ServiceProbesSnapshot = ServiceProbesSnapshot(),
+)
+
+@Serializable
+data class ProfilesResponse(
+    val activeProfileId: String = "",
+    val profiles: List<ProfileItem> = emptyList(),
+)
+
+@Serializable
+data class DelayEntry(
+    val delay: Int = 0,
+)
+
+@Serializable
+data class ProxyNode(
+    val name: String = "",
+    val type: String = "",
+    val now: String = "",
+    val all: List<String> = emptyList(),
+    val history: List<DelayEntry> = emptyList(),
+) {
+    val latestDelay: Int
+        get() = history.lastOrNull()?.delay ?: 0
+}
+
+@Serializable
+data class ProxiesResponse(
+    val proxies: Map<String, ProxyNode> = emptyMap(),
+)
+
+@Serializable
+data class ConnectionMetadata(
+    val network: String = "",
+    val host: String = "",
+    val destinationIP: String = "",
+    val destinationPort: String = "",
+    val process: String = "",
+    val processPath: String = "",
+)
+
+@Serializable
+data class ConnectionItem(
+    val id: String = "",
+    val upload: Long = 0,
+    val download: Long = 0,
+    val chains: List<String> = emptyList(),
+    val rule: String = "",
+    val rulePayload: String = "",
+    val metadata: ConnectionMetadata = ConnectionMetadata(),
+)
+
+@Serializable
+data class ConnectionsResponse(
+    val uploadTotal: Long = 0,
+    val downloadTotal: Long = 0,
+    val connections: List<ConnectionItem> = emptyList(),
+)
+
+@Serializable
+data class LogEntry(
+    val seq: Long = 0,
+    val timestamp: String = "",
+    val source: String = "",
+    val level: String = "info",
+    val message: String = "",
+)
+
+@Serializable
+data class LogsResponse(
+    val entries: List<LogEntry> = emptyList(),
+)
+
+@Serializable
+data class ApiErrorResponse(
+    val error: String = "",
+    val code: String = "",
+)
