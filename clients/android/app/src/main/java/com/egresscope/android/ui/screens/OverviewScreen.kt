@@ -96,12 +96,15 @@ fun OverviewScreen(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    val headline = st.egress.ip.ifBlank { if (state.vpnActive) "隧道运行中" else "点击开启全局分流" }
                     Text(
-                        text = st.egress.ip.ifBlank { if (state.vpnActive) "隧道运行中" else "点击开启全局分流" },
+                        text = headline,
                         color = c.primaryText,
-                        fontSize = 20.sp,
+                        fontSize = if (headline.length > 18) 14.sp else 20.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = if (st.egress.ip.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val subtitle = buildString {
                         if (st.egress.country.isNotBlank()) append(st.egress.country)
@@ -235,7 +238,7 @@ fun OverviewScreen(
                     Icon(Icons.Rounded.Refresh, contentDescription = "检测", tint = c.secondaryText, modifier = Modifier.size(18.dp))
                 }
             }
-            if (st.services.items.isEmpty()) {
+            if (st.services.services.isEmpty()) {
                 Text("点击右上角刷新以检测出口 IP 与常用服务延迟", color = c.secondaryText, fontSize = 12.sp)
             } else {
                 Spacer(Modifier.height(6.dp))
@@ -243,9 +246,9 @@ fun OverviewScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    st.services.items.take(4).forEach { item ->
+                    st.services.services.take(4).forEach { item ->
                         BeStatusPill(
-                            label = if (item.ok) "${item.name} ${item.latencyMs}ms" else "${item.name} 超时",
+                            label = if (item.ok) "${item.name} ${item.delayMs}ms" else "${item.name} 超时",
                             tone = if (item.ok) c.green else c.red,
                         )
                     }

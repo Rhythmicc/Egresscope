@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,10 @@ var linkLocalNet = func() *net.IPNet {
 
 // DetectLANIP returns the primary active non-loopback LAN IPv4 address on this host.
 func DetectLANIP() string {
+	if runtime.GOOS == "android" {
+		// Android 11+ SELinux blocks netlink RTM_GETLINK for untrusted apps.
+		return ""
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""

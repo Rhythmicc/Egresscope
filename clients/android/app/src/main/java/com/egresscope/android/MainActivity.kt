@@ -31,12 +31,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -115,6 +117,14 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
         ActivityResultContracts.RequestPermission()
     ) { /* optional notification permission */ }
 
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     val yamlPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -138,11 +148,6 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
         if (state.vpnActive) {
             EgresscopeVpnService.stop(context)
             return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
@@ -192,6 +197,13 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                             onClick = { currentTab = tab },
                             icon = { Icon(icon, contentDescription = tab.title) },
                             label = { Text(tab.title, fontSize = 11.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = c.accent.copy(alpha = 0.16f),
+                                selectedIconColor = c.accent,
+                                selectedTextColor = c.accent,
+                                unselectedIconColor = c.secondaryText,
+                                unselectedTextColor = c.secondaryText,
+                            ),
                         )
                     }
                 }

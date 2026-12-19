@@ -21,6 +21,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class EgresscopeVpnService : VpnService() {
     companion object {
@@ -49,6 +53,8 @@ class EgresscopeVpnService : VpnService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vpnMutex = Mutex()
+    @Volatile
     private var vpnInterface: ParcelFileDescriptor? = null
 
     override fun onCreate() {
@@ -59,90 +65,125 @@ class EgresscopeVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopVpnTunnel()
-                stopSelf()
+                scope.launch {
+                    vpnMutex.withLock {
+                        stopVpnTunnelLocked()
+                    }
+                    withContext(Dispatchers.Main) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
                 return START_NOT_STICKY
             }
             else -> {
                 startForegroundCompat(buildNotification("正在连接 Egresscope 隧道…"))
-                startVpnTunnel()
+                scope.launch {
+                    val started = vpnMutex.withLock {
+                        startVpnTunnelLocked()
+                    }
+                    if (!started) {
+                        withContext(Dispatchers.Main) {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf()
+                        }
+                    }
+                }
                 return START_STICKY
             }
         }
     }
 
-    private fun startVpnTunnel() {
+    private suspend fun startVpnTunnelLocked(): Boolean {
         if (vpnInterface != null) {
             DaemonController.setVpnState(active = true, busy = false)
-            return
+            return true
         }
+        DaemonController.setVpnError(null)
         DaemonController.setVpnState(active = false, busy = true)
-        scope.launch {
-            val info = DaemonController.ensureStarted(this@EgresscopeVpnService)
-            if (!info.running) {
-                DaemonController.setVpnState(active = false, busy = false)
-                stopSelf()
-                return@launch
-            }
 
-            NativeBridge.nativeSetProtectCallback(object : SocketProtector {
-                override fun protect(fd: Int): Boolean = this@EgresscopeVpnService.protect(fd)
-            })
-
-            val builder = Builder()
-                .setSession("Egresscope")
-                .setMtu(9000)
-                .addAddress("198.18.0.1", 30)
-                .addRoute("0.0.0.0", 0)
-                .addDnsServer("198.18.0.2")
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setMetered(false)
-            }
-            runCatching {
-                builder.addDisallowedApplication(packageName)
-            }
-
-            val pfd = runCatching { builder.establish() }.getOrNull()
-            if (pfd == null) {
-                DaemonController.setVpnState(active = false, busy = false)
-                stopSelf()
-                return@launch
-            }
-            vpnInterface = pfd
-
-            val res = DaemonController.attachVpnFd(pfd.fd)
-            if (!res.ok) {
-                runCatching { pfd.close() }
-                vpnInterface = null
-                DaemonController.setVpnState(active = false, busy = false)
-                stopSelf()
-                return@launch
-            }
-
-            DaemonController.setVpnState(active = true, busy = false)
-            updateNotification("已连接 · 代理与内置 Tailscale 运行中")
+        val info = DaemonController.ensureStarted(this@EgresscopeVpnService)
+        if (!info.running) {
+            DaemonController.setVpnError(info.error ?: "本地内核启动失败")
+            DaemonController.setVpnState(active = false, busy = false)
+            return false
         }
+
+        NativeBridge.nativeSetProtectCallback(object : SocketProtector {
+            override fun protect(fd: Int): Boolean = this@EgresscopeVpnService.protect(fd)
+        })
+
+        val builder = Builder()
+            .setSession("Egresscope")
+            .setMtu(9000)
+            .addAddress("198.18.0.1", 30)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer("198.18.0.2")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+        runCatching {
+            builder.addDisallowedApplication(packageName)
+        }
+
+        val pfd = runCatching { builder.establish() }.getOrNull()
+        if (pfd == null) {
+            NativeBridge.nativeSetProtectCallback(null)
+            DaemonController.setVpnError("建立系统 VPN 隧道失败（未获授权或被占用）")
+            DaemonController.setVpnState(active = false, busy = false)
+            return false
+        }
+        vpnInterface = pfd
+
+        val res = DaemonController.attachVpnFd(pfd.fd)
+        if (!res.ok) {
+            runCatching { DaemonController.detachVpnFd() }
+            NativeBridge.nativeSetProtectCallback(null)
+            runCatching { pfd.close() }
+            vpnInterface = null
+            DaemonController.setVpnError(res.error.ifBlank { "TUN 隧道启动失败" })
+            DaemonController.setVpnState(active = false, busy = false)
+            return false
+        }
+
+        DaemonController.setVpnState(active = true, busy = false)
+        updateNotification("已连接 · 代理与内置 Tailscale 运行中")
+        return true
     }
 
-    private fun stopVpnTunnel() {
+    private fun stopVpnTunnelLocked() {
+        val current = vpnInterface
         DaemonController.setVpnState(active = false, busy = true)
         runCatching { DaemonController.detachVpnFd() }
         NativeBridge.nativeSetProtectCallback(null)
-        runCatching { vpnInterface?.close() }
         vpnInterface = null
+        if (current != null) {
+            runCatching { current.close() }
+        }
         DaemonController.setVpnState(active = false, busy = false)
-        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     override fun onRevoke() {
-        stopVpnTunnel()
-        stopSelf()
+        scope.launch {
+            vpnMutex.withLock {
+                stopVpnTunnelLocked()
+            }
+            withContext(Dispatchers.Main) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopVpnTunnel()
+        runBlocking(Dispatchers.IO) {
+            vpnMutex.withLock {
+                stopVpnTunnelLocked()
+            }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         scope.cancel()
         super.onDestroy()
     }

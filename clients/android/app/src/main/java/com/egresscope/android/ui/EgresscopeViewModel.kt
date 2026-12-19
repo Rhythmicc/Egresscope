@@ -63,6 +63,14 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(vpnBusy = busy) }
             }
         }
+        viewModelScope.launch {
+            DaemonController.lastVpnError.collect { err ->
+                if (!err.isNullOrBlank()) {
+                    showToast(err)
+                    DaemonController.setVpnError(null)
+                }
+            }
+        }
         bootstrap()
     }
 
@@ -105,7 +113,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     if (tick % 6 == 0) {
                         runCatching { c.getLogs() }.onSuccess { l ->
-                            _uiState.update { it.copy(logs = l.entries.asReversed()) }
+                            _uiState.update { it.copy(logs = l.logs.asReversed()) }
                         }
                     }
                     tick++
@@ -134,7 +142,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(connections = resp.connections) }
             }
             runCatching { c.getLogs() }.onSuccess { resp ->
-                _uiState.update { it.copy(logs = resp.entries.asReversed()) }
+                _uiState.update { it.copy(logs = resp.logs.asReversed()) }
             }
         }
     }

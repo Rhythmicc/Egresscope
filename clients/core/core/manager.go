@@ -96,6 +96,9 @@ type Manager struct {
 	androidMode       bool
 	masterTunFD       int
 	activeTunFD       int
+	activeTunDev      uint64
+	activeTunIno      uint64
+	activeTunHasStat  bool
 	activeTunStack    string
 	cmd               *exec.Cmd
 	doneCh            chan struct{}
@@ -168,42 +171,72 @@ func (m *Manager) TUNFD() int {
 	return m.activeTunFD
 }
 
+func closeIfSameFD(fd int, hasStat bool, dev, ino uint64) {
+	if fd <= 0 {
+		return
+	}
+	if !hasStat {
+		return
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		// Already closed (EBADF).
+		return
+	}
+	if uint64(st.Dev) == dev && uint64(st.Ino) == ino {
+		_ = syscall.Close(fd)
+	}
+}
+
 // SetTUNFD duplicates the Android VpnService master file descriptor and activates Mihomo TUN in-place.
 func (m *Manager) SetTUNFD(ctx context.Context, masterFD int) error {
 	if masterFD <= 0 {
 		return errors.New("invalid tun file descriptor")
 	}
+
+	var masterStat syscall.Stat_t
+	hasStat := syscall.Fstat(masterFD, &masterStat) == nil
+	dev, ino := uint64(masterStat.Dev), uint64(masterStat.Ino)
+
 	dupFD, err := syscall.Dup(masterFD)
 	if err != nil {
 		return fmt.Errorf("dup tun fd: %w", err)
 	}
 	st := m.store.GetState()
 	m.mu.Lock()
+	prevDupFD := m.activeTunFD
+	prevHasStat := m.activeTunHasStat
+	prevDev := m.activeTunDev
+	prevIno := m.activeTunIno
 	m.masterTunFD = masterFD
 	m.activeTunFD = dupFD
+	m.activeTunDev = dev
+	m.activeTunIno = ino
+	m.activeTunHasStat = hasStat
 	m.activeTunStack = st.Settings.TUNStack
 	wasRunning := m.running
 	m.mu.Unlock()
 
+	var applyErr error
 	if !wasRunning {
-		if err := m.Start(ctx); err != nil {
-			m.mu.Lock()
-			m.masterTunFD = 0
-			m.activeTunFD = 0
-			m.mu.Unlock()
-			_ = syscall.Close(dupFD)
-			return err
-		}
-		return nil
+		applyErr = m.Start(ctx)
+	} else {
+		applyErr = m.reloadEmbeddedOrController(ctx, st, true)
 	}
 
-	if err := m.reloadEmbeddedOrController(ctx, st, true); err != nil {
+	// Ensure any previous duplicated TUN fd was released if Mihomo did not close it.
+	if prevDupFD > 0 && prevDupFD != dupFD {
+		closeIfSameFD(prevDupFD, prevHasStat, prevDev, prevIno)
+	}
+
+	if applyErr != nil {
 		m.mu.Lock()
 		m.masterTunFD = 0
 		m.activeTunFD = 0
+		m.activeTunHasStat = false
 		m.mu.Unlock()
-		_ = syscall.Close(dupFD)
-		return err
+		closeIfSameFD(dupFD, hasStat, dev, ino)
+		return applyErr
 	}
 	return nil
 }
@@ -211,16 +244,24 @@ func (m *Manager) SetTUNFD(ctx context.Context, masterFD int) error {
 // ClearTUNFD detaches the Android TUN file descriptor cleanly before VpnService closes its ParcelFileDescriptor.
 func (m *Manager) ClearTUNFD(ctx context.Context) error {
 	m.mu.Lock()
+	oldDupFD := m.activeTunFD
+	oldHasStat := m.activeTunHasStat
+	oldDev := m.activeTunDev
+	oldIno := m.activeTunIno
 	m.masterTunFD = 0
 	m.activeTunFD = 0
+	m.activeTunHasStat = false
 	wasRunning := m.running
 	m.mu.Unlock()
 
-	if !wasRunning {
-		return nil
+	var err error
+	if wasRunning {
+		st := m.store.GetState()
+		err = m.reloadEmbeddedOrController(ctx, st, true)
 	}
-	st := m.store.GetState()
-	return m.reloadEmbeddedOrController(ctx, st, true)
+	// Guarantee zero leaked /dev/tun fd even if Mihomo never took ownership of oldDupFD.
+	closeIfSameFD(oldDupFD, oldHasStat, oldDev, oldIno)
+	return err
 }
 
 // Client returns the Mihomo REST API client.

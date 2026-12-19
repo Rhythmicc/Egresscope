@@ -78,9 +78,12 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 		return mustJSON(startResponse{OK: false, Error: fmt.Sprintf("init store: %v", err)})
 	}
 
-	// Ensure Android default settings do not keep macOS systemProxy enabled.
+	// Ensure Android defaults: no macOS systemProxy, and gVisor userspace TUN stack for non-root Android VpnService.
 	_, _ = store.Update(func(s *config.AppState) error {
 		s.Settings.SystemProxy = false
+		if s.Settings.TUNStack == "" || s.Settings.TUNStack == "mixed" {
+			s.Settings.TUNStack = "gvisor"
+		}
 		return nil
 	})
 

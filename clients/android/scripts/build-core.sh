@@ -48,7 +48,7 @@ build_abi() {
     GOARCH="${goarch}" \
     CC="${TOOLCHAIN_BIN}/${cc_bin}" \
     CGO_CFLAGS="-O2" \
-    go build -buildmode=c-shared -tags with_gvisor -trimpath -ldflags="${LDFLAGS}" -o "${out_so}" .
+    go build -buildmode=c-shared -tags "with_gvisor,cmfa" -trimpath -ldflags="${LDFLAGS}" -o "${out_so}" .
   )
   rm -f "${JNILIBS_DIR}/${abi}/libegresscope.h"
   file "${out_so}"

@@ -11,6 +11,8 @@ import (
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/hub/route"
+	"github.com/metacubex/mihomo/listener"
 	mlog "github.com/metacubex/mihomo/log"
 )
 
@@ -67,6 +69,7 @@ func (e *MihomoEmbeddedEngine) Start(coreDir, cfgPath, dataDir string) error {
 	if dataDir != "" {
 		_ = os.Setenv("SAFE_PATHS", dataDir)
 	}
+	route.SetEmbedMode(false)
 	installMihomoSocketHook()
 	constant.SetHomeDir(coreDir)
 	constant.SetConfig(cfgPath)
@@ -75,8 +78,13 @@ func (e *MihomoEmbeddedEngine) Start(coreDir, cfgPath, dataDir string) error {
 	if err != nil {
 		return fmt.Errorf("read rendered config: %w", err)
 	}
-	if err := hub.Parse(raw); err != nil {
-		return fmt.Errorf("mihomo parse/apply: %w", err)
+	cfg, err := executor.ParseWithBytes(raw)
+	if err != nil {
+		return fmt.Errorf("mihomo parse: %w", err)
+	}
+	hub.ApplyConfig(cfg)
+	if cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
+		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
 	}
 
 	if e.logStop == nil && e.appendFn != nil {
@@ -103,6 +111,9 @@ func (e *MihomoEmbeddedEngine) Reload(cfgPath string) error {
 	}
 	constant.SetConfig(cfgPath)
 	hub.ApplyConfig(cfg)
+	if cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
+		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
+	}
 	return nil
 }
 

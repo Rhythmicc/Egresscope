@@ -318,6 +318,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			root["tun"] = map[string]any{
 				"enable":                true,
 				"stack":                 norm.TUNStack,
+				"mtu":                   9000,
 				"file-descriptor":       tsOpts.TUNFD,
 				"dns-hijack":            []string{"any:53", "tcp://any:53"},
 				"auto-route":            false,

@@ -161,13 +161,13 @@ data class ServiceProbeItem(
     val id: String = "",
     val name: String = "",
     val ok: Boolean = false,
-    val latencyMs: Int = 0,
+    val delayMs: Int = 0,
     val error: String = "",
 )
 
 @Serializable
 data class ServiceProbesSnapshot(
-    val items: List<ServiceProbeItem> = emptyList(),
+    val services: List<ServiceProbeItem> = emptyList(),
 )
 
 @Serializable
@@ -258,7 +258,7 @@ data class LogEntry(
 
 @Serializable
 data class LogsResponse(
-    val entries: List<LogEntry> = emptyList(),
+    val logs: List<LogEntry> = emptyList(),
 )
 
 @Serializable

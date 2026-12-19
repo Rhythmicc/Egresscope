@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.egresscope.android.BuildConfig
 import com.egresscope.android.ui.EgresscopeUiState
 import com.egresscope.android.ui.components.BeCard
 import com.egresscope.android.ui.components.BePrimaryButton
@@ -309,7 +310,7 @@ fun SettingsScreen(
             Text("运行时信息", color = c.primaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             Text("Mihomo 内核：${state.status.coreVersion.ifBlank { "v1.19.34" }}", color = c.secondaryText, fontSize = 12.sp)
-            Text("客户端版本：Egresscope Android 0.1.0", color = c.secondaryText, fontSize = 12.sp)
+            Text("客户端版本：Egresscope Android ${BuildConfig.VERSION_NAME}", color = c.secondaryText, fontSize = 12.sp)
             Text("开源协议：GNU GPL-3.0", color = c.secondaryText, fontSize = 12.sp)
         }
     }
