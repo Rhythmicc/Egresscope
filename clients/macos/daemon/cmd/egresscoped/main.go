@@ -102,15 +102,19 @@ func main() {
 		},
 	})
 
-	if err := coreMgr.Start(ctx); err != nil {
-		coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("initial core start failed: %v", err))
-	} else {
-		st := store.GetState()
-		if st.Settings.SystemProxy {
-			if _, spErr := sysProxyMgr.Enable(ctx, st.Settings.MixedPort); spErr != nil {
-				coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("apply initial system proxy failed: %v", spErr))
+	if initSt := store.GetState(); initSt.ActiveProfileID != "" || initSt.Settings.Tailscale.Enabled {
+		if err := coreMgr.Start(ctx); err != nil {
+			coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("initial core start failed: %v", err))
+		} else {
+			st := store.GetState()
+			if st.Settings.SystemProxy {
+				if _, spErr := sysProxyMgr.Enable(ctx, st.Settings.MixedPort); spErr != nil {
+					coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("apply initial system proxy failed: %v", spErr))
+				}
 			}
 		}
+	} else {
+		coreMgr.AppendLog("daemon", "info", "standby: awaiting subscription import before starting core")
 	}
 
 	rtInfo := config.RuntimeInfo{

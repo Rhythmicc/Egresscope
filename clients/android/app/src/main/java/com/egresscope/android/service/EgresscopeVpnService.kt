@@ -76,7 +76,7 @@ class EgresscopeVpnService : VpnService() {
                 }
                 return START_NOT_STICKY
             }
-            else -> {
+            ACTION_START -> {
                 startForegroundCompat(buildNotification("正在连接 Egresscope 隧道…"))
                 scope.launch {
                     val started = vpnMutex.withLock {
@@ -89,7 +89,12 @@ class EgresscopeVpnService : VpnService() {
                         }
                     }
                 }
-                return START_STICKY
+                return START_NOT_STICKY
+            }
+            else -> {
+                // Never auto-connect on OS service restarts (intent == null) or unknown intents.
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
     }

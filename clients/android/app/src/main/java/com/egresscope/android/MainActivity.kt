@@ -149,6 +149,11 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
             EgresscopeVpnService.stop(context)
             return
         }
+        if (state.status.activeProfile == null && !state.status.tailscale.enabled) {
+            currentTab = MainTab.Profiles
+            vm.showToast("请先导入订阅后再连接")
+            return
+        }
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             vpnPermissionLauncher.launch(prepareIntent)
@@ -239,6 +244,7 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                         onOpenLogs = { subPage = SubPage.Logs },
                         onOpenSettings = { subPage = SubPage.Settings },
                         onOpenMesh = { currentTab = MainTab.Mesh },
+                        onOpenProfiles = { currentTab = MainTab.Profiles },
                     )
                     MainTab.Nodes -> NodesScreen(
                         state = state,

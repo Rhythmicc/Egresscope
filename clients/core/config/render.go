@@ -286,6 +286,8 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 
 	isAndroid := tsOpts.AndroidMode || runtime.GOOS == "android"
 	enableTUN := norm.TUNEnabled && (!isAndroid || tsOpts.TUNFD > 0)
+	defaultAndroidBootstrapDNS := []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
+	defaultAndroidNameserver := []string{"119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
 	if enableTUN {
 		dnsCfg := ensureStringMap(root["dns"])
 		dnsCfg["enable"] = true
@@ -296,21 +298,26 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			dnsCfg["fake-ip-range"] = "198.18.0.1/16"
 		}
 		if _, ok := dnsCfg["default-nameserver"]; !ok {
-			dnsCfg["default-nameserver"] = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
+			dnsCfg["default-nameserver"] = defaultAndroidBootstrapDNS
 		}
 		if _, ok := dnsCfg["proxy-server-nameserver"]; !ok {
 			if isAndroid {
-				dnsCfg["proxy-server-nameserver"] = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
+				dnsCfg["proxy-server-nameserver"] = defaultAndroidBootstrapDNS
 			} else {
 				dnsCfg["proxy-server-nameserver"] = []string{"system", "223.5.5.5", "119.29.29.29", "1.1.1.1"}
 			}
 		}
 		if _, ok := dnsCfg["nameserver"]; !ok {
 			if isAndroid {
-				dnsCfg["nameserver"] = []string{"119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
+				dnsCfg["nameserver"] = defaultAndroidNameserver
 			} else {
 				dnsCfg["nameserver"] = []string{"system", "119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
 			}
+		}
+		if isAndroid {
+			dnsCfg["default-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["default-nameserver"]), defaultAndroidBootstrapDNS)
+			dnsCfg["proxy-server-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["proxy-server-nameserver"]), defaultAndroidBootstrapDNS)
+			dnsCfg["nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["nameserver"]), defaultAndroidNameserver)
 		}
 		root["dns"] = dnsCfg
 
@@ -344,16 +351,43 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		}
 		if isAndroid {
 			dnsCfg := ensureStringMap(root["dns"])
-			if _, ok := dnsCfg["enable"]; !ok {
-				dnsCfg["enable"] = true
+			dnsCfg["enable"] = true
+			if _, ok := dnsCfg["enhanced-mode"]; !ok {
+				dnsCfg["enhanced-mode"] = "fake-ip"
 			}
-			if _, ok := dnsCfg["default-nameserver"]; !ok {
-				dnsCfg["default-nameserver"] = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
+			if _, ok := dnsCfg["fake-ip-range"]; !ok {
+				dnsCfg["fake-ip-range"] = "198.18.0.1/16"
 			}
-			if _, ok := dnsCfg["nameserver"]; !ok {
-				dnsCfg["nameserver"] = []string{"119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
-			}
+			dnsCfg["default-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["default-nameserver"]), defaultAndroidBootstrapDNS)
+			dnsCfg["proxy-server-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["proxy-server-nameserver"]), defaultAndroidBootstrapDNS)
+			dnsCfg["nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["nameserver"]), defaultAndroidNameserver)
 			root["dns"] = dnsCfg
+		}
+	}
+
+	if enableTUN || isAndroid {
+		root["sniffer"] = map[string]any{
+			"enable":               true,
+			"force-dns-mapping":    true,
+			"parse-pure-ip":        true,
+			"override-destination": true,
+			"sniff": map[string]any{
+				"HTTP": map[string]any{
+					"ports":                []string{"80", "8080-8880"},
+					"override-destination": true,
+				},
+				"TLS": map[string]any{
+					"ports": []string{"443", "8443"},
+				},
+				"QUIC": map[string]any{
+					"ports": []string{"443", "8443"},
+				},
+			},
+			"skip-domain": []string{
+				"Mijia Cloud",
+				"+.push.apple.com",
+				"+.ts.net",
+			},
 		}
 	}
 
@@ -549,6 +583,28 @@ func injectTailscaleConfig(root map[string]any, settings Settings, profile *Prof
 			root["dns"] = dnsCfg
 		}
 	}
+
+	if snifferRaw, ok := root["sniffer"]; ok && magicSuffix != "" && magicSuffix != "ts.net" {
+		snifferCfg := ensureStringMap(snifferRaw)
+		snifferCfg["skip-domain"] = appendUniqueStrings(toStringSlice(snifferCfg["skip-domain"]), "+."+magicSuffix)
+		root["sniffer"] = snifferCfg
+	}
+}
+
+func stripSystemDNS(entries, fallback []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, item := range entries {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || strings.EqualFold(trimmed, "system") {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		out = make([]string, len(fallback))
+		copy(out, fallback)
+	}
+	return out
 }
 
 func appendUniqueStrings(existing []string, additions ...string) []string {

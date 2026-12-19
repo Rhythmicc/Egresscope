@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +43,7 @@ import com.egresscope.android.ui.components.formatBytes
 import com.egresscope.android.ui.components.formatSpeed
 import com.egresscope.android.ui.theme.LocalBeColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OverviewScreen(
     state: EgresscopeUiState,
@@ -51,9 +54,11 @@ fun OverviewScreen(
     onOpenLogs: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenMesh: () -> Unit,
+    onOpenProfiles: () -> Unit,
 ) {
     val c = LocalBeColors.current
     val st = state.status
+    val canConnect = state.vpnActive || st.activeProfile != null || st.tailscale.enabled
 
     Column(
         modifier = Modifier
@@ -77,7 +82,8 @@ fun OverviewScreen(
                             label = when {
                                 state.vpnBusy -> "切换中…"
                                 state.vpnActive -> "VPN 已连接"
-                                st.running -> "内核就绪"
+                                !canConnect -> "未导入订阅"
+                                st.running -> "待连接"
                                 else -> "未连接"
                             },
                             tone = when {
@@ -96,24 +102,33 @@ fun OverviewScreen(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    val headline = st.egress.ip.ifBlank { if (state.vpnActive) "隧道运行中" else "点击开启全局分流" }
+                    val headline = when {
+                        !state.vpnActive && !canConnect -> "尚未导入订阅"
+                        st.egress.ip.isNotBlank() -> st.egress.ip
+                        state.vpnActive -> "隧道运行中"
+                        else -> "点击开启全局分流"
+                    }
                     Text(
                         text = headline,
                         color = c.primaryText,
                         fontSize = if (headline.length > 18) 14.sp else 20.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = if (st.egress.ip.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
+                        fontFamily = if (st.egress.ip.isNotBlank() && (state.vpnActive || canConnect)) FontFamily.Monospace else FontFamily.Default,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val subtitle = buildString {
-                        if (st.egress.country.isNotBlank()) append(st.egress.country)
-                        if (st.egress.org.isNotBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(st.egress.org)
-                        }
-                        if (isEmpty()) {
-                            append(st.activeProfile?.name ?: "尚未导入订阅")
+                    val subtitle = if (!state.vpnActive && !canConnect) {
+                        "请先前往「订阅」页导入配置后再连接"
+                    } else {
+                        buildString {
+                            if (st.egress.country.isNotBlank()) append(st.egress.country)
+                            if (st.egress.org.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(st.egress.org)
+                            }
+                            if (isEmpty()) {
+                                append(st.activeProfile?.name ?: "尚未导入订阅")
+                            }
                         }
                     }
                     Text(
@@ -126,8 +141,12 @@ fun OverviewScreen(
                 }
 
                 BePrimaryButton(
-                    text = if (state.vpnActive) "断开" else "连接",
-                    onClick = onToggleVpn,
+                    text = when {
+                        state.vpnActive -> "断开"
+                        !canConnect -> "去导入"
+                        else -> "连接"
+                    },
+                    onClick = if (!state.vpnActive && !canConnect) onOpenProfiles else onToggleVpn,
                     enabled = state.daemonReady && !state.vpnBusy,
                     tone = if (state.vpnActive) c.red else c.accent,
                 )
@@ -242,9 +261,10 @@ fun OverviewScreen(
                 Text("点击右上角刷新以检测出口 IP 与常用服务延迟", color = c.secondaryText, fontSize = 12.sp)
             } else {
                 Spacer(Modifier.height(6.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     st.services.services.take(4).forEach { item ->
                         BeStatusPill(

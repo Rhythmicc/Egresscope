@@ -157,11 +157,15 @@ func TestFilteredCoreEnvSetsSafePaths(t *testing.T) {
 }
 
 type fakeEmbeddedEngine struct {
-	started   int
-	reloaded  int
-	stopped   int
-	lastCfg   string
-	reloadErr error
+	started    int
+	reloaded   int
+	stopped    int
+	tunUpdates int
+	tunEnabled bool
+	tunFD      int
+	tunStack   string
+	lastCfg    string
+	reloadErr  error
 }
 
 func (f *fakeEmbeddedEngine) Start(coreDir, cfgPath, dataDir string) error {
@@ -176,6 +180,14 @@ func (f *fakeEmbeddedEngine) Reload(cfgPath string) error {
 	}
 	f.reloaded++
 	f.lastCfg = cfgPath
+	return nil
+}
+
+func (f *fakeEmbeddedEngine) UpdateTUN(enabled bool, fd int, stack string) error {
+	f.tunUpdates++
+	f.tunEnabled = enabled
+	f.tunFD = fd
+	f.tunStack = stack
 	return nil
 }
 
@@ -214,6 +226,27 @@ func TestManagerEmbeddedEngineLifecycle(t *testing.T) {
 	}
 	if eng.reloaded != 1 {
 		t.Fatalf("expected embedded Reload count 1, got %d", eng.reloaded)
+	}
+
+	// Verify SetTUNFD and ClearTUNFD use the direct UpdateTUN fast-path without full Reload.
+	rPipe, wPipe, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatalf("os.Pipe failed: %v", pipeErr)
+	}
+	defer rPipe.Close()
+	defer wPipe.Close()
+
+	if err := mgr.SetTUNFD(context.Background(), int(rPipe.Fd())); err != nil {
+		t.Fatalf("SetTUNFD failed: %v", err)
+	}
+	if eng.tunUpdates != 1 || !eng.tunEnabled || eng.tunFD <= 0 || eng.reloaded != 1 {
+		t.Fatalf("expected direct UpdateTUN attach without full reload: eng=%+v", eng)
+	}
+	if err := mgr.ClearTUNFD(context.Background()); err != nil {
+		t.Fatalf("ClearTUNFD failed: %v", err)
+	}
+	if eng.tunUpdates != 2 || eng.tunEnabled || eng.tunFD != 0 || eng.reloaded != 1 {
+		t.Fatalf("expected direct UpdateTUN detach without full reload: eng=%+v", eng)
 	}
 
 	if err := mgr.Stop(context.Background()); err != nil {

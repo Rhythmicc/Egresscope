@@ -47,6 +47,9 @@ object DaemonController {
     private val _lastVpnError = MutableStateFlow<String?>(null)
     val lastVpnError: StateFlow<String?> = _lastVpnError.asStateFlow()
 
+    private val _hasConnectableConfig = MutableStateFlow(false)
+    val hasConnectableConfig: StateFlow<Boolean> = _hasConnectableConfig.asStateFlow()
+
     fun setVpnState(active: Boolean, busy: Boolean = false) {
         _vpnActive.value = active
         _vpnBusy.value = busy
@@ -54,6 +57,10 @@ object DaemonController {
 
     fun setVpnError(error: String?) {
         _lastVpnError.value = error
+    }
+
+    fun setHasConnectableConfig(ready: Boolean) {
+        _hasConnectableConfig.value = ready
     }
 
     suspend fun ensureStarted(context: Context): DaemonConnectionInfo = withContext(Dispatchers.IO) {

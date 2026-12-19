@@ -96,6 +96,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 val c = client
                 if (c != null) {
                     runCatching { c.getStatus() }.onSuccess { st ->
+                        DaemonController.setHasConnectableConfig(st.activeProfile != null || st.tailscale.enabled)
                         _uiState.update { prev ->
                             val hist = (prev.trafficHistory + st.traffic).takeLast(36)
                             prev.copy(
@@ -127,6 +128,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
         val c = client ?: return
         viewModelScope.launch {
             runCatching { c.getStatus() }.onSuccess { st ->
+                DaemonController.setHasConnectableConfig(st.activeProfile != null || st.tailscale.enabled)
                 _uiState.update { it.copy(status = st, daemonReady = true) }
             }
             runCatching { c.getProfiles() }.onSuccess { resp ->

@@ -19,7 +19,7 @@ class EgresscopeTileService : TileService() {
             EgresscopeVpnService.stop(this)
         } else {
             val prepareIntent = VpnService.prepare(this)
-            if (prepareIntent != null) {
+            if (!DaemonController.hasConnectableConfig.value || prepareIntent != null) {
                 val launch = Intent(this, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }

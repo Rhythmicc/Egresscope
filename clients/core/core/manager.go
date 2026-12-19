@@ -79,6 +79,7 @@ type RuntimeStatus struct {
 type EmbeddedEngine interface {
 	Start(coreDir, cfgPath, dataDir string) error
 	Reload(cfgPath string) error
+	UpdateTUN(enabled bool, fd int, stack string) error
 	Stop() error
 	Version() string
 }
@@ -215,11 +216,25 @@ func (m *Manager) SetTUNFD(ctx context.Context, masterFD int) error {
 	m.activeTunHasStat = hasStat
 	m.activeTunStack = st.Settings.TUNStack
 	wasRunning := m.running
+	embedded := m.embedded
 	m.mu.Unlock()
 
 	var applyErr error
 	if !wasRunning {
 		applyErr = m.Start(ctx)
+	} else if embedded != nil {
+		// Fast-path: attach TUN directly via listener.ReCreateTun without blocking on full RuleProviders reload.
+		if _, writeErr := m.RenderAndWriteConfig(st); writeErr != nil {
+			applyErr = writeErr
+		} else if err := embedded.UpdateTUN(true, dupFD, st.Settings.TUNStack); err != nil {
+			applyErr = err
+		} else {
+			m.mu.Lock()
+			m.appliedSettings = st.Settings
+			m.mu.Unlock()
+			m.InvalidateDiagnosticsCache()
+			m.AppendLog("daemon", "info", fmt.Sprintf("attached embedded mihomo TUN (tunFD=%d, stack=%s)", dupFD, st.Settings.TUNStack))
+		}
 	} else {
 		applyErr = m.reloadEmbeddedOrController(ctx, st, true)
 	}
@@ -252,12 +267,26 @@ func (m *Manager) ClearTUNFD(ctx context.Context) error {
 	m.activeTunFD = 0
 	m.activeTunHasStat = false
 	wasRunning := m.running
+	embedded := m.embedded
 	m.mu.Unlock()
 
 	var err error
 	if wasRunning {
 		st := m.store.GetState()
-		err = m.reloadEmbeddedOrController(ctx, st, true)
+		if embedded != nil {
+			// Fast-path: close Mihomo TUN listener immediately (<1ms) without waiting on RuleProviders reload.
+			err = embedded.UpdateTUN(false, 0, "")
+			if _, writeErr := m.RenderAndWriteConfig(st); writeErr != nil && err == nil {
+				err = writeErr
+			}
+			m.mu.Lock()
+			m.appliedSettings = st.Settings
+			m.mu.Unlock()
+			m.InvalidateDiagnosticsCache()
+			m.AppendLog("daemon", "info", "detached embedded mihomo TUN")
+		} else {
+			err = m.reloadEmbeddedOrController(ctx, st, true)
+		}
 	}
 	// Guarantee zero leaked /dev/tun fd even if Mihomo never took ownership of oldDupFD.
 	closeIfSameFD(oldDupFD, oldHasStat, oldDev, oldIno)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -13,7 +14,9 @@ import (
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/listener"
+	LC "github.com/metacubex/mihomo/listener/config"
 	mlog "github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 // SocketProtectFunc is invoked for every outbound socket created by Mihomo so Android VpnService.protect(fd) can exempt it.
@@ -52,6 +55,7 @@ func installMihomoSocketHook() {
 // MihomoEmbeddedEngine implements clients/core/core.EmbeddedEngine in-process for Android.
 type MihomoEmbeddedEngine struct {
 	mu       sync.Mutex
+	tunMu    sync.Mutex
 	appendFn func(source, level, msg string)
 	logStop  chan struct{}
 	started  bool
@@ -113,6 +117,43 @@ func (e *MihomoEmbeddedEngine) Reload(cfgPath string) error {
 	hub.ApplyConfig(cfg)
 	if cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
 		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
+	}
+	return nil
+}
+
+// UpdateTUN attaches or detaches Mihomo's TUN listener directly without triggering a full
+// hub.ApplyConfig reload (which would synchronously block on HTTP rule-provider initialization).
+func (e *MihomoEmbeddedEngine) UpdateTUN(enabled bool, fd int, stack string) error {
+	e.tunMu.Lock()
+	defer e.tunMu.Unlock()
+
+	if !enabled || fd <= 0 {
+		listener.ReCreateTun(LC.Tun{Enable: false}, tunnel.Tunnel)
+		return nil
+	}
+
+	stackVal := constant.TunGvisor
+	if parsed, ok := constant.StackTypeMapping[strings.ToLower(strings.TrimSpace(stack))]; ok {
+		stackVal = parsed
+	}
+	tunConf := LC.Tun{
+		Enable:               true,
+		Stack:                stackVal,
+		DNSHijack:            []string{"any:53", "tcp://any:53"},
+		AutoRoute:            false,
+		AutoRedirect:         false,
+		AutoDetectInterface:  false,
+		StrictRoute:          false,
+		MTU:                  9000,
+		Inet4Address:         []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")},
+		Inet6Address:         []netip.Prefix{netip.MustParsePrefix("fdfe:dcba:9876::1/126")},
+		RecvMsgX:             true,
+		ProcessorsPerChannel: 1,
+		FileDescriptor:       fd,
+	}
+	listener.ReCreateTun(tunConf, tunnel.Tunnel)
+	if !listener.GetTunConf().Enable {
+		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", fd, stackVal)
 	}
 	return nil
 }

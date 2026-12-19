@@ -1154,3 +1154,40 @@ func TestRulesEndpointsCRUDAndRollback(t *testing.T) {
 		t.Fatalf("expected reset rule-sets to preserve 2 custom rules, got %d", len(store.GetState().Rules.CustomRules))
 	}
 }
+
+func TestAddProfileStartsStandbyCoreWithoutAutoConnecting(t *testing.T) {
+	store, err := config.NewStore(t.TempDir(), -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	fc := &fakeCore{running: false}
+	fs := &fakeSysproxy{}
+	router := NewRouter(Dependencies{
+		Store:    store,
+		Core:     fc,
+		Sysproxy: fs,
+		Fetcher:  profile.NewFetcher(5 * time.Second),
+		Mode:     "android",
+		IPCToken: "tok-standby",
+	})
+
+	payload, _ := json.Marshal(map[string]any{
+		"name": "FirstSub",
+		"kind": "local_yaml",
+		"yaml": "proxies:\n  - {name: US-1, type: socks5, server: 198.51.100.11, port: 1080}\n",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/profiles", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer tok-standby")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/profiles failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !fc.running || len(fc.applied) != 1 {
+		t.Fatalf("expected importing first profile to start core in standby: running=%v applied=%d", fc.running, len(fc.applied))
+	}
+	st := store.GetState()
+	if st.Settings.TUNEnabled || st.Settings.SystemProxy || fs.enabled {
+		t.Fatalf("importing first profile must NOT auto-enable TUN or system proxy: settings=%+v sysproxy=%v", st.Settings, fs.enabled)
+	}
+}

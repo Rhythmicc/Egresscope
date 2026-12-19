@@ -362,7 +362,8 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if nextState.ActiveProfileID == prof.ID && h.deps.Core.Status().Running {
+	if nextState.ActiveProfileID == prof.ID {
+		wasRunning := h.deps.Core.Status().Running
 		if applyErr := h.deps.Core.ApplyState(r.Context(), nextState, false); applyErr != nil {
 			restored, restoreErr := h.deps.Store.Update(func(st *config.AppState) error {
 				if i := findProfileIndex(st.Profiles, id); i >= 0 {
@@ -377,7 +378,11 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 				_ = h.deps.Store.DeleteProfileYAML(id)
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 				defer cancel()
-				_ = h.deps.Core.ApplyState(ctx, restored, false)
+				if wasRunning {
+					_ = h.deps.Core.ApplyState(ctx, restored, false)
+				} else {
+					_ = h.deps.Core.Stop(ctx)
+				}
 			}
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", "无法加载新配置，已自动回退到先前配置")
 			return
@@ -792,7 +797,7 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if h.deps.Core.Status().Running || nextSettings.TUNEnabled || nextSettings.SystemProxy {
+	if h.deps.Core.Status().Running || nextSettings.TUNEnabled || nextSettings.SystemProxy || nextSettings.Tailscale.Enabled {
 		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
 			rollback()
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
@@ -864,12 +869,18 @@ func (h *handler) handlePutTailscale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.deps.Core.Status().Running {
+	wasRunning := h.deps.Core.Status().Running
+	if wasRunning || nextState.Settings.Tailscale.Enabled {
 		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
 			_, _ = h.deps.Store.Update(func(s *config.AppState) error {
 				s.Settings = prevState.Settings
 				return nil
 			})
+			if !wasRunning {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+				defer cancel()
+				_ = h.deps.Core.Stop(ctx)
+			}
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
 			return
 		}

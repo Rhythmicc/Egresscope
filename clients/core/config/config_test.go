@@ -861,4 +861,52 @@ func TestAndroidTUNFileDescriptorAndNonSystemDNS(t *testing.T) {
 	if parsedNoFD.TUN.Enable {
 		t.Fatalf("expected TUN disabled on Android when TUNFD == 0")
 	}
+
+	// Non-empty subscription profile on Android with TUNFD + custom Tailscale MagicDNS suffix:
+	// must strip "system" from all Android DNS lists and emit sniffer with custom skip-domain.
+	subYAML := []byte("proxies:\n  - {name: US-Test, type: socks5, server: 198.51.100.10, port: 1080}\n")
+	settingsWithTS := settings
+	settingsWithTS.Tailscale.Enabled = true
+	renderedSub, err := RenderMihomoConfigWithOptions(subYAML, nil, settingsWithTS, "secret", TailscaleRenderOpts{
+		TUNFD:          42,
+		AndroidMode:    true,
+		MagicDNSSuffix: "lan.example.test",
+	})
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigWithOptions (non-empty profile) failed: %v", err)
+	}
+	var parsedSub struct {
+		DNS struct {
+			Nameserver            []string `yaml:"nameserver"`
+			ProxyServerNameserver []string `yaml:"proxy-server-nameserver"`
+			DefaultNameserver     []string `yaml:"default-nameserver"`
+		} `yaml:"dns"`
+		Sniffer struct {
+			Enable              bool                       `yaml:"enable"`
+			ForceDNSMapping     bool                       `yaml:"force-dns-mapping"`
+			ParsePureIP         bool                       `yaml:"parse-pure-ip"`
+			OverrideDestination bool                       `yaml:"override-destination"`
+			SkipDomain          []string                   `yaml:"skip-domain"`
+			Sniff               map[string]map[string]any  `yaml:"sniff"`
+		} `yaml:"sniffer"`
+	}
+	if err := yaml.Unmarshal(renderedSub, &parsedSub); err != nil {
+		t.Fatalf("unmarshal non-empty Android config failed: %v", err)
+	}
+	if slices.Contains(parsedSub.DNS.Nameserver, "system") ||
+		slices.Contains(parsedSub.DNS.ProxyServerNameserver, "system") ||
+		slices.Contains(parsedSub.DNS.DefaultNameserver, "system") {
+		t.Fatalf("Android DNS must strip 'system' even with active subscription: %+v", parsedSub.DNS)
+	}
+	if !parsedSub.Sniffer.Enable || !parsedSub.Sniffer.ParsePureIP || !parsedSub.Sniffer.OverrideDestination || !parsedSub.Sniffer.ForceDNSMapping {
+		t.Fatalf("expected sniffer enabled with parse-pure-ip and override-destination: %+v", parsedSub.Sniffer)
+	}
+	for _, proto := range []string{"HTTP", "TLS", "QUIC"} {
+		if _, ok := parsedSub.Sniffer.Sniff[proto]; !ok {
+			t.Fatalf("expected sniffer.sniff[%s], got %+v", proto, parsedSub.Sniffer.Sniff)
+		}
+	}
+	if !slices.Contains(parsedSub.Sniffer.SkipDomain, "+.ts.net") || !slices.Contains(parsedSub.Sniffer.SkipDomain, "+.lan.example.test") {
+		t.Fatalf("expected Tailscale suffixes in sniffer.skip-domain, got %v", parsedSub.Sniffer.SkipDomain)
+	}
 }

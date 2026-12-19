@@ -78,9 +78,11 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 		return mustJSON(startResponse{OK: false, Error: fmt.Sprintf("init store: %v", err)})
 	}
 
-	// Ensure Android defaults: no macOS systemProxy, and gVisor userspace TUN stack for non-root Android VpnService.
-	_, _ = store.Update(func(s *config.AppState) error {
+	// Ensure Android defaults: never auto-enable TUN or macOS systemProxy on cold start,
+	// and default to gVisor userspace TUN stack for non-root Android VpnService.
+	initState, _ := store.Update(func(s *config.AppState) error {
 		s.Settings.SystemProxy = false
+		s.Settings.TUNEnabled = false
 		if s.Settings.TUNStack == "" || s.Settings.TUNStack == "mixed" {
 			s.Settings.TUNStack = "gvisor"
 		}
@@ -148,10 +150,14 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 		}
 	}
 
-	startCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := mgr.Start(startCtx); err != nil {
-		mgr.AppendLog("daemon", "warning", fmt.Sprintf("initial core start deferred: %v", err))
+	if initState.ActiveProfileID != "" || initState.Settings.Tailscale.Enabled {
+		startCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := mgr.Start(startCtx); err != nil {
+			mgr.AppendLog("daemon", "warning", fmt.Sprintf("initial core start deferred: %v", err))
+		}
+	} else {
+		mgr.AppendLog("daemon", "info", "standby: awaiting subscription import before starting core")
 	}
 
 	daemonInstance.store = store
