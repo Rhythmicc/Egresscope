@@ -23,16 +23,16 @@ Standalone macOS client for Egresscope delivery URLs, standard Clash/Mihomo subs
 
 Prebuilt `.dmg` releases are ad-hoc signed rather than Apple-notarized, so macOS may block the first launch with **"Egresscope is damaged and can't be opened"** or **"cannot be verified"**. After dragging `Egresscope.app` into `/Applications`:
 
-1. **Remove quarantine flag in Terminal (recommended)**:
+1. **Remove quarantine flag in Terminal (recommended)** — use `/usr/bin/xattr` explicitly to avoid Homebrew/Python `xattr` shadowing `-r`:
 
    ```bash
-   xattr -cr /Applications/Egresscope.app
+   /usr/bin/xattr -dr com.apple.quarantine /Applications/Egresscope.app
    ```
 
    If macOS still reports a signature error afterwards, run a local ad-hoc re-sign:
 
    ```bash
-   codesign --force --deep --sign - /Applications/Egresscope.app
+   /usr/bin/codesign --force --deep --sign - /Applications/Egresscope.app
    ```
 
 2. **Or allow via GUI** (when shown "cannot be verified"): open **System Settings → Privacy & Security → Security** and click **Open Anyway** for `Egresscope`.

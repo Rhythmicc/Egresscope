@@ -25,16 +25,16 @@ Prebuilt binaries are published on [GitHub Releases](https://github.com/Rhythmic
 
 Prebuilt macOS `.dmg` packages use ad-hoc signing (not notarized with a paid Apple Developer ID). On first launch after downloading, macOS Gatekeeper may report **"Egresscope is damaged and can't be opened"** or **"Apple could not verify Egresscope"**:
 
-1. **Recommended (Terminal)** — drag `Egresscope.app` into `/Applications`, then clear the download quarantine attribute:
+1. **Recommended (Terminal)** — drag `Egresscope.app` into `/Applications`, then clear the download quarantine attribute (use `/usr/bin/xattr` explicitly so Homebrew/Python `xattr`, which lacks `-r`, does not shadow macOS's built-in binary):
 
    ```bash
-   xattr -cr /Applications/Egresscope.app
+   /usr/bin/xattr -dr com.apple.quarantine /Applications/Egresscope.app
    ```
 
    If macOS still refuses to launch, re-apply a local ad-hoc signature:
 
    ```bash
-   codesign --force --deep --sign - /Applications/Egresscope.app
+   /usr/bin/codesign --force --deep --sign - /Applications/Egresscope.app
    ```
 
 2. **System Settings (GUI)** — when prompted that the developer cannot be verified, open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to `Egresscope`.

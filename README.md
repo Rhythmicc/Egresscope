@@ -37,16 +37,16 @@ Egresscope 提供原生 **macOS**（SwiftUI + Go 守护进程，区分 Apple Sil
 
 预构建的 macOS `.dmg` 采用开源自签名（ad-hoc signing），未经 Apple Developer ID 公证，首次从浏览器下载并拖入「应用程序（`/Applications`）」后可能会被 macOS Gatekeeper 拦截，提示 **「"Egresscope" 已损坏，无法打开」** 或 **「无法验证开发者」**。可按以下任一方式修复：
 
-1. **终端一键移除隔离属性（推荐）**：将 `Egresscope.app` 拖入 `/Applications` 后，打开「终端」执行：
+1. **终端一键移除隔离属性（推荐）**：将 `Egresscope.app` 拖入 `/Applications` 后，打开「终端」执行（请保留完整路径 `/usr/bin/xattr`，避免被 Homebrew/Python 版 `xattr` 遮蔽导致 `-r` 报错）：
 
    ```bash
-   xattr -cr /Applications/Egresscope.app
+   /usr/bin/xattr -dr com.apple.quarantine /Applications/Egresscope.app
    ```
 
    如移除隔离属性后仍提示签名异常，可在本地补充执行一次 ad-hoc 重签：
 
    ```bash
-   codesign --force --deep --sign - /Applications/Egresscope.app
+   /usr/bin/codesign --force --deep --sign - /Applications/Egresscope.app
    ```
 
 2. **通过系统设置放行**（仅提示「无法验证开发者」时适用）：
