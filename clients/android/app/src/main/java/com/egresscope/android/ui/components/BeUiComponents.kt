@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,13 +38,13 @@ import kotlin.math.pow
 @Composable
 fun BeCard(
     modifier: Modifier = Modifier,
-    padding: PaddingValues = PaddingValues(16.dp),
+    padding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalBeColors.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = c.surface,
         border = BorderStroke(1.dp, c.border),
         tonalElevation = 0.dp,
@@ -65,14 +66,14 @@ fun BeStatusPill(
             .clip(CircleShape)
             .background(tone.copy(alpha = 0.14f))
             .border(1.dp, tone.copy(alpha = 0.28f), CircleShape)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (showDot) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(5.dp)
                     .clip(CircleShape)
                     .background(tone)
             )
@@ -80,7 +81,7 @@ fun BeStatusPill(
         Text(
             text = label,
             color = tone,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -99,27 +100,27 @@ fun BeSegmentedBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(9.dp))
             .background(c.surfaceInset)
-            .border(1.dp, c.border, RoundedCornerShape(12.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .border(1.dp, c.border, RoundedCornerShape(9.dp))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEach { (key, label) ->
             val selected = key == selectedKey
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(7.dp))
                     .background(if (selected) c.accent else Color.Transparent)
                     .clickable { onSelect(key) }
-                    .padding(vertical = 8.dp, horizontal = 8.dp),
+                    .padding(vertical = 6.dp, horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     color = if (selected) Color.White else c.secondaryText,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -141,16 +142,16 @@ fun BePrimaryButton(
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp),
+        shape = RoundedCornerShape(9.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = tone ?: c.accent,
             contentColor = Color.White,
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
     ) {
-        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -167,13 +168,13 @@ fun BeSecondaryButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp),
+        shape = RoundedCornerShape(9.dp),
         border = BorderStroke(1.dp, if (destructive) c.red.copy(alpha = 0.4f) else c.border),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = fg),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(text = text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

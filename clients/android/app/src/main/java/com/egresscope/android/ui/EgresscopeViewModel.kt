@@ -3,6 +3,7 @@ package com.egresscope.android.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.egresscope.android.BuildConfig
 import com.egresscope.android.core.DaemonController
 import com.egresscope.android.data.ConnectionItem
 import com.egresscope.android.data.DaemonClient
@@ -14,6 +15,10 @@ import com.egresscope.android.data.RuleSetItem
 import com.egresscope.android.data.RulesWorkspace
 import com.egresscope.android.data.TailscalePingResult
 import com.egresscope.android.data.TrafficSample
+import com.egresscope.android.update.AppUpdater
+import com.egresscope.android.update.InstallLaunchResult
+import com.egresscope.android.update.UpdateUiState
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +45,7 @@ data class EgresscopeUiState(
     val busyAction: Boolean = false,
     val testingGroup: String? = null,
     val lastPing: TailscalePingResult? = null,
+    val update: UpdateUiState = UpdateUiState(),
     val toastMessage: String? = null,
 )
 
@@ -51,6 +57,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
     private var client: DaemonClient? = null
     private var pollJob: Job? = null
     private var toastJob: Job? = null
+    private var autoUpdateChecked = false
 
     init {
         viewModelScope.launch {
@@ -82,6 +89,13 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(daemonReady = true, daemonError = null) }
                 refreshAll()
                 startPolling()
+                if (!autoUpdateChecked) {
+                    autoUpdateChecked = true
+                    viewModelScope.launch {
+                        delay(3500)
+                        checkForUpdates(silent = true)
+                    }
+                }
             } else {
                 _uiState.update { it.copy(daemonReady = false, daemonError = info.error ?: "守护进程未启动") }
             }
@@ -307,6 +321,134 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateGeoIP() = runAction("GeoIP 数据库已更新") { it.updateGeoIP() }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_uiState.value.update.checking || _uiState.value.update.downloading) return
+        val st = _uiState.value.status
+        val proxyPort = st.settings.mixedPort.takeIf { st.running && it > 0 }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    update = it.update.copy(
+                        checking = true,
+                        error = if (silent) it.update.error else null,
+                    )
+                )
+            }
+            runCatching {
+                AppUpdater.checkForUpdate(
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    proxyPort = proxyPort,
+                )
+            }.onSuccess { info ->
+                _uiState.update {
+                    val prevPath = it.update.downloadedApkPath?.takeIf { path ->
+                        info != null && File(path).name == info.apkName && File(path).exists()
+                    }
+                    it.copy(
+                        update = it.update.copy(
+                            checking = false,
+                            checkedOnce = true,
+                            upToDate = info == null,
+                            available = info,
+                            downloadedApkPath = prevPath,
+                            error = null,
+                        )
+                    )
+                }
+                if (!silent) {
+                    if (info != null) {
+                        showToast("发现新版本 v${info.versionName}")
+                    } else {
+                        showToast("当前已是最新版本 (v${BuildConfig.VERSION_NAME})")
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            checking = false,
+                            checkedOnce = true,
+                            error = if (silent) it.update.error else (err.message ?: "检查更新失败"),
+                        )
+                    )
+                }
+                if (!silent) {
+                    showToast("检查更新失败: ${err.message ?: "网络异常"}")
+                }
+            }
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = _uiState.value.update.available ?: return
+        if (_uiState.value.update.downloading) return
+        val st = _uiState.value.status
+        val proxyPort = st.settings.mixedPort.takeIf { st.running && it > 0 }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    update = it.update.copy(
+                        downloading = true,
+                        downloadProgress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = info.apkSizeBytes,
+                        error = null,
+                    )
+                )
+            }
+            runCatching {
+                AppUpdater.downloadApk(
+                    context = getApplication(),
+                    info = info,
+                    proxyPort = proxyPort,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                ) { downloaded, total ->
+                    val progress = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _uiState.update { prev ->
+                        prev.copy(
+                            update = prev.update.copy(
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                downloadProgress = progress,
+                            )
+                        )
+                    }
+                }
+            }.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloading = false,
+                            downloadProgress = 1f,
+                            downloadedApkPath = apkFile.absolutePath,
+                            error = null,
+                        )
+                    )
+                }
+                installDownloadedUpdate()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloading = false,
+                            error = err.message ?: "下载失败",
+                        )
+                    )
+                }
+                showToast("下载更新失败: ${err.message ?: "网络异常"}")
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val path = _uiState.value.update.downloadedApkPath ?: return
+        when (val result = AppUpdater.launchApkInstall(getApplication(), File(path))) {
+            InstallLaunchResult.Launched -> showToast("正在打开系统安装程序…")
+            InstallLaunchResult.NeedsUnknownSourcesPermission -> showToast("请先允许「安装未知应用」权限，返回后再点立即安装")
+            is InstallLaunchResult.Failed -> showToast(result.message)
+        }
+    }
 
     fun updateCoreSettings(mixedPort: Int, allowLan: Boolean, tunStack: String, logLevel: String) = runAction("核心设置已应用") {
         it.updateSettings(

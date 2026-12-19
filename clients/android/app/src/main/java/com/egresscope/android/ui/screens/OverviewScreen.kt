@@ -12,10 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,8 +63,8 @@ fun OverviewScreen(
     Column(
         modifier = Modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Hero VPN & Status Card
         BeCard {
@@ -75,7 +75,7 @@ fun OverviewScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BeStatusPill(
@@ -101,7 +101,7 @@ fun OverviewScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(5.dp))
                     val headline = when {
                         !state.vpnActive && !canConnect -> "尚未导入订阅"
                         st.egress.ip.isNotBlank() -> st.egress.ip
@@ -111,7 +111,7 @@ fun OverviewScreen(
                     Text(
                         text = headline,
                         color = c.primaryText,
-                        fontSize = if (headline.length > 18) 14.sp else 20.sp,
+                        fontSize = if (headline.length > 18) 13.sp else 18.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = if (st.egress.ip.isNotBlank() && (state.vpnActive || canConnect)) FontFamily.Monospace else FontFamily.Default,
                         maxLines = 1,
@@ -134,11 +134,13 @@ fun OverviewScreen(
                     Text(
                         text = subtitle,
                         color = c.secondaryText,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+
+                Spacer(Modifier.width(8.dp))
 
                 BePrimaryButton(
                     text = when {
@@ -153,71 +155,81 @@ fun OverviewScreen(
             }
 
             if (!state.daemonError.isNullOrBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Text(text = state.daemonError, color = c.red, fontSize = 12.sp)
+                Spacer(Modifier.height(5.dp))
+                Text(text = state.daemonError, color = c.red, fontSize = 11.sp)
             }
         }
 
-        // Mode Switcher
+        // Inline Outbound Mode Bar
         BeCard {
-            Text("出站模式", color = c.secondaryText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(8.dp))
-            BeSegmentedBar(
-                options = listOf("rule" to "规则", "global" to "全局", "direct" to "直连"),
-                selectedKey = st.settings.mode,
-                onSelect = onSelectMode,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("出站模式", color = c.secondaryText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                BeSegmentedBar(
+                    options = listOf("rule" to "规则", "global" to "全局", "direct" to "直连"),
+                    selectedKey = st.settings.mode,
+                    onSelect = onSelectMode,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
-        // Real-time Speed + Sparkline
+        // Compact Real-time Speed + Sparkline
         BeCard {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                    Text("下载", color = c.secondaryText, fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("下载", color = c.secondaryText, fontSize = 10.5.sp)
+                        Text("累计 ${formatBytes(st.downloadTotal)}", color = c.secondaryText, fontSize = 10.sp)
+                    }
                     Text(
                         formatSpeed(st.traffic.down),
                         color = c.primaryText,
-                        fontSize = 18.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                     )
-                    Text("累计 ${formatBytes(st.downloadTotal)}", color = c.secondaryText, fontSize = 11.sp)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("上传", color = c.secondaryText, fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("累计 ${formatBytes(st.uploadTotal)}", color = c.secondaryText, fontSize = 10.sp)
+                        Text("上传", color = c.secondaryText, fontSize = 10.5.sp)
+                    }
                     Text(
                         formatSpeed(st.traffic.up),
                         color = c.primaryText,
-                        fontSize = 18.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                     )
-                    Text("累计 ${formatBytes(st.uploadTotal)}", color = c.secondaryText, fontSize = 11.sp)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             TrafficSparkline(
                 samples = state.trafficHistory,
                 downColor = c.accent,
                 upColor = c.green,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp),
+                    .height(36.dp),
             )
         }
 
         // Active Profile & Rules Summary
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BeCard(modifier = Modifier.weight(1f)) {
-                Text("当前订阅", color = c.secondaryText, fontSize = 11.sp)
-                Spacer(Modifier.height(4.dp))
+                Text("当前订阅", color = c.secondaryText, fontSize = 10.5.sp)
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = st.activeProfile?.name ?: "未选择",
                     color = c.primaryText,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -225,22 +237,22 @@ fun OverviewScreen(
                 Text(
                     text = "${st.activeProfile?.nodeCount ?: 0} 节点",
                     color = c.secondaryText,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                 )
             }
             BeCard(modifier = Modifier.weight(1f)) {
-                Text("规则配置", color = c.secondaryText, fontSize = 11.sp)
-                Spacer(Modifier.height(4.dp))
+                Text("规则配置", color = c.secondaryText, fontSize = 10.5.sp)
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = "${st.rulesSummary.enabledCustomCount} 自定义",
                     color = c.primaryText,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = "${st.rulesSummary.enabledRuleSetCount}/${st.rulesSummary.ruleSetCount} 规则集",
                     color = c.secondaryText,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                 )
             }
         }
@@ -252,19 +264,19 @@ fun OverviewScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("连通性检测", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                IconButton(onClick = onRefreshDiagnostics, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "检测", tint = c.secondaryText, modifier = Modifier.size(18.dp))
+                Text("连通性检测", color = c.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onRefreshDiagnostics, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "检测", tint = c.secondaryText, modifier = Modifier.size(16.dp))
                 }
             }
             if (st.services.services.isEmpty()) {
-                Text("点击右上角刷新以检测出口 IP 与常用服务延迟", color = c.secondaryText, fontSize = 12.sp)
+                Text("点击右上角刷新以检测出口 IP 与常用服务延迟", color = c.secondaryText, fontSize = 11.sp)
             } else {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     st.services.services.take(4).forEach { item ->
                         BeStatusPill(
@@ -279,7 +291,7 @@ fun OverviewScreen(
         // Quick Tools Bar (Connections / Logs / Settings)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             BeSecondaryButton(
                 text = "连接 (${st.activeConnections})",
@@ -316,13 +328,13 @@ private fun TrafficSparkline(
             val p = Path()
             samples.forEachIndexed { idx, s ->
                 val x = idx * stepX
-                val y = size.height - (selector(s).toFloat() / maxVal) * (size.height - 6f) - 3f
+                val y = size.height - (selector(s).toFloat() / maxVal) * (size.height - 4f) - 2f
                 if (idx == 0) p.moveTo(x, y) else p.lineTo(x, y)
             }
             return p
         }
 
-        drawPath(buildPath { it.down }, color = downColor, style = Stroke(width = 3f, cap = StrokeCap.Round))
-        drawPath(buildPath { it.up }, color = upColor, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+        drawPath(buildPath { it.down }, color = downColor, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+        drawPath(buildPath { it.up }, color = upColor, style = Stroke(width = 2f, cap = StrokeCap.Round))
     }
 }

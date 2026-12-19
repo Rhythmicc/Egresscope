@@ -75,7 +75,7 @@ fun RulesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         BeSegmentedBar(
             options = listOf(
@@ -86,17 +86,17 @@ fun RulesScreen(
             onSelect = { subTab = it },
         )
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(7.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索域名 / 规则 / 策略", fontSize = 13.sp) },
+                placeholder = { Text("搜索域名 / 规则 / 策略", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -108,10 +108,10 @@ fun RulesScreen(
         }
 
         if (subTab == "sets") {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 BeSecondaryButton(
                     text = "刷新远端规则",
@@ -126,7 +126,7 @@ fun RulesScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(7.dp))
 
         if (subTab == "custom") {
             val filtered = remember(ws.customRules, query) {

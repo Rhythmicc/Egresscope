@@ -22,6 +22,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -71,40 +72,40 @@ fun ConnectionsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedTextField(
                 value = filter,
                 onValueChange = { filter = it },
-                placeholder = { Text("筛选域名 / IP / 节点 / 规则", fontSize = 13.sp) },
+                placeholder = { Text("筛选域名 / IP / 节点 / 规则", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             BeSecondaryButton(text = "全部断开", destructive = true, onClick = onCloseAll)
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         if (filtered.isEmpty()) {
             BeCard {
-                Text("暂无活跃连接", color = c.primaryText, fontWeight = FontWeight.SemiBold)
+                Text("暂无活跃连接", color = c.primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         } else {
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 12.dp),
             ) {
                 items(filtered, key = { it.id }) { conn ->
                     var menuExpanded by remember { mutableStateOf(false) }
                     val target = conn.metadata.host.ifBlank { conn.metadata.destinationIP }
                     val chainText = conn.chains.reversed().joinToString(" → ")
 
-                    BeCard(padding = PaddingValues(12.dp)) {
+                    BeCard(padding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -183,19 +184,19 @@ fun LogsScreen(state: EgresscopeUiState) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("过滤日志关键字 / 级别", fontSize = 13.sp) },
+            placeholder = { Text("过滤日志关键字 / 级别", fontSize = 12.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            contentPadding = PaddingValues(bottom = 12.dp),
         ) {
             items(filtered, key = { it.seq }) { entry ->
                 val tone = when (entry.level.lowercase()) {
@@ -203,16 +204,16 @@ fun LogsScreen(state: EgresscopeUiState) {
                     "warning", "warn" -> c.orange
                     else -> c.secondaryText
                 }
-                BeCard(padding = PaddingValues(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                BeCard(padding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         BeStatusPill(label = entry.source, tone = c.accent)
                         BeStatusPill(label = entry.level.uppercase(), tone = tone)
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         text = entry.message,
                         color = c.primaryText,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace,
                     )
                 }
@@ -226,10 +227,15 @@ fun SettingsScreen(
     state: EgresscopeUiState,
     onSaveSettings: (mixedPort: Int, allowLan: Boolean, tunStack: String, logLevel: String) -> Unit,
     onUpdateGeoIP: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
     val c = LocalBeColors.current
     val settings = state.status.settings
     val geo = state.status.geoip
+    val upd = state.update
 
     var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
     var allowLan by remember(settings.allowLan) { mutableStateOf(settings.allowLan) }
@@ -239,45 +245,45 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BeCard {
-            Text("内核与隧道配置", color = c.primaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
+            Text("内核与隧道配置", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = portText,
                 onValueChange = { portText = it.filter { ch -> ch.isDigit() } },
-                label = { Text("本地混合端口（Mixed Port）") },
+                label = { Text("本地混合端口（Mixed Port）", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("允许局域网连接（Allow LAN）", color = c.primaryText, fontSize = 13.sp)
+                Text("允许局域网连接（Allow LAN）", color = c.primaryText, fontSize = 12.5.sp)
                 Switch(checked = allowLan, onCheckedChange = { allowLan = it })
             }
-            Spacer(Modifier.height(8.dp))
-            Text("TUN 协议栈", color = c.secondaryText, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
+            Text("TUN 协议栈", color = c.secondaryText, fontSize = 11.5.sp)
+            Spacer(Modifier.height(4.dp))
             BeSegmentedBar(
                 options = listOf("mixed" to "Mixed", "gvisor" to "gVisor", "system" to "System"),
                 selectedKey = tunStack,
                 onSelect = { tunStack = it },
             )
-            Spacer(Modifier.height(10.dp))
-            Text("日志级别", color = c.secondaryText, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("日志级别", color = c.secondaryText, fontSize = 11.5.sp)
+            Spacer(Modifier.height(4.dp))
             BeSegmentedBar(
                 options = listOf("info" to "Info", "warning" to "Warn", "error" to "Error", "debug" to "Debug"),
                 selectedKey = logLevel,
                 onSelect = { logLevel = it },
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             BePrimaryButton(
                 text = "保存并应用",
                 onClick = {
@@ -295,11 +301,11 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("GeoIP 数据库", color = c.primaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("GeoIP 数据库", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         text = if (geo.available) "${geo.fileName} · ${formatBytes(geo.size)}" else "未安装",
                         color = c.secondaryText,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                     )
                 }
                 BeSecondaryButton(text = "立即更新", onClick = onUpdateGeoIP)
@@ -307,11 +313,96 @@ fun SettingsScreen(
         }
 
         BeCard {
-            Text("运行时信息", color = c.primaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Text("Mihomo 内核：${state.status.coreVersion.ifBlank { "v1.19.34" }}", color = c.secondaryText, fontSize = 12.sp)
-            Text("客户端版本：Egresscope Android ${BuildConfig.VERSION_NAME}", color = c.secondaryText, fontSize = 12.sp)
-            Text("开源协议：GNU GPL-3.0", color = c.secondaryText, fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("版本与更新", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "客户端 v${BuildConfig.VERSION_NAME} · Mihomo ${state.status.coreVersion.ifBlank { "v1.19.34" }} · GPL-3.0",
+                        color = c.secondaryText,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BeSecondaryButton(
+                    text = if (upd.checking) "检查中…" else "检查更新",
+                    enabled = !upd.checking && !upd.downloading,
+                    onClick = onCheckUpdates,
+                )
+            }
+
+            if (upd.upToDate && upd.available == null) {
+                Spacer(Modifier.height(6.dp))
+                BeStatusPill(label = "当前已是最新版本", tone = c.green, showDot = true)
+            }
+
+            upd.available?.let { avail ->
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BeStatusPill(label = "新版本 v${avail.versionName}", tone = c.accent, showDot = true)
+                    Text(
+                        text = formatBytes(avail.apkSizeBytes),
+                        color = c.secondaryText,
+                        fontSize = 11.sp,
+                    )
+                }
+                if (avail.releaseNotes.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = avail.releaseNotes,
+                        color = c.secondaryText,
+                        fontSize = 11.5.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (upd.downloading) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { upd.downloadProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = c.accent,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "下载中 ${formatBytes(upd.downloadedBytes)} / ${formatBytes(upd.totalBytes)} (${(upd.downloadProgress * 100).toInt()}%)",
+                        color = c.secondaryText,
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BePrimaryButton(
+                        text = when {
+                            upd.downloading -> "下载中…"
+                            upd.downloadedApkPath != null -> "立即安装"
+                            else -> "下载并安装"
+                        },
+                        enabled = !upd.downloading,
+                        onClick = if (upd.downloadedApkPath != null) onInstallUpdate else onDownloadUpdate,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BeSecondaryButton(
+                        text = "发布页",
+                        onClick = { onOpenUrl(avail.htmlUrl) },
+                    )
+                }
+            }
+
+            if (!upd.error.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(text = upd.error, color = c.red, fontSize = 11.5.sp)
+            }
         }
     }
 }

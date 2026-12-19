@@ -53,11 +53,11 @@ fun ProfilesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             BePrimaryButton(
                 text = "+ 添加订阅链接",
@@ -70,22 +70,22 @@ fun ProfilesScreen(
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
 
         if (state.profiles.isEmpty()) {
             BeCard {
-                Text("尚未添加任何订阅", color = c.primaryText, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
+                Text("尚未添加任何订阅", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(3.dp))
                 Text(
                     "导入 Clash/Mihomo 订阅链接或本地 YAML 后，Egresscope 会自动提取节点并套用统一分流模板与规则集。",
                     color = c.secondaryText,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                 )
             }
         } else {
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = PaddingValues(bottom = 12.dp),
             ) {
                 items(state.profiles, key = { it.id }) { prof ->
                     val active = prof.id == state.activeProfileId
