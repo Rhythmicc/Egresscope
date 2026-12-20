@@ -71,6 +71,10 @@ Egresscope 提供原生 **macOS**（SwiftUI + Go 守护进程，区分 Apple Sil
    - 先尝试双击打开一次，点击「完成」或「取消」；
    - 打开 **系统设置 → 隐私与安全性**，滑到「安全性」区域，点击 `Egresscope` 右侧的 **仍要打开**。
 
+### Android 侧载安装提示 Google Play 保护机制
+
+预构建的 Android `.apk` 通过 GitHub Releases 分发（未上架 Google Play），且包含系统 VPN 权限。如果安装时遇到 Google Play 保护机制拦截或风险提示，请先核对下载包与 Release 页 `SHA256SUMS.txt` 的校验值一致，再在弹窗中点击 **「更多详情」→「仍要安装」** 即可继续。
+
 ## 统计边界
 
 Egresscope 从 mihomo 控制器读取连接累计计数器。采集器默认每 2 秒观察连接、每 10 秒将完整区间增量原子写入 SQLite；连接结束后仍可查询目标、规则、出口链路与累计字节。

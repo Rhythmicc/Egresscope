@@ -46,6 +46,10 @@ Prebuilt macOS `.dmg` packages use ad-hoc signing (not notarized with a paid App
 
 2. **System Settings (GUI)** — when prompted that the developer cannot be verified, open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to `Egresscope`.
 
+### Android Sideload & Google Play Protect Notice
+
+Prebuilt Android `.apk` packages are distributed directly via GitHub Releases (not Google Play) and request `BIND_VPN_SERVICE`. If Google Play Protect shows a sideload warning on installation, verify the downloaded APK against `SHA256SUMS.txt` on the Release page and tap **More details → Install anyway**.
+
 ## Building From Source
 
 ### Docker / Web Gateway Control Plane

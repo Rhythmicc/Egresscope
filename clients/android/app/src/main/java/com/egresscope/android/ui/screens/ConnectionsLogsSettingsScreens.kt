@@ -22,7 +22,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -228,8 +227,6 @@ fun SettingsScreen(
     onSaveSettings: (mixedPort: Int, allowLan: Boolean, tunStack: String, logLevel: String) -> Unit,
     onUpdateGeoIP: () -> Unit,
     onCheckUpdates: () -> Unit,
-    onDownloadUpdate: () -> Unit,
-    onInstallUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val c = LocalBeColors.current
@@ -330,7 +327,7 @@ fun SettingsScreen(
                 }
                 BeSecondaryButton(
                     text = if (upd.checking) "检查中…" else "检查更新",
-                    enabled = !upd.checking && !upd.downloading,
+                    enabled = !upd.checking,
                     onClick = onCheckUpdates,
                 )
             }
@@ -363,33 +360,14 @@ fun SettingsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (upd.downloading) {
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { upd.downloadProgress },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = c.accent,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = "下载中 ${formatBytes(upd.downloadedBytes)} / ${formatBytes(upd.totalBytes)} (${(upd.downloadProgress * 100).toInt()}%)",
-                        color = c.secondaryText,
-                        fontSize = 11.sp,
-                    )
-                }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     BePrimaryButton(
-                        text = when {
-                            upd.downloading -> "下载中…"
-                            upd.downloadedApkPath != null -> "立即安装"
-                            else -> "下载并安装"
-                        },
-                        enabled = !upd.downloading,
-                        onClick = if (upd.downloadedApkPath != null) onInstallUpdate else onDownloadUpdate,
+                        text = "浏览器下载",
+                        onClick = { onOpenUrl(avail.apkDownloadUrl) },
                         modifier = Modifier.weight(1f),
                     )
                     BeSecondaryButton(

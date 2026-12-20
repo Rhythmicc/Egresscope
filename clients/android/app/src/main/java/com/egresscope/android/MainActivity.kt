@@ -44,7 +44,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -321,8 +320,6 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                     onSaveSettings = vm::updateCoreSettings,
                     onUpdateGeoIP = vm::updateGeoIP,
                     onCheckUpdates = { vm.checkForUpdates(silent = false) },
-                    onDownloadUpdate = vm::downloadUpdate,
-                    onInstallUpdate = vm::installDownloadedUpdate,
                     onOpenUrl = openBrowserUrl,
                 )
                 null -> when (currentTab) {
@@ -400,7 +397,7 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
     if (showUpdateDialog && avail != null) {
         val upd = state.update
         AlertDialog(
-            onDismissRequest = { if (!upd.downloading) showUpdateDialog = false },
+            onDismissRequest = { showUpdateDialog = false },
             title = { Text("发现新版本 v${avail.versionName}", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(
@@ -420,18 +417,6 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                             lineHeight = 17.sp,
                         )
                     }
-                    if (upd.downloading) {
-                        LinearProgressIndicator(
-                            progress = { upd.downloadProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = c.accent,
-                        )
-                        Text(
-                            text = "下载中 ${formatBytes(upd.downloadedBytes)} / ${formatBytes(upd.totalBytes)} (${(upd.downloadProgress * 100).toInt()}%)",
-                            color = c.secondaryText,
-                            fontSize = 11.sp,
-                        )
-                    }
                     if (!upd.error.isNullOrBlank()) {
                         Text(text = upd.error, color = c.red, fontSize = 11.5.sp)
                     }
@@ -439,33 +424,20 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = !upd.downloading,
                     onClick = {
-                        if (upd.downloadedApkPath != null) {
-                            vm.installDownloadedUpdate()
-                        } else {
-                            vm.downloadUpdate()
-                        }
+                        showUpdateDialog = false
+                        openBrowserUrl(avail.apkDownloadUrl)
                     },
                 ) {
-                    Text(
-                        when {
-                            upd.downloading -> "下载中…"
-                            upd.downloadedApkPath != null -> "立即安装"
-                            else -> "下载并安装"
-                        }
-                    )
+                    Text("浏览器下载")
                 }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = { openBrowserUrl(avail.htmlUrl) }) {
-                        Text("GitHub")
+                        Text("发布页")
                     }
-                    TextButton(
-                        enabled = !upd.downloading,
-                        onClick = { showUpdateDialog = false },
-                    ) {
+                    TextButton(onClick = { showUpdateDialog = false }) {
                         Text("稍后")
                     }
                 }
