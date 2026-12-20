@@ -1,7 +1,10 @@
 package com.egresscope.android.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -21,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -76,17 +81,19 @@ fun MeshScreen(
 
     val statusColor = when (ts.state) {
         "connected" -> c.green
-        "needs_login", "starting", "connecting" -> c.orange
+        "needs_login", "needs_approval", "starting", "connecting" -> c.orange
         "error" -> c.red
         else -> c.secondaryText
     }
     val statusText = when (ts.state) {
         "connected" -> "已连接"
         "needs_login" -> "等待认证"
+        "needs_approval" -> "等待审批"
         "starting", "connecting" -> "连接中"
         "error" -> "连接异常"
         else -> "未开启"
     }
+    val isFetchingLogin = ts.loginState == "fetching" || state.busyAction
 
     Column(
         modifier = Modifier
@@ -111,7 +118,7 @@ fun MeshScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = if (ts.tailscaleIp.isNotBlank()) "${ts.tailscaleIp} · ${ts.tailscaleDns.ifBlank { ts.selfName }}" else "单 VPN 隧道同时承载代理分流与 Tailscale / Headscale 私有内网",
+                        text = if (ts.tailscaleIp.isNotBlank()) "${ts.tailscaleIp}${if (ts.selfDisplayName.isNotBlank()) " · ${ts.selfDisplayName}" else ""}" else "单 VPN 隧道同时承载代理分流与 Tailscale / Headscale 私有内网",
                         color = c.secondaryText,
                         fontSize = 12.sp,
                         maxLines = 2,
@@ -134,25 +141,75 @@ fun MeshScreen(
                 )
             }
 
-            if (ts.loginUrl.isNotBlank()) {
+            if (ts.authUrl.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surfaceInset)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(ts.authUrl))
+                            onCopyToast("已复制认证链接")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = ts.authUrl,
+                        color = c.primaryText,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 BePrimaryButton(
                     text = "在浏览器中完成登录 / 授权",
-                    onClick = { onOpenUrl(ts.loginUrl) },
+                    onClick = { onOpenUrl(ts.authUrl) },
                     modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BeSecondaryButton(
+                        text = "复制链接",
+                        onClick = {
+                            clipboard.setText(AnnotatedString(ts.authUrl))
+                            onCopyToast("已复制认证链接")
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    BeSecondaryButton(
+                        text = if (isFetchingLogin) "刷新中…" else "刷新链接",
+                        enabled = !isFetchingLogin,
+                        onClick = onLoginTailscale,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else if (ts.state == "needs_approval") {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "设备已提交认证请求，请在 Headscale / Tailscale 管理后台批准后自动上线。",
+                    color = c.orange,
+                    fontSize = 12.sp,
                 )
             } else if (tsCfg.enabled && ts.state == "needs_login") {
                 Spacer(Modifier.height(10.dp))
                 BePrimaryButton(
-                    text = "获取认证链接",
+                    text = if (isFetchingLogin) "正在获取认证链接…" else "获取认证链接",
+                    enabled = !isFetchingLogin,
                     onClick = onLoginTailscale,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
-            if (ts.lastError.isNotBlank()) {
+            if (ts.displayError.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
-                Text(text = ts.lastError, color = c.red, fontSize = 12.sp)
+                Text(text = ts.displayError, color = c.red, fontSize = 12.sp)
             }
 
             if (ts.state == "connected") {
@@ -185,11 +242,11 @@ fun MeshScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Tailnet 设备", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${ts.onlineCount} 在线 · ${ts.peerCount} 总计", color = c.secondaryText, fontSize = 12.sp)
+                    Text("${ts.onlineCount} 在线 · ${ts.peers.size} 总计", color = c.secondaryText, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ts.peers.filter { !it.isSelf }.forEach { peer ->
+                    ts.peers.forEach { peer ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -228,11 +285,11 @@ fun MeshScreen(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (peer.exitNodeOption) {
-                                    val activeExit = ts.exitNode == peer.ip || ts.exitNode == peer.name
+                                if (peer.exitOption) {
+                                    val activeExit = peer.isExitNode || ts.exitNode == peer.id || (peer.ip.isNotBlank() && ts.exitNode == peer.ip)
                                     BeSecondaryButton(
                                         text = if (activeExit) "取消出口" else "设为出口",
-                                        onClick = { onSetExitNode(if (activeExit) "" else peer.ip) },
+                                        onClick = { onSetExitNode(if (activeExit) "" else peer.id.ifBlank { peer.ip }) },
                                     )
                                 }
                                 if (peer.online && peer.ip.isNotBlank()) {

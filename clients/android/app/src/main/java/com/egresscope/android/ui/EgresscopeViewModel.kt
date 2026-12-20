@@ -286,15 +286,50 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
         acceptRoutes: Boolean,
         acceptDns: Boolean,
         defaultUpstream: String,
-    ) = runAction("Tailscale 配置已应用") {
-        it.updateTailscale(enabled, hostname, controlUrl, authKey, acceptRoutes, acceptDns, defaultUpstream)
+    ) = runAction("Tailscale 配置已应用") { c ->
+        val resp = c.updateTailscale(enabled, hostname, controlUrl, authKey, acceptRoutes, acceptDns, defaultUpstream)
+        DaemonController.setHasConnectableConfig(resp.activeProfile != null || resp.tailscale.enabled)
+        _uiState.update { it.copy(status = resp, daemonReady = true) }
     }
 
-    fun loginTailscale() = runAction("正在获取登录链接…") { it.loginTailscale() }
+    fun loginTailscale() {
+        val c = client ?: run {
+            showToast("本地核心尚未就绪")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyAction = true) }
+            showToast("正在获取认证链接…")
+            runCatching { c.loginTailscale() }
+                .onSuccess { resp ->
+                    DaemonController.setHasConnectableConfig(resp.activeProfile != null || resp.tailscale.enabled)
+                    _uiState.update { it.copy(status = resp, daemonReady = true) }
+                    val ts = resp.tailscale
+                    when {
+                        ts.authUrl.isNotBlank() -> showToast("已获取认证链接，可打开浏览器或复制链接")
+                        ts.displayError.isNotBlank() -> showToast("获取认证链接失败: ${ts.displayError}")
+                        ts.state == "connected" -> showToast("Tailscale 已连接")
+                        ts.state == "needs_approval" -> showToast("已提交认证，等待后台审批")
+                        else -> showToast("已发起认证请求，等待控制面返回…")
+                    }
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    showToast("获取认证链接失败: ${err.message ?: "请检查控制面地址与网络"}")
+                }
+            _uiState.update { it.copy(busyAction = false) }
+        }
+    }
 
-    fun logoutTailscale() = runAction("已退出 Tailscale") { it.logoutTailscale() }
+    fun logoutTailscale() = runAction("已退出 Tailscale") { c ->
+        val resp = c.logoutTailscale()
+        _uiState.update { it.copy(status = resp, daemonReady = true) }
+    }
 
-    fun setTailscaleExitNode(node: String) = runAction("Exit Node 已更新") { it.setTailscaleExitNode(node) }
+    fun setTailscaleExitNode(node: String) = runAction("Exit Node 已更新") { c ->
+        val resp = c.setTailscaleExitNode(node)
+        _uiState.update { it.copy(status = resp, daemonReady = true) }
+    }
 
     fun pingPeer(addr: String) {
         val c = client ?: return
@@ -302,7 +337,8 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
             runCatching { c.pingTailscalePeer(addr) }
                 .onSuccess { res ->
                     _uiState.update { it.copy(lastPing = res) }
-                    val msg = if (res.ok) "${res.target}: ${"%.1f".format(res.latencyMs)} ms (${res.via})" else "Ping 失败: ${res.error}"
+                    val via = res.via.ifBlank { res.path }.ifBlank { "ok" }
+                    val msg = if (res.ok) "${res.target}: ${"%.1f".format(res.latencyMs)} ms ($via)" else "Ping 失败: ${res.error.ifBlank { "无响应" }}"
                     showToast(msg)
                 }
                 .onFailure { showToast(it.message ?: "Ping 失败") }

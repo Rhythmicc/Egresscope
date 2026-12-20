@@ -732,6 +732,7 @@ func (s *Service) RequestLogin(ctx context.Context) error {
 		s.mu.Unlock()
 		return errors.New("Tailscale 尚未启动")
 	}
+	prevURL := strings.TrimSpace(s.status.AuthURL)
 	s.status.LoginState = "fetching"
 	s.status.LoginError = ""
 	s.loginRequested = true
@@ -746,6 +747,69 @@ func (s *Service) RequestLogin(ctx context.Context) error {
 		s.mu.Unlock()
 		return err
 	}
+
+	// Wait briefly for BrowseToURL on the IPN bus (with lc.Status fallback) so the
+	// HTTP response immediately carries the fresh authUrl whenever control responds quickly.
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+
+	ticks := 0
+waitLoop:
+	for {
+		s.mu.RLock()
+		curState := s.status.State
+		curLoginState := s.status.LoginState
+		curURL := strings.TrimSpace(s.status.AuthURL)
+		s.mu.RUnlock()
+
+		if curState == "connected" || curState == "needs_approval" || curLoginState == "failed" {
+			break
+		}
+		if curURL != "" && (prevURL == "" || curURL != prevURL) {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			break waitLoop
+		case <-deadline.C:
+			break waitLoop
+		case <-ticker.C:
+			ticks++
+			if ticks == 4 || ticks == 10 || ticks == 20 {
+				pollCtx, pollCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				st, err := lc.Status(pollCtx)
+				if err == nil && st != nil {
+					if st.BackendState == "Running" {
+						s.refreshStatus(pollCtx, lc)
+						pollCancel()
+						break waitLoop
+					}
+					if u := strings.TrimSpace(st.AuthURL); u != "" {
+						now := time.Now().UTC()
+						s.mu.Lock()
+						s.status.AuthURL = u
+						s.status.LoginState = "ready"
+						s.status.State = "needs_login"
+						s.status.LoginError = ""
+						s.status.UpdatedAt = &now
+						s.mu.Unlock()
+						pollCancel()
+						break waitLoop
+					}
+				}
+				pollCancel()
+			}
+		}
+	}
+
+	s.mu.Lock()
+	if strings.TrimSpace(s.status.AuthURL) != "" && s.status.LoginState == "fetching" {
+		s.status.LoginState = "ready"
+	}
+	s.mu.Unlock()
 	return nil
 }
 

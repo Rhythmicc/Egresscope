@@ -69,44 +69,59 @@ data class MeshPeer(
     val id: String = "",
     val name: String = "",
     val dnsName: String = "",
-    val ip: String = "",
+    val addrs: List<String> = emptyList(),
     val os: String = "",
     val online: Boolean = false,
-    val active: Boolean = false,
-    val isSelf: Boolean = false,
-    val exitNode: Boolean = false,
-    val exitNodeOption: Boolean = false,
-    val relay: String = "",
-    val curAddr: String = "",
-)
+    val exitOption: Boolean = false,
+    val isExitNode: Boolean = false,
+    val lastSeen: String = "",
+    val keyExpiry: String = "",
+    val routes: List<String> = emptyList(),
+    val rxBytes: Long = 0,
+    val txBytes: Long = 0,
+) {
+    val ip: String
+        get() = addrs.firstOrNull { !it.contains(':') } ?: addrs.firstOrNull().orEmpty()
+}
 
 @Serializable
 data class TailscaleRuntime(
     val enabled: Boolean = false,
     val state: String = "disabled",
-    val selfName: String = "",
-    val tailscaleIp: String = "",
-    val tailscaleDns: String = "",
+    val loginState: String = "",
+    val authUrl: String = "",
+    val loginError: String = "",
     val tailnetName: String = "",
     val magicDnsSuffix: String = "",
-    val loginUrl: String = "",
-    val exitNode: String = "",
+    val hostname: String = "",
     val effectiveUpstream: String = "DIRECT",
-    val peerCount: Int = 0,
-    val onlineCount: Int = 0,
+    val tailscaleIp: String = "",
+    val self: MeshPeer? = null,
+    val exitNode: String = "",
     val peers: List<MeshPeer> = emptyList(),
-    val lastError: String = "",
-)
+    val onlineCount: Int = 0,
+    val message: String = "",
+) {
+    val displayError: String
+        get() = loginError.ifBlank { message }
+
+    val selfDisplayName: String
+        get() = self?.dnsName?.ifBlank { null }
+            ?: self?.name?.ifBlank { null }
+            ?: hostname
+}
 
 @Serializable
 data class TailscalePingResult(
-    val ok: Boolean = false,
     val target: String = "",
     val latencyMs: Double = 0.0,
+    val path: String = "",
     val via: String = "",
-    val endpoint: String = "",
     val error: String = "",
-)
+) {
+    val ok: Boolean
+        get() = error.isBlank() && latencyMs > 0.0
+}
 
 @Serializable
 data class RulesSummary(

@@ -1,0 +1,100 @@
+package com.egresscope.android
+
+import com.egresscope.android.data.DaemonStatus
+import com.egresscope.android.data.TailscalePingResult
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TailscaleModelsTest {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+    @Test
+    fun decodesGoStatusWithAuthUrlAndPeers() {
+        val raw = """
+            {
+              "running": true,
+              "mode": "android",
+              "tailscale": {
+                "enabled": true,
+                "state": "needs_login",
+                "loginState": "ready",
+                "authUrl": "https://headscale.example.com/register/hskey-authreq-abc123",
+                "loginError": "",
+                "tailnetName": "example-tailnet",
+                "magicDnsSuffix": "lan.example.com",
+                "hostname": "android-phone",
+                "effectiveUpstream": "DIRECT",
+                "tailscaleIp": "100.64.0.12",
+                "self": {
+                  "id": "self-1",
+                  "name": "android-phone",
+                  "dnsName": "android-phone.lan.example.com",
+                  "addrs": ["100.64.0.12", "fd7a:115c:a1e0::12"],
+                  "os": "android",
+                  "online": true,
+                  "exitOption": false,
+                  "isExitNode": false
+                },
+                "exitNode": "peer-exit-1",
+                "peers": [
+                  {
+                    "id": "peer-exit-1",
+                    "name": "hk-gateway",
+                    "dnsName": "hk-gateway.lan.example.com",
+                    "addrs": ["fd7a:115c:a1e0::1", "100.64.0.1"],
+                    "os": "linux",
+                    "online": true,
+                    "exitOption": true,
+                    "isExitNode": true,
+                    "routes": ["192.168.31.0/24"]
+                  }
+                ],
+                "onlineCount": 1,
+                "message": "waiting for login"
+              }
+            }
+        """.trimIndent()
+
+        val status = json.decodeFromString<DaemonStatus>(raw)
+        val ts = status.tailscale
+        assertTrue(ts.enabled)
+        assertEquals("needs_login", ts.state)
+        assertEquals("ready", ts.loginState)
+        assertEquals("https://headscale.example.com/register/hskey-authreq-abc123", ts.authUrl)
+        assertEquals("android-phone", ts.hostname)
+        assertEquals("android-phone.lan.example.com", ts.selfDisplayName)
+        assertEquals("waiting for login", ts.displayError)
+        assertNotNull(ts.self)
+        assertEquals("100.64.0.12", ts.self!!.ip)
+
+        assertEquals(1, ts.peers.size)
+        val peer = ts.peers.first()
+        assertEquals("peer-exit-1", peer.id)
+        assertEquals("100.64.0.1", peer.ip)
+        assertTrue(peer.exitOption)
+        assertTrue(peer.isExitNode)
+        assertEquals(listOf("192.168.31.0/24"), peer.routes)
+    }
+
+    @Test
+    fun decodesGoPingResult() {
+        val okRaw = """{"target":"100.64.0.1","latencyMs":18.4,"path":"direct","via":"direct (203.0.113.1:41641)"}"""
+        val okRes = json.decodeFromString<TailscalePingResult>(okRaw)
+        assertTrue(okRes.ok)
+        assertEquals("100.64.0.1", okRes.target)
+        assertEquals(18.4, okRes.latencyMs, 0.01)
+        assertEquals("direct", okRes.path)
+
+        val errRaw = """{"target":"100.64.0.9","latencyMs":0,"path":"","error":"peer offline"}"""
+        val errRes = json.decodeFromString<TailscalePingResult>(errRaw)
+        assertFalse(errRes.ok)
+        assertEquals("peer offline", errRes.error)
+    }
+}

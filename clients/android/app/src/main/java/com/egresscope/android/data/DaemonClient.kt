@@ -183,7 +183,7 @@ class DaemonClient(
         acceptRoutes: Boolean = true,
         acceptDns: Boolean = true,
         defaultUpstream: String = "DIRECT",
-    ): TailscaleRuntime {
+    ): DaemonStatus {
         val payload = buildJsonObject {
             put("enabled", enabled)
             put("hostname", hostname)
@@ -196,11 +196,11 @@ class DaemonClient(
         return request("PUT", "/api/v1/tailscale", json.encodeToString(JsonObject.serializer(), payload))
     }
 
-    suspend fun loginTailscale(): TailscaleRuntime = request("POST", "/api/v1/tailscale/login")
+    suspend fun loginTailscale(): DaemonStatus = request("POST", "/api/v1/tailscale/login")
 
-    suspend fun logoutTailscale(): TailscaleRuntime = request("POST", "/api/v1/tailscale/logout")
+    suspend fun logoutTailscale(): DaemonStatus = request("POST", "/api/v1/tailscale/logout")
 
-    suspend fun setTailscaleExitNode(exitNode: String): TailscaleRuntime {
+    suspend fun setTailscaleExitNode(exitNode: String): DaemonStatus {
         val payload = buildJsonObject { put("exitNode", exitNode) }
         return request("POST", "/api/v1/tailscale/exit-node", json.encodeToString(JsonObject.serializer(), payload))
     }
