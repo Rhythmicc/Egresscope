@@ -476,7 +476,7 @@ func normalizeStateDefaults(st *AppState) bool {
 			changed = true
 		}
 		if st.Rules.CatalogVersion < CurrentRuleCatalogVersion {
-			if IsUnmodifiedLegacyV1RuleSets(st.Rules.RuleSets) {
+			if IsUnmodifiedManagedRuleSets(st.Rules.RuleSets) {
 				st.Rules.RuleSets = DefaultRuleSets()
 			}
 			st.Rules.CatalogVersion = CurrentRuleCatalogVersion

@@ -641,12 +641,10 @@ DELIVERY_SERVICE_POLICIES = (
     "🎓 学术资源",
     "🪙 加密货币",
     "🎮 游戏平台",
-    "Ⓜ️ 微软云盘",
     "📺 哔哩哔哩",
     "🌏 国内媒体",
     "🍎 苹果服务",
     "Ⓜ️ 微软服务",
-    "Ⓜ️ 微软Bing",
     "📢 谷歌FCM",
 )
 DELIVERY_DIRECT_FIRST_POLICIES = frozenset(
@@ -655,7 +653,6 @@ DELIVERY_DIRECT_FIRST_POLICIES = frozenset(
         "📺 哔哩哔哩",
         "🍎 苹果服务",
         "Ⓜ️ 微软服务",
-        "Ⓜ️ 微软Bing",
         "📢 谷歌FCM",
     }
 )

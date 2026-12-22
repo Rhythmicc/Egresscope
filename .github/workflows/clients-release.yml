@@ -99,11 +99,13 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          if gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "Release ${GITHUB_REF_NAME} already exists; skipping auto-publish."
           else
             gh release create "${GITHUB_REF_NAME}" release-artifacts/* \
+              -R "${GITHUB_REPOSITORY}" \
               --title "Egresscope App ${GITHUB_REF_NAME#app-} (macOS & Android)" \
               --generate-notes
           fi

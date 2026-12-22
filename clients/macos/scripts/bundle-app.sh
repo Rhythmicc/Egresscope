@@ -113,8 +113,8 @@ install -m 0644 "${CORE_DIR}/geoip.metadb" "${APP_BUNDLE}/Contents/Resources/cor
 install -m 0644 "${BUILD_DIR}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 install -m 0644 "${BUILD_DIR}/AppIcon.png" "${APP_BUNDLE}/Contents/Resources/AppIcon.png"
 
-APP_VERSION="${APP_VERSION:-0.1.8}"
-APP_BUILD="${APP_BUILD:-9}"
+APP_VERSION="${APP_VERSION:-0.1.9}"
+APP_BUILD="${APP_BUILD:-10}"
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

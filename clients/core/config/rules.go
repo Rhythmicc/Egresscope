@@ -22,7 +22,7 @@ type CustomRule struct {
 }
 
 // CurrentRuleCatalogVersion tracks the schema/content version of the built-in default rule-set catalog.
-const CurrentRuleCatalogVersion = 2
+const CurrentRuleCatalogVersion = 3
 
 // RuleSet represents an ordered remote HTTP rule-provider entry.
 type RuleSet struct {
@@ -138,6 +138,21 @@ func IsUnmodifiedLegacyV1RuleSets(sets []RuleSet) bool {
 	}
 	for _, rs := range sets {
 		if !strings.HasPrefix(strings.TrimSpace(rs.ID), "legacy-") {
+			return false
+		}
+	}
+	return true
+}
+
+// IsUnmodifiedManagedRuleSets reports whether sets consists solely of non-empty built-in managed entries
+// (legacy v1 or v2 defaults) so catalog upgrades can safely refresh unmodified installations.
+func IsUnmodifiedManagedRuleSets(sets []RuleSet) bool {
+	if len(sets) == 0 {
+		return false
+	}
+	for _, rs := range sets {
+		id := strings.TrimSpace(rs.ID)
+		if !strings.HasPrefix(id, "legacy-") && !strings.HasPrefix(id, "v2-") {
 			return false
 		}
 	}

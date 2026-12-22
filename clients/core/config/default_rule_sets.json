@@ -1,16 +1,6 @@
 {
-  "version": 2,
+  "version": 3,
   "ruleSets": [
-    {
-      "id": "v2-private-domain",
-      "name": "局域网域名",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs",
-      "policy": "🎯 全球直连",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
     {
       "id": "v2-private-ip",
       "name": "局域网IP",
@@ -53,212 +43,10 @@
       "format": "mrs"
     },
     {
-      "id": "v2-tiktok",
-      "name": "TikTok",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tiktok.mrs",
-      "policy": "🎵 TikTok",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
       "id": "v2-youtube",
       "name": "YouTube",
       "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.mrs",
       "policy": "📹 油管视频",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-netflix",
-      "name": "Netflix",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netflix.mrs",
-      "policy": "🎥 奈飞视频",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-netflix-ip",
-      "name": "Netflix IP",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/netflix.mrs",
-      "policy": "🎥 奈飞视频",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "ipcidr",
-      "format": "mrs",
-      "noResolve": true
-    },
-    {
-      "id": "v2-disney",
-      "name": "Disney+",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/disney.mrs",
-      "policy": "🎬 Disney+",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-hbo",
-      "name": "HBO",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/hbo.mrs",
-      "policy": "🎞️ HBO",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-bahamut",
-      "name": "巴哈姆特",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bahamut.mrs",
-      "policy": "📺 巴哈姆特",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-spotify",
-      "name": "Spotify",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/spotify.mrs",
-      "policy": "🌍 国外媒体",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-primevideo",
-      "name": "Prime Video",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/primevideo.mrs",
-      "policy": "🌍 国外媒体",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-twitch",
-      "name": "Twitch",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/twitch.mrs",
-      "policy": "🌍 国外媒体",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-proxy-media",
-      "name": "国外媒体",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-entertainment@!cn.mrs",
-      "policy": "🌍 国外媒体",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-telegram",
-      "name": "Telegram",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/telegram.mrs",
-      "policy": "📲 电报信息",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-telegram-ip",
-      "name": "Telegram IP",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs",
-      "policy": "📲 电报信息",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "ipcidr",
-      "format": "mrs",
-      "noResolve": true
-    },
-    {
-      "id": "v2-scholar-cn",
-      "name": "国内学术",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-scholar-cn.mrs",
-      "policy": "🎯 全球直连",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-scholar",
-      "name": "海外学术",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-scholar-!cn.mrs",
-      "policy": "🎓 学术资源",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-crypto",
-      "name": "加密货币",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-cryptocurrency.mrs",
-      "policy": "🪙 加密货币",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-bilibili",
-      "name": "哔哩哔哩",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili.mrs",
-      "policy": "📺 哔哩哔哩",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-biliintl",
-      "name": "哔哩哔哩国际",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/biliintl.mrs",
-      "policy": "📺 哔哩哔哩",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-china-media",
-      "name": "国内媒体",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-entertainment@cn.mrs",
-      "policy": "🌏 国内媒体",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-apple-cn",
-      "name": "苹果中国",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple-cn.mrs",
-      "policy": "🎯 全球直连",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-apple",
-      "name": "苹果服务",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple.mrs",
-      "policy": "🍎 苹果服务",
       "enabled": true,
       "interval": 86400,
       "behavior": "domain",
@@ -295,6 +83,157 @@
       "format": "mrs"
     },
     {
+      "id": "v2-telegram",
+      "name": "Telegram",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/telegram.mrs",
+      "policy": "📲 电报信息",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-telegram-ip",
+      "name": "Telegram IP",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs",
+      "policy": "📲 电报信息",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "ipcidr",
+      "format": "mrs",
+      "noResolve": true
+    },
+    {
+      "id": "v2-bilibili",
+      "name": "哔哩哔哩",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bilibili.mrs",
+      "policy": "📺 哔哩哔哩",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-tiktok",
+      "name": "TikTok",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tiktok.mrs",
+      "policy": "🎵 TikTok",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-cn",
+      "name": "国内域名",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs",
+      "policy": "🎯 全球直连",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-china-media",
+      "name": "国内媒体",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-entertainment@cn.mrs",
+      "policy": "🌏 国内媒体",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-netflix",
+      "name": "Netflix",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/netflix.mrs",
+      "policy": "🎥 奈飞视频",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-disney",
+      "name": "Disney+",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/disney.mrs",
+      "policy": "🎬 Disney+",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-hbo",
+      "name": "HBO",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/hbo.mrs",
+      "policy": "🎞️ HBO",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-bahamut",
+      "name": "巴哈姆特",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bahamut.mrs",
+      "policy": "📺 巴哈姆特",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-proxy-media",
+      "name": "国外媒体",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-entertainment@!cn.mrs",
+      "policy": "🌍 国外媒体",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-scholar",
+      "name": "海外学术",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-scholar-!cn.mrs",
+      "policy": "🎓 学术资源",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-crypto",
+      "name": "加密货币",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-cryptocurrency.mrs",
+      "policy": "🪙 加密货币",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-apple-cn",
+      "name": "苹果中国",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple-cn.mrs",
+      "policy": "🎯 全球直连",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
+      "id": "v2-apple",
+      "name": "苹果服务",
+      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple.mrs",
+      "policy": "🍎 苹果服务",
+      "enabled": true,
+      "interval": 86400,
+      "behavior": "domain",
+      "format": "mrs"
+    },
+    {
       "id": "v2-microsoft-cn",
       "name": "微软中国",
       "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft@cn.mrs",
@@ -305,40 +244,10 @@
       "format": "mrs"
     },
     {
-      "id": "v2-onedrive",
-      "name": "OneDrive",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/onedrive.mrs",
-      "policy": "Ⓜ️ 微软云盘",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-bing",
-      "name": "Bing",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/bing.mrs",
-      "policy": "Ⓜ️ 微软Bing",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
       "id": "v2-microsoft",
       "name": "微软服务",
       "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft.mrs",
       "policy": "Ⓜ️ 微软服务",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-steam-cn",
-      "name": "Steam 中国",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/steam@cn.mrs",
-      "policy": "🎯 全球直连",
       "enabled": true,
       "interval": 86400,
       "behavior": "domain",
@@ -369,16 +278,6 @@
       "name": "GFW 列表",
       "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
       "policy": "🚀 节点选择",
-      "enabled": true,
-      "interval": 86400,
-      "behavior": "domain",
-      "format": "mrs"
-    },
-    {
-      "id": "v2-cn",
-      "name": "国内域名",
-      "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs",
-      "policy": "🎯 全球直连",
       "enabled": true,
       "interval": 86400,
       "behavior": "domain",

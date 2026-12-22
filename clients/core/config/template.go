@@ -48,12 +48,10 @@ var ServicePolicies = []string{
 	"🎓 学术资源",
 	"🪙 加密货币",
 	"🎮 游戏平台",
-	"Ⓜ️ 微软云盘",
 	"📺 哔哩哔哩",
 	"🌏 国内媒体",
 	"🍎 苹果服务",
 	"Ⓜ️ 微软服务",
-	"Ⓜ️ 微软Bing",
 	"📢 谷歌FCM",
 }
 
@@ -63,7 +61,6 @@ var directFirstServicePolicies = map[string]bool{
 	"📺 哔哩哔哩":  true,
 	"🍎 苹果服务":  true,
 	"Ⓜ️ 微软服务": true,
-	"Ⓜ️ 微软Bing": true,
 	"📢 谷歌FCM": true,
 }
 
@@ -111,104 +108,19 @@ func defaultFakeIPFilter() []string {
 }
 
 func builtinDirectFastPathRules() []string {
-	lanRules := []string{
+	return []string{
 		"DOMAIN-SUFFIX,lan," + DirectPolicy,
 		"DOMAIN-SUFFIX,local," + DirectPolicy,
-		"DOMAIN-SUFFIX,localhost," + DirectPolicy,
 		"IP-CIDR,127.0.0.0/8," + DirectPolicy + ",no-resolve",
 		"IP-CIDR,10.0.0.0/8," + DirectPolicy + ",no-resolve",
 		"IP-CIDR,172.16.0.0/12," + DirectPolicy + ",no-resolve",
 		"IP-CIDR,192.168.0.0/16," + DirectPolicy + ",no-resolve",
-		"IP-CIDR,169.254.0.0/16," + DirectPolicy + ",no-resolve",
-		"IP-CIDR,224.0.0.0/4," + DirectPolicy + ",no-resolve",
-		"IP-CIDR,255.255.255.255/32," + DirectPolicy + ",no-resolve",
-		"IP-CIDR6,::1/128," + DirectPolicy + ",no-resolve",
-		"IP-CIDR6,fc00::/7," + DirectPolicy + ",no-resolve",
-		"IP-CIDR6,fe80::/10," + DirectPolicy + ",no-resolve",
+		// Douyin / ByteDance hot domains + gaps absent from geosite/cn.mrs
+		"DOMAIN-SUFFIX,douyin.com," + DirectPolicy,
+		"DOMAIN-SUFFIX,douyinvod.com," + DirectPolicy,
+		"DOMAIN-SUFFIX,snssdk.com," + DirectPolicy,
+		"DOMAIN-SUFFIX,toutiaopage.com," + DirectPolicy,
 	}
-	cnSuffixes := []string{
-		// Douyin / ByteDance CN & video CDNs (no overlap with TikTok / overseas domains)
-		"douyin.com",
-		"douyinvod.com",
-		"douyinpic.com",
-		"douyincdn.com",
-		"douyinliving.com",
-		"douyinstatic.com",
-		"douyinpay.com",
-		"iesdouyin.com",
-		"amemv.com",
-		"byteimg.com",
-		"bytetos.com",
-		"bytecdn.cn",
-		"bytecdntp.com",
-		"bytedance.com",
-		"bytedns.net",
-		"bytetcc.com",
-		"edge-byted.com",
-		"byteacctimg.com",
-		"byteeffecttos.com",
-		"pstatp.com",
-		"snssdk.com",
-		"toutiao.com",
-		"toutiaoimg.cn",
-		"toutiaoimg.com",
-		"toutiaovod.com",
-		"toutiaostatic.com",
-		"toutiaopic.com",
-		"toutiaocdn.com",
-		"toutiaopage.com",
-		"zjcdn.com",
-		"volceapplog.com",
-		"volcengine.com",
-		"ecombdapi.com",
-		"ecombdimg.com",
-		"ecombdstatic.com",
-		"bdurl.net",
-		// Core mainland-CN IM / Commerce / Map / Media CDNs
-		"weixin.qq.com",
-		"wechat.com",
-		"wx.qq.com",
-		"qpic.cn",
-		"qlogo.cn",
-		"gtimg.cn",
-		"gtimg.com",
-		"myqcloud.com",
-		"taobao.com",
-		"tmall.com",
-		"alicdn.com",
-		"alipay.com",
-		"alipayobjects.com",
-		"aliyuncs.com",
-		"jd.com",
-		"360buyimg.com",
-		"baidu.com",
-		"bdstatic.com",
-		"bdimg.com",
-		"meituan.com",
-		"meituan.net",
-		"dianping.com",
-		"dpfile.com",
-		"xiaohongshu.com",
-		"xhscdn.com",
-		"weibo.com",
-		"weibo.cn",
-		"sinaimg.cn",
-		"pinduoduo.com",
-		"yangkeduo.com",
-		"pddpic.com",
-		"zhihu.com",
-		"zhimg.com",
-		"amap.com",
-		"autonavi.com",
-		"douban.com",
-		"doubanio.com",
-	}
-	out := make([]string, 0, len(lanRules)+len(cnSuffixes))
-	out = append(out, lanRules...)
-	for _, s := range cnSuffixes {
-		out = append(out, "DOMAIN-SUFFIX,"+s+","+DirectPolicy)
-	}
-	return out
 }
 
 type ruleSetCatalog struct {

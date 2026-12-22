@@ -256,7 +256,7 @@ dns:
 			t.Fatalf("missing required template group %q", required)
 		}
 	}
-	for _, directSvc := range []string{"🌏 国内媒体", "📺 哔哩哔哩", "🍎 苹果服务", "Ⓜ️ 微软服务", "Ⓜ️ 微软Bing", "📢 谷歌FCM"} {
+	for _, directSvc := range []string{"🌏 国内媒体", "📺 哔哩哔哩", "🍎 苹果服务", "Ⓜ️ 微软服务", "📢 谷歌FCM"} {
 		if got := groupMap[directSvc].proxies; len(got) == 0 || got[0] != DirectPolicy {
 			t.Fatalf("expected %s to default to %s first, got %v", directSvc, DirectPolicy, got)
 		}
@@ -275,8 +275,8 @@ dns:
 	if !slices.Contains(groupMap["🌐 其他最佳"].proxies, "My-Custom-Exit") {
 		t.Fatalf("expected My-Custom-Exit in 🌐 其他最佳, got %v", groupMap["🌐 其他最佳"].proxies)
 	}
-	if len(parsed.RuleProviders) != 40 {
-		t.Fatalf("expected 40 MetaCubeX MRS rule-providers from default_rule_sets.json v2, got %d", len(parsed.RuleProviders))
+	if len(parsed.RuleProviders) != 30 {
+		t.Fatalf("expected 30 MetaCubeX MRS rule-providers from default_rule_sets.json v3, got %d", len(parsed.RuleProviders))
 	}
 	for id, provider := range parsed.RuleProviders {
 		if provider["format"] != "mrs" {
@@ -294,14 +294,15 @@ dns:
 			break
 		}
 	}
-	if firstRuleSetIdx <= 0 {
-		t.Fatalf("expected built-in direct fast-path rules before RULE-SET entries, firstRuleSetIdx=%d", firstRuleSetIdx)
+	if firstRuleSetIdx != 10 {
+		t.Fatalf("expected 10 slim built-in direct fast-path rules before RULE-SET entries, firstRuleSetIdx=%d", firstRuleSetIdx)
 	}
 	for _, fastRule := range []string{
 		"IP-CIDR,192.168.0.0/16," + DirectPolicy + ",no-resolve",
 		"DOMAIN-SUFFIX,douyin.com," + DirectPolicy,
 		"DOMAIN-SUFFIX,douyinvod.com," + DirectPolicy,
 		"DOMAIN-SUFFIX,snssdk.com," + DirectPolicy,
+		"DOMAIN-SUFFIX,toutiaopage.com," + DirectPolicy,
 	} {
 		idx := slices.Index(parsed.Rules, fastRule)
 		if idx < 0 || idx >= firstRuleSetIdx {
@@ -313,18 +314,17 @@ dns:
 		t.Fatalf("unexpected tail rules: %v", parsed.Rules[max(0, n-3):])
 	}
 
-	// Verify v2 default catalog contains NO hardcoded US/JP regional routing rules.
+	// Verify v3 default catalog contains NO hardcoded US/JP regional routing rules.
 	for _, r := range parsed.Rules {
 		if strings.HasSuffix(r, ",🇺🇸 美国") || strings.HasSuffix(r, ",🇯🇵 日本") {
-			t.Fatalf("default v2 rule catalog should not hardcode regional policy in rule %q", r)
+			t.Fatalf("default v3 rule catalog should not hardcode regional policy in rule %q", r)
 		}
 	}
 
-	// Verify key semantic bindings, no-resolve on early IP-CIDR sets, and gfw -> cn -> non-cn precedence.
+	// Verify key semantic bindings, no-resolve on early IP-CIDR sets, and hot-path precedence.
 	pid := func(id string) string { return RuleProviderID(RuleSet{ID: id}) }
 	for _, want := range []string{
 		"RULE-SET," + pid("v2-private-ip") + "," + DirectPolicy + ",no-resolve",
-		"RULE-SET," + pid("v2-netflix-ip") + ",🎥 奈飞视频,no-resolve",
 		"RULE-SET," + pid("v2-telegram-ip") + ",📲 电报信息,no-resolve",
 		"RULE-SET," + pid("v2-ai") + ",💬 Ai平台",
 		"RULE-SET," + pid("v2-github") + ",🐙 GitHub",
@@ -333,17 +333,22 @@ dns:
 		"RULE-SET," + pid("v2-cn-ip") + "," + DirectPolicy,
 	} {
 		if !slices.Contains(parsed.Rules, want) {
-			t.Fatalf("expected rule %q in compiled v2 rules", want)
+			t.Fatalf("expected rule %q in compiled v3 rules", want)
 		}
 	}
 	if slices.Contains(parsed.Rules, "RULE-SET,"+pid("v2-cn-ip")+","+DirectPolicy+",no-resolve") {
 		t.Fatalf("v2-cn-ip must NOT use no-resolve so unmatched domains resolve and match CN IPs")
 	}
-	idxGFW := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-gfw")+","+MainPolicy)
+	idxAI := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-ai")+",💬 Ai平台")
+	idxBili := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-bilibili")+",📺 哔哩哔哩")
+	idxTikTok := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-tiktok")+",🎵 TikTok")
 	idxCN := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-cn")+","+DirectPolicy)
+	idxNetflix := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-netflix")+",🎥 奈飞视频")
+	idxGFW := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-gfw")+","+MainPolicy)
 	idxNonCN := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-non-cn")+","+MainPolicy)
-	if !(idxGFW >= 0 && idxGFW < idxCN && idxCN < idxNonCN) {
-		t.Fatalf("expected gfw (%d) < cn (%d) < non-cn (%d)", idxGFW, idxCN, idxNonCN)
+	if !(idxAI >= 0 && idxAI < idxCN && idxBili < idxCN && idxTikTok < idxCN && idxCN < idxNetflix && idxNetflix < idxGFW && idxGFW < idxNonCN) {
+		t.Fatalf("unexpected hot-path rule order (ai=%d bili=%d tiktok=%d cn=%d netflix=%d gfw=%d non-cn=%d)",
+			idxAI, idxBili, idxTikTok, idxCN, idxNetflix, idxGFW, idxNonCN)
 	}
 
 	// Verify a user-defined regional rule falls back to MainPolicy when absent, and routes to 🇺🇸 美国 when present.
@@ -870,7 +875,7 @@ func TestRulesValidationAndMigration(t *testing.T) {
 		t.Fatalf("expected intentionally empty RuleSets to stay empty on reload, got %d", len(reloaded.GetState().Rules.RuleSets))
 	}
 
-	// Unmodified legacy v1 state.json (all legacy-* IDs, catalogVersion=0) auto-migrates to v2 catalog.
+	// Unmodified legacy v1 state.json (all legacy-* IDs, catalogVersion=0) auto-migrates to v3 catalog.
 	dirV1 := t.TempDir()
 	v1State := `{"activeProfileId":"","profiles":[],"settings":{"mode":"rule","mixedPort":7890,"tunStack":"mixed","logLevel":"info","controllerAddr":"127.0.0.1:9090"},"rules":{"initialized":true,"customRules":[],"ruleSets":[{"id":"legacy-us","name":"美国域名","url":"https://example.com/us.list","policy":"🇺🇸 美国","enabled":true,"interval":86400,"behavior":"classical","format":"text"}]},"controllerSecret":"abc123"}`
 	if err := os.WriteFile(filepath.Join(dirV1, "state.json"), []byte(v1State), 0o600); err != nil {
@@ -881,13 +886,28 @@ func TestRulesValidationAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	stV1 := storeV1.GetState()
-	if stV1.Rules.CatalogVersion != CurrentRuleCatalogVersion || len(stV1.Rules.RuleSets) != 40 || stV1.Rules.RuleSets[0].ID != "v2-private-domain" {
-		t.Fatalf("expected unmodified legacy v1 state to auto-migrate to v2 catalog (40 sets), got ver=%d len=%d", stV1.Rules.CatalogVersion, len(stV1.Rules.RuleSets))
+	if stV1.Rules.CatalogVersion != CurrentRuleCatalogVersion || len(stV1.Rules.RuleSets) != 30 || stV1.Rules.RuleSets[0].ID != "v2-private-ip" {
+		t.Fatalf("expected unmodified legacy v1 state to auto-migrate to v3 catalog (30 sets), got ver=%d len=%d", stV1.Rules.CatalogVersion, len(stV1.Rules.RuleSets))
 	}
 
-	// User-customized state.json (contains non-legacy rule-set ID) must NOT be overwritten during v2 migration.
+	// Unmodified v2 state.json (all v2-* IDs, catalogVersion=2) auto-migrates to v3 catalog.
+	dirV2 := t.TempDir()
+	v2State := `{"activeProfileId":"","profiles":[],"settings":{"mode":"rule","mixedPort":7890,"tunStack":"mixed","logLevel":"info","controllerAddr":"127.0.0.1:9090"},"rules":{"initialized":true,"catalogVersion":2,"customRules":[],"ruleSets":[{"id":"v2-private-domain","name":"局域网域名","url":"https://example.com/private.mrs","policy":"🎯 全球直连","enabled":true,"interval":86400,"behavior":"domain","format":"mrs"}]},"controllerSecret":"abc123"}`
+	if err := os.WriteFile(filepath.Join(dirV2, "state.json"), []byte(v2State), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storeV2, err := NewStore(dirV2, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stV2 := storeV2.GetState()
+	if stV2.Rules.CatalogVersion != CurrentRuleCatalogVersion || len(stV2.Rules.RuleSets) != 30 || stV2.Rules.RuleSets[0].ID != "v2-private-ip" {
+		t.Fatalf("expected unmodified v2 state to auto-migrate to v3 catalog (30 sets), got ver=%d len=%d", stV2.Rules.CatalogVersion, len(stV2.Rules.RuleSets))
+	}
+
+	// User-customized state.json (contains non-managed rule-set ID) must NOT be overwritten during v3 migration.
 	dirCustom := t.TempDir()
-	customState := `{"activeProfileId":"","profiles":[],"settings":{"mode":"rule","mixedPort":7890,"tunStack":"mixed","logLevel":"info","controllerAddr":"127.0.0.1:9090"},"rules":{"initialized":true,"customRules":[],"ruleSets":[{"id":"rs-custom1","name":"My Custom","url":"https://example.com/custom.list","policy":"DIRECT","enabled":true,"interval":3600,"behavior":"classical","format":"text"}]},"controllerSecret":"abc123"}`
+	customState := `{"activeProfileId":"","profiles":[],"settings":{"mode":"rule","mixedPort":7890,"tunStack":"mixed","logLevel":"info","controllerAddr":"127.0.0.1:9090"},"rules":{"initialized":true,"catalogVersion":2,"customRules":[],"ruleSets":[{"id":"rs-custom1","name":"My Custom","url":"https://example.com/custom.list","policy":"DIRECT","enabled":true,"interval":3600,"behavior":"classical","format":"text"}]},"controllerSecret":"abc123"}`
 	if err := os.WriteFile(filepath.Join(dirCustom, "state.json"), []byte(customState), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -897,7 +917,7 @@ func TestRulesValidationAndMigration(t *testing.T) {
 	}
 	stCustom := storeCustom.GetState()
 	if stCustom.Rules.CatalogVersion != CurrentRuleCatalogVersion || len(stCustom.Rules.RuleSets) != 1 || stCustom.Rules.RuleSets[0].ID != "rs-custom1" {
-		t.Fatalf("expected user-customized rule-sets preserved on v2 migration, got %+v", stCustom.Rules)
+		t.Fatalf("expected user-customized rule-sets preserved on v3 migration, got %+v", stCustom.Rules)
 	}
 }
 

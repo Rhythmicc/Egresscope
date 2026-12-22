@@ -109,7 +109,7 @@ proxies:
         best = next(group for group in profile["proxy-groups"] if group["name"] == "🇺🇸 美国最佳")
         self.assertEqual(best["expected-status"], 204)
         self.assertEqual(best["url"], "https://www.gstatic.com/generate_204")
-        self.assertEqual(len(profile["rule-providers"]), 40)
+        self.assertEqual(len(profile["rule-providers"]), 30)
         for provider in profile["rule-providers"].values():
             self.assertEqual(provider["format"], "mrs")
             self.assertTrue(provider["path"].endswith(".mrs"))
