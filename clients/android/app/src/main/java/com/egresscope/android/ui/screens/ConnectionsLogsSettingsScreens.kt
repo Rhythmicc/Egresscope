@@ -45,6 +45,7 @@ import com.egresscope.android.ui.components.BeSecondaryButton
 import com.egresscope.android.ui.components.BeSegmentedBar
 import com.egresscope.android.ui.components.BeStatusPill
 import com.egresscope.android.ui.components.QuickRuleHelper
+import com.egresscope.android.ui.components.ReleaseNotesMarkdown
 import com.egresscope.android.ui.components.formatBytes
 import com.egresscope.android.ui.theme.LocalBeColors
 
@@ -351,13 +352,11 @@ fun SettingsScreen(
                     )
                 }
                 if (avail.releaseNotes.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = avail.releaseNotes,
-                        color = c.secondaryText,
-                        fontSize = 11.5.sp,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
+                    Spacer(Modifier.height(6.dp))
+                    ReleaseNotesMarkdown(
+                        markdown = avail.releaseNotes,
+                        maxBlocks = 4,
+                        compact = true,
                     )
                 }
                 Spacer(Modifier.height(8.dp))

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
-APP_VERSION="${APP_VERSION:-0.1.6}"
+APP_VERSION="${APP_VERSION:-0.1.7}"
 
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
@@ -56,17 +56,63 @@ UNIV_SRC="${APK_OUT}/app-universal-release.apk"
 ARM64_DST="${DIST_DIR}/Egresscope-v${APP_VERSION}-android-arm64-v8a.apk"
 UNIV_DST="${DIST_DIR}/Egresscope-v${APP_VERSION}-android-universal.apk"
 
-cp "${ARM64_SRC}" "${ARM64_DST}"
-cp "${UNIV_SRC}" "${UNIV_DST}"
-
+ZIPALIGN="$(find "${ANDROID_HOME}/build-tools" -name zipalign | sort -V | tail -n 1)"
 APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
 AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
 
-echo "Verifying APK signatures and metadata..."
+SIGN_STAGE="$(mktemp -d)"
+cleanup_stage() {
+  rm -rf "${SIGN_STAGE}"
+}
+trap cleanup_stage EXIT
+
+resign_canonical_apk() {
+  local src="$1"
+  local dst="$2"
+  local base
+  base="$(basename "${dst}")"
+  local tmp_unsigned="${SIGN_STAGE}/${base}.unsigned.apk"
+  local tmp_aligned="${SIGN_STAGE}/${base}.aligned.apk"
+
+  cp "${src}" "${tmp_unsigned}"
+  # Strip AGP Signflinger signature/metadata entries so apksigner writes canonical v1+v2+v3 blocks cleanly.
+  zip -qd "${tmp_unsigned}" \
+    "META-INF/MANIFEST.MF" \
+    "META-INF/CERT.SF" \
+    "META-INF/CERT.RSA" \
+    "META-INF/*.SF" \
+    "META-INF/*.RSA" \
+    "META-INF/*.DSA" \
+    "META-INF/*.EC" \
+    "META-INF/com/android/build/gradle/*" \
+    "META-INF/version-control-info.textproto" >/dev/null 2>&1 || true
+
+  "${ZIPALIGN}" -f -p 4 "${tmp_unsigned}" "${tmp_aligned}"
+  "${APKSIGNER}" sign \
+    --ks "${KEYSTORE_PATH}" \
+    --ks-pass "pass:${KEYSTORE_PASS}" \
+    --ks-key-alias "${KEY_ALIAS}" \
+    --key-pass "pass:${KEY_PASS}" \
+    --min-sdk-version 21 \
+    --v1-signing-enabled true \
+    --v2-signing-enabled true \
+    --v3-signing-enabled true \
+    --v4-signing-enabled false \
+    --out "${dst}" \
+    "${tmp_aligned}"
+}
+
+echo "Re-aligning and canonically signing release APKs (v1+v2+v3)..."
+resign_canonical_apk "${ARM64_SRC}" "${ARM64_DST}"
+resign_canonical_apk "${UNIV_SRC}" "${UNIV_DST}"
+
+echo "Verifying APK alignment, signatures, and metadata..."
 for apk in "${ARM64_DST}" "${UNIV_DST}"; do
   echo "--- ${apk} ---"
-  "${APKSIGNER}" verify --print-certs "${apk}"
-  "${AAPT2}" dump badging "${apk}" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
+  "${ZIPALIGN}" -c -p 4 "${apk}"
+  "${APKSIGNER}" verify --verbose --print-certs --min-sdk-version 21 "${apk}"
+  jarsigner -verify "${apk}"
+  "${AAPT2}" dump badging "${apk}" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-permission:)'
   unzip -l "${apk}" | grep -E 'libegresscope\.so|geoip\.metadb'
 done
 

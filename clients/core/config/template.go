@@ -50,6 +50,160 @@ var ServicePolicies = []string{
 	"Ⓜ️ 微软Bing",
 }
 
+// directFirstServicePolicies lists service policy groups that should default to DirectPolicy first.
+var directFirstServicePolicies = map[string]bool{
+	"🌏 国内媒体":  true,
+	"📺 哔哩哔哩":  true,
+	"🍎 苹果服务":  true,
+	"Ⓜ️ 微软服务": true,
+	"Ⓜ️ 微软Bing": true,
+	"📢 谷歌FCM": true,
+}
+
+var defaultDirectNameservers = []string{
+	"223.5.5.5",
+	"119.29.29.29",
+	"223.6.6.6",
+	"119.28.28.28",
+}
+
+func defaultFakeIPFilter() []string {
+	return []string{
+		"*.lan",
+		"*.local",
+		"localhost.ptlogin2.qq.com",
+		"localhost.sec.qq.com",
+		"time.*.com",
+		"time.*.gov",
+		"time.*.edu.cn",
+		"time.*.apple.com",
+		"time-ios.apple.com",
+		"ntp.*.com",
+		"*.ntp.org.cn",
+		"pool.ntp.org",
+		"+.msftconnecttest.com",
+		"+.msftncsi.com",
+		"connectivitycheck.gstatic.com",
+		"captive.apple.com",
+		"stun.*.*",
+		"stun.*.*.*",
+		"+.stun.*.*",
+		"+.stun.*.*.*",
+		"*.mcdn.bilivideo.cn",
+		"+.music.163.com",
+		"*.126.net",
+		"musicapi.taihe.com",
+		"*.kuwo.cn",
+		"+.y.qq.com",
+		"+.music.tc.qq.com",
+		"aqqmusic.tc.qq.com",
+		"*.xiami.com",
+		"*.kugou.com",
+		"+.market.xiaomi.com",
+	}
+}
+
+func builtinDirectFastPathRules() []string {
+	lanRules := []string{
+		"DOMAIN-SUFFIX,lan," + DirectPolicy,
+		"DOMAIN-SUFFIX,local," + DirectPolicy,
+		"DOMAIN-SUFFIX,localhost," + DirectPolicy,
+		"IP-CIDR,127.0.0.0/8," + DirectPolicy + ",no-resolve",
+		"IP-CIDR,10.0.0.0/8," + DirectPolicy + ",no-resolve",
+		"IP-CIDR,172.16.0.0/12," + DirectPolicy + ",no-resolve",
+		"IP-CIDR,192.168.0.0/16," + DirectPolicy + ",no-resolve",
+		"IP-CIDR,169.254.0.0/16," + DirectPolicy + ",no-resolve",
+		"IP-CIDR,224.0.0.0/4," + DirectPolicy + ",no-resolve",
+		"IP-CIDR,255.255.255.255/32," + DirectPolicy + ",no-resolve",
+		"IP-CIDR6,::1/128," + DirectPolicy + ",no-resolve",
+		"IP-CIDR6,fc00::/7," + DirectPolicy + ",no-resolve",
+		"IP-CIDR6,fe80::/10," + DirectPolicy + ",no-resolve",
+	}
+	cnSuffixes := []string{
+		// Douyin / ByteDance CN & video CDNs (no overlap with TikTok / overseas domains)
+		"douyin.com",
+		"douyinvod.com",
+		"douyinpic.com",
+		"douyincdn.com",
+		"douyinliving.com",
+		"douyinstatic.com",
+		"douyinpay.com",
+		"iesdouyin.com",
+		"amemv.com",
+		"byteimg.com",
+		"bytetos.com",
+		"bytecdn.cn",
+		"bytecdntp.com",
+		"bytedance.com",
+		"bytedns.net",
+		"bytetcc.com",
+		"edge-byted.com",
+		"byteacctimg.com",
+		"byteeffecttos.com",
+		"pstatp.com",
+		"snssdk.com",
+		"toutiao.com",
+		"toutiaoimg.cn",
+		"toutiaoimg.com",
+		"toutiaovod.com",
+		"toutiaostatic.com",
+		"toutiaopic.com",
+		"toutiaocdn.com",
+		"toutiaopage.com",
+		"zjcdn.com",
+		"volceapplog.com",
+		"volcengine.com",
+		"ecombdapi.com",
+		"ecombdimg.com",
+		"ecombdstatic.com",
+		"bdurl.net",
+		// Core mainland-CN IM / Commerce / Map / Media CDNs
+		"weixin.qq.com",
+		"wechat.com",
+		"wx.qq.com",
+		"qpic.cn",
+		"qlogo.cn",
+		"gtimg.cn",
+		"gtimg.com",
+		"myqcloud.com",
+		"taobao.com",
+		"tmall.com",
+		"alicdn.com",
+		"alipay.com",
+		"alipayobjects.com",
+		"aliyuncs.com",
+		"jd.com",
+		"360buyimg.com",
+		"baidu.com",
+		"bdstatic.com",
+		"bdimg.com",
+		"meituan.com",
+		"meituan.net",
+		"dianping.com",
+		"dpfile.com",
+		"xiaohongshu.com",
+		"xhscdn.com",
+		"weibo.com",
+		"weibo.cn",
+		"sinaimg.cn",
+		"pinduoduo.com",
+		"yangkeduo.com",
+		"pddpic.com",
+		"zhihu.com",
+		"zhimg.com",
+		"amap.com",
+		"autonavi.com",
+		"douban.com",
+		"doubanio.com",
+	}
+	out := make([]string, 0, len(lanRules)+len(cnSuffixes))
+	out = append(out, lanRules...)
+	for _, s := range cnSuffixes {
+		out = append(out, "DOMAIN-SUFFIX,"+s+","+DirectPolicy)
+	}
+	return out
+}
+
 type ruleSetCatalog struct {
 	Version  int           `json:"version"`
 	RuleSets []ruleSetSpec `json:"ruleSets"`
@@ -804,6 +958,10 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 	policyChoices = append(policyChoices, MainPolicy, DirectPolicy, ManualPolicy)
 	policyChoices = append(policyChoices, regionalGroups...)
 
+	directFirstChoices := make([]string, 0, 3+len(regionalGroups))
+	directFirstChoices = append(directFirstChoices, DirectPolicy, MainPolicy, ManualPolicy)
+	directFirstChoices = append(directFirstChoices, regionalGroups...)
+
 	proxyGroups := make([]map[string]any, 0, 6+len(ServicePolicies)+len(buckets)*3)
 	proxyGroups = append(proxyGroups,
 		map[string]any{
@@ -819,7 +977,12 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 	)
 
 	for _, svc := range ServicePolicies {
-		choices := append([]string(nil), policyChoices...)
+		var choices []string
+		if directFirstServicePolicies[svc] {
+			choices = append([]string(nil), directFirstChoices...)
+		} else {
+			choices = append([]string(nil), policyChoices...)
+		}
 		proxyGroups = append(proxyGroups, map[string]any{
 			"name":    svc,
 			"type":    "select",
@@ -942,9 +1105,11 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 		}
 	}
 
+	fastDirectRules := builtinDirectFastPathRules()
 	ruleProviders := make(map[string]any, len(activeRuleSets))
-	rules := make([]string, 0, len(beforeCustom)+len(activeRuleSets)+len(afterCustom)+2)
+	rules := make([]string, 0, len(beforeCustom)+len(fastDirectRules)+len(activeRuleSets)+len(afterCustom)+2)
 	rules = append(rules, beforeCustom...)
+	rules = append(rules, fastDirectRules...)
 	for _, spec := range activeRuleSets {
 		if !spec.Enabled {
 			continue
@@ -992,6 +1157,7 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 			"ipv6":          false,
 			"enhanced-mode": "fake-ip",
 			"fake-ip-range": "198.18.0.1/16",
+			"fake-ip-filter": defaultFakeIPFilter(),
 			"default-nameserver": []string{
 				"223.5.5.5",
 				"119.29.29.29",
@@ -1003,6 +1169,7 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 				"119.29.29.29",
 				"1.1.1.1",
 			},
+			"direct-nameserver": append([]string(nil), defaultDirectNameservers...),
 			"nameserver": []string{
 				"system",
 				"119.29.29.29",

@@ -256,6 +256,16 @@ dns:
 			t.Fatalf("missing required template group %q", required)
 		}
 	}
+	for _, directSvc := range []string{"🌏 国内媒体", "📺 哔哩哔哩", "🍎 苹果服务", "Ⓜ️ 微软服务", "Ⓜ️ 微软Bing", "📢 谷歌FCM"} {
+		if got := groupMap[directSvc].proxies; len(got) == 0 || got[0] != DirectPolicy {
+			t.Fatalf("expected %s to default to %s first, got %v", directSvc, DirectPolicy, got)
+		}
+	}
+	for _, proxySvc := range []string{"🌍 国外媒体", "💬 Ai平台", "📹 油管视频", "📲 电报信息"} {
+		if got := groupMap[proxySvc].proxies; len(got) == 0 || got[0] != MainPolicy {
+			t.Fatalf("expected %s to default to %s first, got %v", proxySvc, MainPolicy, got)
+		}
+	}
 	if !slices.Contains(groupMap["🇯🇵 日本最佳"].proxies, "Tokyo-01") {
 		t.Fatalf("expected Tokyo-01 in 🇯🇵 日本最佳, got %v", groupMap["🇯🇵 日本最佳"].proxies)
 	}
@@ -267,6 +277,27 @@ dns:
 	}
 	if len(parsed.RuleProviders) != 37 {
 		t.Fatalf("expected 37 rule-providers from default-rule-sets.json, got %d", len(parsed.RuleProviders))
+	}
+	firstRuleSetIdx := -1
+	for i, r := range parsed.Rules {
+		if strings.HasPrefix(r, "RULE-SET,") {
+			firstRuleSetIdx = i
+			break
+		}
+	}
+	if firstRuleSetIdx <= 0 {
+		t.Fatalf("expected built-in direct fast-path rules before RULE-SET entries, firstRuleSetIdx=%d", firstRuleSetIdx)
+	}
+	for _, fastRule := range []string{
+		"IP-CIDR,192.168.0.0/16," + DirectPolicy + ",no-resolve",
+		"DOMAIN-SUFFIX,douyin.com," + DirectPolicy,
+		"DOMAIN-SUFFIX,douyinvod.com," + DirectPolicy,
+		"DOMAIN-SUFFIX,snssdk.com," + DirectPolicy,
+	} {
+		idx := slices.Index(parsed.Rules, fastRule)
+		if idx < 0 || idx >= firstRuleSetIdx {
+			t.Fatalf("expected fast-path rule %q before RULE-SET (%d), got idx=%d", fastRule, firstRuleSetIdx, idx)
+		}
 	}
 	n := len(parsed.Rules)
 	if n < 2 || parsed.Rules[n-2] != "GEOIP,CN,🎯 全球直连" || parsed.Rules[n-1] != "MATCH,🐟 漏网之鱼" {
@@ -718,17 +749,18 @@ proxies:
 
 	idxTS := slices.Index(parsed.Rules, "DOMAIN-SUFFIX,corp.example.internal,"+TailscalePolicy)
 	idxBefore := slices.Index(parsed.Rules, "DOMAIN-SUFFIX,before.example.com,DIRECT")
+	idxFastDirect := slices.Index(parsed.Rules, "DOMAIN-SUFFIX,douyin.com,"+DirectPolicy)
 	idxSet := slices.Index(parsed.Rules, "RULE-SET,"+enabledProvider+","+MainPolicy)
 	idxAfter := slices.Index(parsed.Rules, "PROCESS-NAME,BackupTool,DIRECT")
 	idxGeo := slices.Index(parsed.Rules, "GEOIP,CN,"+DirectPolicy)
 	idxMatch := slices.Index(parsed.Rules, "MATCH,"+FinalPolicy)
 
-	if idxTS < 0 || idxBefore < 0 || idxSet < 0 || idxAfter < 0 || idxGeo < 0 || idxMatch < 0 {
+	if idxTS < 0 || idxBefore < 0 || idxFastDirect < 0 || idxSet < 0 || idxAfter < 0 || idxGeo < 0 || idxMatch < 0 {
 		t.Fatalf("missing expected rules in compiled output: %v", parsed.Rules)
 	}
-	if !(idxTS < idxBefore && idxBefore < idxSet && idxSet < idxAfter && idxAfter < idxGeo && idxGeo < idxMatch) {
-		t.Fatalf("unexpected rule compilation order (ts=%d before=%d set=%d after=%d geo=%d match=%d): %v",
-			idxTS, idxBefore, idxSet, idxAfter, idxGeo, idxMatch, parsed.Rules)
+	if !(idxTS < idxBefore && idxBefore < idxFastDirect && idxFastDirect < idxSet && idxSet < idxAfter && idxAfter < idxGeo && idxGeo < idxMatch) {
+		t.Fatalf("unexpected rule compilation order (ts=%d before=%d fast=%d set=%d after=%d geo=%d match=%d): %v",
+			idxTS, idxBefore, idxFastDirect, idxSet, idxAfter, idxGeo, idxMatch, parsed.Rules)
 	}
 	if slices.Contains(parsed.Rules, "DOMAIN-SUFFIX,disabled.example.com,REJECT") {
 		t.Fatalf("disabled custom rule must not appear in rendered rules")
@@ -876,37 +908,62 @@ func TestAndroidTUNFileDescriptorAndNonSystemDNS(t *testing.T) {
 		t.Fatalf("RenderMihomoConfigWithOptions (non-empty profile) failed: %v", err)
 	}
 	var parsedSub struct {
-		DNS struct {
+		FindProcessMode string `yaml:"find-process-mode"`
+		DNS             struct {
 			Nameserver            []string `yaml:"nameserver"`
 			ProxyServerNameserver []string `yaml:"proxy-server-nameserver"`
 			DefaultNameserver     []string `yaml:"default-nameserver"`
+			DirectNameserver      []string `yaml:"direct-nameserver"`
+			FakeIPFilter          []string `yaml:"fake-ip-filter"`
 		} `yaml:"dns"`
 		Sniffer struct {
-			Enable              bool                       `yaml:"enable"`
-			ForceDNSMapping     bool                       `yaml:"force-dns-mapping"`
-			ParsePureIP         bool                       `yaml:"parse-pure-ip"`
-			OverrideDestination bool                       `yaml:"override-destination"`
-			SkipDomain          []string                   `yaml:"skip-domain"`
-			Sniff               map[string]map[string]any  `yaml:"sniff"`
+			Enable              bool                      `yaml:"enable"`
+			ForceDNSMapping     bool                      `yaml:"force-dns-mapping"`
+			ParsePureIP         bool                      `yaml:"parse-pure-ip"`
+			OverrideDestination bool                      `yaml:"override-destination"`
+			SkipDomain          []string                  `yaml:"skip-domain"`
+			Sniff               map[string]map[string]any `yaml:"sniff"`
 		} `yaml:"sniffer"`
 	}
 	if err := yaml.Unmarshal(renderedSub, &parsedSub); err != nil {
 		t.Fatalf("unmarshal non-empty Android config failed: %v", err)
 	}
+	if parsedSub.FindProcessMode != "off" {
+		t.Fatalf("expected Android find-process-mode=off, got %q", parsedSub.FindProcessMode)
+	}
 	if slices.Contains(parsedSub.DNS.Nameserver, "system") ||
 		slices.Contains(parsedSub.DNS.ProxyServerNameserver, "system") ||
-		slices.Contains(parsedSub.DNS.DefaultNameserver, "system") {
+		slices.Contains(parsedSub.DNS.DefaultNameserver, "system") ||
+		slices.Contains(parsedSub.DNS.DirectNameserver, "system") {
 		t.Fatalf("Android DNS must strip 'system' even with active subscription: %+v", parsedSub.DNS)
+	}
+	if slices.Contains(parsedSub.DNS.Nameserver, "https://dns.alidns.com/dns-query") {
+		t.Fatalf("Android primary nameserver should use fast CN UDP DNS without DoH: %v", parsedSub.DNS.Nameserver)
+	}
+	for _, wantDNS := range []string{"223.5.5.5", "119.29.29.29"} {
+		if !slices.Contains(parsedSub.DNS.DirectNameserver, wantDNS) {
+			t.Fatalf("expected %q in dns.direct-nameserver, got %v", wantDNS, parsedSub.DNS.DirectNameserver)
+		}
+	}
+	for _, wantFilter := range []string{"*.lan", "+.msftconnecttest.com", "*.ts.net", "*.lan.example.test"} {
+		if !slices.Contains(parsedSub.DNS.FakeIPFilter, wantFilter) {
+			t.Fatalf("expected %q in dns.fake-ip-filter, got %v", wantFilter, parsedSub.DNS.FakeIPFilter)
+		}
 	}
 	if !parsedSub.Sniffer.Enable || !parsedSub.Sniffer.ParsePureIP || !parsedSub.Sniffer.OverrideDestination || !parsedSub.Sniffer.ForceDNSMapping {
 		t.Fatalf("expected sniffer enabled with parse-pure-ip and override-destination: %+v", parsedSub.Sniffer)
 	}
-	for _, proto := range []string{"HTTP", "TLS", "QUIC"} {
+	for _, proto := range []string{"HTTP", "TLS"} {
 		if _, ok := parsedSub.Sniffer.Sniff[proto]; !ok {
 			t.Fatalf("expected sniffer.sniff[%s], got %+v", proto, parsedSub.Sniffer.Sniff)
 		}
 	}
-	if !slices.Contains(parsedSub.Sniffer.SkipDomain, "+.ts.net") || !slices.Contains(parsedSub.Sniffer.SkipDomain, "+.lan.example.test") {
-		t.Fatalf("expected Tailscale suffixes in sniffer.skip-domain, got %v", parsedSub.Sniffer.SkipDomain)
+	if _, hasQUIC := parsedSub.Sniffer.Sniff["QUIC"]; hasQUIC {
+		t.Fatalf("sniffer must not sniff QUIC (prevents Douyin/HTTP3 stalls), got %+v", parsedSub.Sniffer.Sniff)
+	}
+	for _, wantSkip := range []string{"+.douyin.com", "+.ts.net", "+.lan.example.test"} {
+		if !slices.Contains(parsedSub.Sniffer.SkipDomain, wantSkip) {
+			t.Fatalf("expected %q in sniffer.skip-domain, got %v", wantSkip, parsedSub.Sniffer.SkipDomain)
+		}
 	}
 }

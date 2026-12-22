@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.egresscope.android.service.EgresscopeVpnService
 import com.egresscope.android.ui.EgresscopeViewModel
 import com.egresscope.android.ui.components.BeStatusPill
+import com.egresscope.android.ui.components.ReleaseNotesMarkdown
 import com.egresscope.android.ui.components.formatBytes
 import com.egresscope.android.ui.screens.ConnectionsScreen
 import com.egresscope.android.ui.screens.LogsScreen
@@ -398,24 +400,38 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
         val upd = state.update
         AlertDialog(
             onDismissRequest = { showUpdateDialog = false },
-            title = { Text("发现新版本 v${avail.versionName}", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            containerColor = c.surface,
+            titleContentColor = c.primaryText,
+            textContentColor = c.primaryText,
+            shape = RoundedCornerShape(16.dp),
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("发现新版本", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    BeStatusPill(label = "v${avail.versionName}", tone = c.accent)
+                }
+            },
             text = {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = "${avail.apkName} · ${formatBytes(avail.apkSizeBytes)}",
                         color = c.secondaryText,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                     )
                     if (avail.releaseNotes.isNotBlank()) {
-                        Text(
-                            text = avail.releaseNotes.take(800),
-                            color = c.primaryText,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
+                        HorizontalDivider(color = c.divider, thickness = 1.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            ReleaseNotesMarkdown(markdown = avail.releaseNotes)
+                        }
                     }
                     if (!upd.error.isNullOrBlank()) {
                         Text(text = upd.error, color = c.red, fontSize = 11.5.sp)

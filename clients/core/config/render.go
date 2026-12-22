@@ -285,9 +285,12 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 	root["profile"] = profileCfg
 
 	isAndroid := tsOpts.AndroidMode || runtime.GOOS == "android"
+	if isAndroid {
+		root["find-process-mode"] = "off"
+	}
 	enableTUN := norm.TUNEnabled && (!isAndroid || tsOpts.TUNFD > 0)
 	defaultAndroidBootstrapDNS := []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
-	defaultAndroidNameserver := []string{"119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
+	defaultAndroidNameserver := append([]string(nil), defaultDirectNameservers...)
 	if enableTUN {
 		dnsCfg := ensureStringMap(root["dns"])
 		dnsCfg["enable"] = true
@@ -297,6 +300,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		if _, ok := dnsCfg["fake-ip-range"]; !ok {
 			dnsCfg["fake-ip-range"] = "198.18.0.1/16"
 		}
+		dnsCfg["fake-ip-filter"] = appendUniqueStrings(toStringSlice(dnsCfg["fake-ip-filter"]), defaultFakeIPFilter()...)
 		if _, ok := dnsCfg["default-nameserver"]; !ok {
 			dnsCfg["default-nameserver"] = defaultAndroidBootstrapDNS
 		}
@@ -307,9 +311,12 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 				dnsCfg["proxy-server-nameserver"] = []string{"system", "223.5.5.5", "119.29.29.29", "1.1.1.1"}
 			}
 		}
+		if _, ok := dnsCfg["direct-nameserver"]; !ok {
+			dnsCfg["direct-nameserver"] = append([]string(nil), defaultDirectNameservers...)
+		}
 		if _, ok := dnsCfg["nameserver"]; !ok {
 			if isAndroid {
-				dnsCfg["nameserver"] = defaultAndroidNameserver
+				dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
 			} else {
 				dnsCfg["nameserver"] = []string{"system", "119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
 			}
@@ -317,7 +324,8 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		if isAndroid {
 			dnsCfg["default-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["default-nameserver"]), defaultAndroidBootstrapDNS)
 			dnsCfg["proxy-server-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["proxy-server-nameserver"]), defaultAndroidBootstrapDNS)
-			dnsCfg["nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["nameserver"]), defaultAndroidNameserver)
+			dnsCfg["direct-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["direct-nameserver"]), defaultDirectNameservers)
+			dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
 		}
 		root["dns"] = dnsCfg
 
@@ -358,9 +366,11 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			if _, ok := dnsCfg["fake-ip-range"]; !ok {
 				dnsCfg["fake-ip-range"] = "198.18.0.1/16"
 			}
+			dnsCfg["fake-ip-filter"] = appendUniqueStrings(toStringSlice(dnsCfg["fake-ip-filter"]), defaultFakeIPFilter()...)
 			dnsCfg["default-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["default-nameserver"]), defaultAndroidBootstrapDNS)
 			dnsCfg["proxy-server-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["proxy-server-nameserver"]), defaultAndroidBootstrapDNS)
-			dnsCfg["nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["nameserver"]), defaultAndroidNameserver)
+			dnsCfg["direct-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["direct-nameserver"]), defaultDirectNameservers)
+			dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
 			root["dns"] = dnsCfg
 		}
 	}
@@ -379,14 +389,24 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 				"TLS": map[string]any{
 					"ports": []string{"443", "8443"},
 				},
-				"QUIC": map[string]any{
-					"ports": []string{"443", "8443"},
-				},
 			},
 			"skip-domain": []string{
 				"Mijia Cloud",
 				"+.push.apple.com",
 				"+.ts.net",
+				"+.douyin.com",
+				"+.douyinvod.com",
+				"+.douyincdn.com",
+				"+.douyinpic.com",
+				"+.douyinliving.com",
+				"+.amemv.com",
+				"+.snssdk.com",
+				"+.bytedance.com",
+				"+.bytecdntp.com",
+				"+.zjcdn.com",
+				"+.toutiao.com",
+				"+.weixin.qq.com",
+				"+.qq.com",
 			},
 		}
 	}

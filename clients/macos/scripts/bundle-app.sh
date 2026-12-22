@@ -113,7 +113,10 @@ install -m 0644 "${CORE_DIR}/geoip.metadb" "${APP_BUNDLE}/Contents/Resources/cor
 install -m 0644 "${BUILD_DIR}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 install -m 0644 "${BUILD_DIR}/AppIcon.png" "${APP_BUNDLE}/Contents/Resources/AppIcon.png"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
+APP_VERSION="${APP_VERSION:-0.1.7}"
+APP_BUILD="${APP_BUILD:-8}"
+
+cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -135,9 +138,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_BUILD}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
