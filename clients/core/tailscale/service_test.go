@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestSocksBridgeTCPAndClient(t *testing.T) {
@@ -129,43 +133,157 @@ func TestSocksBridgeUDPAssociate(t *testing.T) {
 	}
 }
 
-func TestDNSForwarderAndPeerSort(t *testing.T) {
-	mockDNS, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+func buildTestDNSQuery(t *testing.T, id uint16, name string, qtype dnsmessage.Type) []byte {
+	t.Helper()
+	n, err := dnsmessage.NewName(name)
+	if err != nil {
+		t.Fatalf("new dns name %q: %v", name, err)
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+		ID:               id,
+		RecursionDesired: true,
+	})
+	if err := b.StartQuestions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Question(dnsmessage.Question{
+		Name:  n,
+		Type:  qtype,
+		Class: dnsmessage.ClassINET,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := b.Finish()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer mockDNS.Close()
-	go func() {
-		buf := make([]byte, 512)
-		for {
-			n, addr, err := mockDNS.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = mockDNS.WriteToUDP(append([]byte("RESP:"), buf[:n]...), addr)
-		}
-	}()
+	return raw
+}
 
-	fwd, err := newDNSForwarder(func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, network, mockDNS.LocalAddr().String())
-	})
+func sendUDPQuery(t *testing.T, port int, raw []byte) []byte {
+	t.Helper()
+	c, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 2048)
+	n, err := c.Read(buf)
+	if err != nil {
+		t.Fatalf("read dns reply failed: %v", err)
+	}
+	return buf[:n]
+}
+
+func TestDNSForwarderAndPeerSort(t *testing.T) {
+	// 1. QueryDNS returns valid wire bytes with hardcoded ID=1 -> forwarder stamps client ID.
+	fwd, err := newDNSForwarder(
+		func(ctx context.Context, name, qtype string) ([]byte, error) {
+			if name == "node1.lan.example.test." && qtype == "A" {
+				n := dnsmessage.MustNewName(name)
+				return buildAddrDNSResponse(
+					dnsmessage.Header{ID: 1, RecursionDesired: true},
+					dnsmessage.Question{Name: n, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET},
+					[]netip.Addr{netip.MustParseAddr("100.64.0.8")},
+				)
+			}
+			return nil, errors.New("not found in queryFn")
+		},
+		func(name string) ([]netip.Addr, bool) {
+			if name == "cluster.lan.example.test." {
+				return []netip.Addr{netip.MustParseAddr("100.64.0.10")}, true
+			}
+			return nil, false
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fwd.Close()
 
-	c, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: fwd.Port()})
+	// Case A: QueryDNS hit preserves client transaction ID.
+	qA := buildTestDNSQuery(t, 0x4242, "node1.lan.example.test.", dnsmessage.TypeA)
+	respA := sendUDPQuery(t, fwd.Port(), qA)
+	var p dnsmessage.Parser
+	hdr, err := p.Start(respA)
 	if err != nil {
+		t.Fatalf("parse respA: %v", err)
+	}
+	if hdr.ID != 0x4242 || hdr.RCode != dnsmessage.RCodeSuccess {
+		t.Fatalf("unexpected respA header: id=0x%x rcode=%v", hdr.ID, hdr.RCode)
+	}
+	if err := p.SkipAllQuestions(); err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	_, _ = c.Write([]byte("q1"))
-	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	buf := make([]byte, 64)
-	n, err := c.Read(buf)
-	if err != nil || string(buf[:n]) != "RESP:q1" {
-		t.Fatalf("unexpected dns reply: %q err=%v", string(buf[:n]), err)
+	ans, err := p.Answer()
+	if err != nil {
+		t.Fatalf("expected answer in respA: %v", err)
+	}
+	if aRec, ok := ans.Body.(*dnsmessage.AResource); !ok || aRec.A != [4]byte{100, 64, 0, 8} {
+		t.Fatalf("unexpected A answer: %#v", ans.Body)
+	}
+
+	// Case B: QueryDNS fails -> peerLookup fallback answers A and empty NOERROR for AAAA.
+	qClusterA := buildTestDNSQuery(t, 0x5151, "cluster.lan.example.test.", dnsmessage.TypeA)
+	respClusterA := sendUDPQuery(t, fwd.Port(), qClusterA)
+	var p2 dnsmessage.Parser
+	hdr2, err := p2.Start(respClusterA)
+	if err != nil || hdr2.ID != 0x5151 || hdr2.RCode != dnsmessage.RCodeSuccess {
+		t.Fatalf("unexpected cluster A header: hdr=%+v err=%v", hdr2, err)
+	}
+	_ = p2.SkipAllQuestions()
+	ans2, err := p2.Answer()
+	if err != nil {
+		t.Fatalf("expected cluster A answer: %v", err)
+	}
+	if aRec, ok := ans2.Body.(*dnsmessage.AResource); !ok || aRec.A != [4]byte{100, 64, 0, 10} {
+		t.Fatalf("unexpected cluster A record: %#v", ans2.Body)
+	}
+
+	qClusterAAAA := buildTestDNSQuery(t, 0x6262, "cluster.lan.example.test.", dnsmessage.TypeAAAA)
+	respClusterAAAA := sendUDPQuery(t, fwd.Port(), qClusterAAAA)
+	var p3 dnsmessage.Parser
+	hdr3, err := p3.Start(respClusterAAAA)
+	if err != nil || hdr3.ID != 0x6262 || hdr3.RCode != dnsmessage.RCodeSuccess {
+		t.Fatalf("expected empty NOERROR for IPv4-only peer AAAA: hdr=%+v err=%v", hdr3, err)
+	}
+
+	// Case C: Unsupported HTTPS (Type 65) query immediately returns empty NOERROR.
+	qHTTPS := buildTestDNSQuery(t, 0x7373, "cluster.lan.example.test.", dnsmessage.Type(65))
+	respHTTPS := sendUDPQuery(t, fwd.Port(), qHTTPS)
+	var p4 dnsmessage.Parser
+	hdr4, err := p4.Start(respHTTPS)
+	if err != nil || hdr4.ID != 0x7373 || hdr4.RCode != dnsmessage.RCodeSuccess {
+		t.Fatalf("expected immediate NOERROR for HTTPS query: hdr=%+v err=%v", hdr4, err)
+	}
+
+	// Case D: Service.lookupPeerAddrs matches DNSName and Name+MagicDNSSuffix case-insensitively.
+	svc := &Service{
+		magicDNSSuffix: "lan.example.test",
+		status: RuntimeStatus{
+			Self: &MeshPeer{
+				Name:    "MyPhone",
+				DNSName: "myphone.lan.example.test",
+				Addrs:   []string{"100.64.0.17"},
+			},
+			Peers: []MeshPeer{
+				{
+					Name:    "cluster",
+					DNSName: "cluster.lan.example.test",
+					Addrs:   []string{"100.64.0.2", "fd7a:115c:a1e0::2"},
+				},
+			},
+		},
+	}
+	if addrs, ok := svc.lookupPeerAddrs("CLUSTER.LAN.EXAMPLE.TEST."); !ok || len(addrs) != 2 || addrs[0].String() != "100.64.0.2" {
+		t.Fatalf("unexpected lookupPeerAddrs for cluster: ok=%v addrs=%v", ok, addrs)
+	}
+	if addrs, ok := svc.lookupPeerAddrs("MyPhone.lan.example.test"); !ok || len(addrs) != 1 || addrs[0].String() != "100.64.0.17" {
+		t.Fatalf("unexpected lookupPeerAddrs for self: ok=%v addrs=%v", ok, addrs)
 	}
 
 	peers := []MeshPeer{

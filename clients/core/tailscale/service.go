@@ -89,7 +89,7 @@ func (s *Service) ensureListeners() error {
 		s.logFn("tailscale", "info", fmt.Sprintf("SOCKS5 bridge listening on 127.0.0.1:%d", b.Port()))
 	}
 	if s.dnsFwd == nil {
-		f, err := newDNSForwarder(s.dialTailnet)
+		f, err := newDNSForwarder(s.queryMagicDNS, s.lookupPeerAddrs)
 		if err != nil {
 			return err
 		}
@@ -159,6 +159,56 @@ func (s *Service) dialTailnet(ctx context.Context, network, addr string) (net.Co
 		return nil, errors.New("tailscale is not running")
 	}
 	return srv.Dial(ctx, network, addr)
+}
+
+func (s *Service) queryMagicDNS(ctx context.Context, name, qtype string) ([]byte, error) {
+	s.mu.RLock()
+	lc := s.lc
+	s.mu.RUnlock()
+	if lc == nil {
+		return nil, errors.New("tailscale is not running")
+	}
+	resp, _, err := lc.QueryDNS(ctx, name, qtype)
+	return resp, err
+}
+
+func (s *Service) lookupPeerAddrs(name string) ([]netip.Addr, bool) {
+	target := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	if target == "" {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	suffix := strings.ToLower(strings.Trim(strings.TrimSpace(s.magicDNSSuffix), "."))
+	matchPeer := func(p MeshPeer) ([]netip.Addr, bool) {
+		dnsName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p.DNSName), "."))
+		hostName := strings.ToLower(strings.TrimSpace(p.Name))
+		matched := (dnsName != "" && dnsName == target) ||
+			(hostName != "" && suffix != "" && hostName+"."+suffix == target)
+		if !matched {
+			return nil, false
+		}
+		addrs := make([]netip.Addr, 0, len(p.Addrs))
+		for _, raw := range p.Addrs {
+			if ip, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
+				addrs = append(addrs, ip.Unmap())
+			}
+		}
+		return addrs, true
+	}
+
+	if s.status.Self != nil {
+		if addrs, ok := matchPeer(*s.status.Self); ok {
+			return addrs, true
+		}
+	}
+	for _, p := range s.status.Peers {
+		if addrs, ok := matchPeer(p); ok {
+			return addrs, true
+		}
+	}
+	return nil, false
 }
 
 func buildRestartSig(tsCfg config.TailscaleConfig, hostname, upstream string, upstreamPort int) string {
@@ -695,9 +745,11 @@ func sortPeers(peers []MeshPeer) {
 func (s *Service) applyPrefsLocked(ctx context.Context, lc *local.Client, cfg config.TailscaleConfig) error {
 	mp := &ipn.MaskedPrefs{
 		Prefs: ipn.Prefs{
+			CorpDNS:                cfg.AcceptDNS,
 			RouteAll:               cfg.AcceptRoutes,
 			ExitNodeAllowLANAccess: cfg.ExitNodeAllowLAN,
 		},
+		CorpDNSSet:                true,
 		RouteAllSet:               true,
 		ExitNodeAllowLANAccessSet: true,
 	}

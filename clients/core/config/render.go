@@ -567,9 +567,9 @@ func injectTailscaleConfig(root map[string]any, settings Settings, profile *Prof
 				dnsCfg["nameserver-policy"] = policy
 			}
 
-			fakeIPAdds := []string{"*.ts.net"}
+			fakeIPAdds := []string{"*.ts.net", "+.ts.net"}
 			if magicSuffix != "" && magicSuffix != "ts.net" {
-				fakeIPAdds = append(fakeIPAdds, "*."+magicSuffix)
+				fakeIPAdds = append(fakeIPAdds, "*."+magicSuffix, "+."+magicSuffix)
 			}
 			if tsCfg.ControlURL != "" {
 				if parsed, err := url.Parse(tsCfg.ControlURL); err == nil {

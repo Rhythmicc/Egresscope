@@ -1023,7 +1023,15 @@ func (m *Manager) handleMeshRoutesChanged() {
 			m.AppendLog("daemon", "warning", fmt.Sprintf("render config for mesh routes failed: %v", err))
 			return
 		}
-		if err := m.client.ReloadConfig(ctx, cfgPath); err != nil {
+		m.mu.Lock()
+		embedded := m.embedded
+		m.mu.Unlock()
+		if embedded != nil {
+			err = embedded.Reload(cfgPath)
+		} else {
+			err = m.client.ReloadConfig(ctx, cfgPath)
+		}
+		if err != nil {
 			m.AppendLog("daemon", "warning", fmt.Sprintf("hot-reload config for mesh routes failed: %v", err))
 			return
 		}

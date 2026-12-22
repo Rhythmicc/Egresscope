@@ -113,6 +113,16 @@ func (e *MihomoEmbeddedEngine) Reload(cfgPath string) error {
 	if err != nil {
 		return fmt.Errorf("mihomo config validation failed: %w", err)
 	}
+	// Preserve the exact live TUN config when reloading with the same Android VpnService fd
+	// so listener.ReCreateTun sees tunConf.Equal(LastTunConf)==true and invokes OnReload()
+	// instead of closing and trying to reopen the already-owned file descriptor (EBADF).
+	e.tunMu.Lock()
+	liveTun := listener.GetTunConf()
+	if liveTun.Enable && liveTun.FileDescriptor > 0 && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor == liveTun.FileDescriptor {
+		cfg.General.Tun = liveTun
+	}
+	e.tunMu.Unlock()
+
 	constant.SetConfig(cfgPath)
 	hub.ApplyConfig(cfg)
 	if cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
