@@ -1078,11 +1078,15 @@ extension View {
 
     @ViewBuilder
     func egressScrollEdgeEffect() -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             scrollEdgeEffectStyle(.soft, for: .top)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     @ViewBuilder

@@ -71,4 +71,8 @@ for apk in "${ARM64_DST}" "${UNIV_DST}"; do
 done
 
 ls -lh "${ARM64_DST}" "${UNIV_DST}"
-shasum -a 256 "${ARM64_DST}" "${UNIV_DST}"
+if command -v shasum >/dev/null 2>&1; then
+  shasum -a 256 "${ARM64_DST}" "${UNIV_DST}"
+else
+  sha256sum "${ARM64_DST}" "${UNIV_DST}"
+fi

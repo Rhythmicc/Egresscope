@@ -17,8 +17,8 @@ jobs:
   test-core:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.25"
           cache-dependency-path: clients/core/go.sum
@@ -30,8 +30,8 @@ jobs:
     needs: test-core
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.25"
           cache-dependency-path: clients/macos/daemon/go.sum
@@ -44,7 +44,7 @@ jobs:
       - name: Build macOS universal DMG
         working-directory: clients/macos
         run: TARGET_ARCH=universal ./scripts/package-dmg.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-dmgs
           path: clients/macos/dist/Egresscope-v*-macos-*.dmg
@@ -53,25 +53,33 @@ jobs:
     needs: test-core
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.25"
           cache-dependency-path: clients/android/core/go.sum
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: Install Android NDK 27.2.12479018
-        run: yes | sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android NDK 27.2.12479018 & SDK 35
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          if [[ -z "${SDKMANAGER}" ]]; then
+            echo "ERROR: sdkmanager not found under ${ANDROID_HOME}/cmdline-tools" >&2
+            exit 1
+          fi
+          echo "Using sdkmanager: ${SDKMANAGER}"
+          { yes || true; } | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Run Android Go core tests
         working-directory: clients/android/core
         run: go test -v -tags "with_gvisor,cmfa" ./...
       - name: Build Android core & APKs
         working-directory: clients/android
         run: ./scripts/build-apk.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-apks
           path: clients/android/dist/Egresscope-v*-android-*.apk
@@ -81,7 +89,7 @@ jobs:
     needs: [build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-artifacts
           merge-multiple: true
