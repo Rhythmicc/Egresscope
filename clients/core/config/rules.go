@@ -21,23 +21,28 @@ type CustomRule struct {
 	Note      string `json:"note,omitempty"`
 }
 
+// CurrentRuleCatalogVersion tracks the schema/content version of the built-in default rule-set catalog.
+const CurrentRuleCatalogVersion = 2
+
 // RuleSet represents an ordered remote HTTP rule-provider entry.
 type RuleSet struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Policy   string `json:"policy"`
-	Enabled  bool   `json:"enabled"`
-	Interval int    `json:"interval"`
-	Behavior string `json:"behavior"` // "classical" | "domain" | "ipcidr"
-	Format   string `json:"format"`   // "text" | "yaml" | "mrs"
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Policy    string `json:"policy"`
+	Enabled   bool   `json:"enabled"`
+	Interval  int    `json:"interval"`
+	Behavior  string `json:"behavior"` // "classical" | "domain" | "ipcidr"
+	Format    string `json:"format"`   // "text" | "yaml" | "mrs"
+	NoResolve bool   `json:"noResolve,omitempty"`
 }
 
 // RulesConfig persists user-maintained custom rules and ordered rule-sets.
 type RulesConfig struct {
-	Initialized bool         `json:"initialized"`
-	CustomRules []CustomRule `json:"customRules"`
-	RuleSets    []RuleSet    `json:"ruleSets"`
+	Initialized    bool         `json:"initialized"`
+	CatalogVersion int          `json:"catalogVersion,omitempty"`
+	CustomRules    []CustomRule `json:"customRules"`
+	RuleSets       []RuleSet    `json:"ruleSets"`
 }
 
 // ParsedRule holds the structured fields extracted from a Mihomo rule expression.
@@ -102,14 +107,15 @@ func DefaultRuleSets() []RuleSet {
 			enabled = *spec.Enabled
 		}
 		out = append(out, RuleSet{
-			ID:       strings.TrimSpace(spec.ID),
-			Name:     strings.TrimSpace(spec.Name),
-			URL:      strings.TrimSpace(spec.URL),
-			Policy:   strings.TrimSpace(spec.Policy),
-			Enabled:  enabled,
-			Interval: interval,
-			Behavior: behavior,
-			Format:   format,
+			ID:        strings.TrimSpace(spec.ID),
+			Name:      strings.TrimSpace(spec.Name),
+			URL:       strings.TrimSpace(spec.URL),
+			Policy:    strings.TrimSpace(spec.Policy),
+			Enabled:   enabled,
+			Interval:  interval,
+			Behavior:  behavior,
+			Format:    format,
+			NoResolve: spec.NoResolve,
 		})
 	}
 	return out
@@ -118,18 +124,33 @@ func DefaultRuleSets() []RuleSet {
 // DefaultRulesConfig returns an initialized default RulesConfig seeded with built-in rule-sets.
 func DefaultRulesConfig() RulesConfig {
 	return RulesConfig{
-		Initialized: true,
-		CustomRules: []CustomRule{},
-		RuleSets:    DefaultRuleSets(),
+		Initialized:    true,
+		CatalogVersion: CurrentRuleCatalogVersion,
+		CustomRules:    []CustomRule{},
+		RuleSets:       DefaultRuleSets(),
 	}
+}
+
+// IsUnmodifiedLegacyV1RuleSets reports whether sets consists solely of non-empty legacy v1 default entries.
+func IsUnmodifiedLegacyV1RuleSets(sets []RuleSet) bool {
+	if len(sets) == 0 {
+		return false
+	}
+	for _, rs := range sets {
+		if !strings.HasPrefix(strings.TrimSpace(rs.ID), "legacy-") {
+			return false
+		}
+	}
+	return true
 }
 
 // CloneRulesConfig returns a deep copy of rc with non-nil slices.
 func CloneRulesConfig(rc RulesConfig) RulesConfig {
 	out := RulesConfig{
-		Initialized: rc.Initialized,
-		CustomRules: make([]CustomRule, len(rc.CustomRules)),
-		RuleSets:    make([]RuleSet, len(rc.RuleSets)),
+		Initialized:    rc.Initialized,
+		CatalogVersion: rc.CatalogVersion,
+		CustomRules:    make([]CustomRule, len(rc.CustomRules)),
+		RuleSets:       make([]RuleSet, len(rc.RuleSets)),
 	}
 	copy(out.CustomRules, rc.CustomRules)
 	copy(out.RuleSets, rc.RuleSets)

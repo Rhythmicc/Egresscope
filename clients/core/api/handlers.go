@@ -1227,11 +1227,12 @@ func (h *handler) handleAddRuleSet(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name     string `json:"name"`
 		URL      string `json:"url"`
-		Policy   string `json:"policy"`
-		Enabled  *bool  `json:"enabled"`
-		Interval int    `json:"interval"`
-		Behavior string `json:"behavior"`
-		Format   string `json:"format"`
+		Policy    string `json:"policy"`
+		Enabled   *bool  `json:"enabled"`
+		Interval  int    `json:"interval"`
+		Behavior  string `json:"behavior"`
+		Format    string `json:"format"`
+		NoResolve *bool  `json:"noResolve"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -1241,15 +1242,20 @@ func (h *handler) handleAddRuleSet(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	noResolve := false
+	if req.NoResolve != nil {
+		noResolve = *req.NoResolve
+	}
 	candidate, err := config.ValidateRuleSet(config.RuleSet{
-		ID:       "rs-" + config.GenerateRandomHex(6),
-		Name:     req.Name,
-		URL:      req.URL,
-		Policy:   req.Policy,
-		Enabled:  enabled,
-		Interval: req.Interval,
-		Behavior: req.Behavior,
-		Format:   req.Format,
+		ID:        "rs-" + config.GenerateRandomHex(6),
+		Name:      req.Name,
+		URL:       req.URL,
+		Policy:    req.Policy,
+		Enabled:   enabled,
+		Interval:  req.Interval,
+		Behavior:  req.Behavior,
+		Format:    req.Format,
+		NoResolve: noResolve,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_rule_set", err.Error())
@@ -1269,8 +1275,9 @@ func (h *handler) handleUpdateRuleSet(w http.ResponseWriter, r *http.Request) {
 		Policy   *string `json:"policy"`
 		Enabled  *bool   `json:"enabled"`
 		Interval *int    `json:"interval"`
-		Behavior *string `json:"behavior"`
-		Format   *string `json:"format"`
+		Behavior  *string `json:"behavior"`
+		Format    *string `json:"format"`
+		NoResolve *bool   `json:"noResolve"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -1308,6 +1315,9 @@ func (h *handler) handleUpdateRuleSet(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Format != nil {
 			next.Format = *req.Format
+		}
+		if req.NoResolve != nil {
+			next.NoResolve = *req.NoResolve
 		}
 		validated, err := config.ValidateRuleSet(next)
 		if err != nil {
@@ -1411,6 +1421,7 @@ func (h *handler) handleRefreshRuleSets(w http.ResponseWriter, r *http.Request) 
 func (h *handler) handleResetRuleSets(w http.ResponseWriter, r *http.Request) {
 	h.mutateRulesAndReload(w, r, func(rules *config.RulesConfig) error {
 		rules.Initialized = true
+		rules.CatalogVersion = config.CurrentRuleCatalogVersion
 		rules.RuleSets = config.DefaultRuleSets()
 		return nil
 	})

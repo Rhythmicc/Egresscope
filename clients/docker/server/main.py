@@ -627,21 +627,60 @@ DELIVERY_REJECT_POLICY = "🛑 全球拦截"
 DELIVERY_CLEAN_POLICY = "🍃 应用净化"
 DELIVERY_FINAL_POLICY = "🐟 漏网之鱼"
 DELIVERY_SERVICE_POLICIES = (
+    "💬 Ai平台",
+    "🐙 GitHub",
+    "🔍 谷歌服务",
+    "🎵 TikTok",
+    "📹 油管视频",
+    "🎥 奈飞视频",
+    "🎬 Disney+",
+    "🎞️ HBO",
+    "📺 巴哈姆特",
     "🌍 国外媒体",
     "📲 电报信息",
-    "🍎 苹果服务",
-    "💬 Ai平台",
-    "📢 谷歌FCM",
-    "📹 油管视频",
-    "📺 哔哩哔哩",
-    "Ⓜ️ 微软云盘",
+    "🎓 学术资源",
+    "🪙 加密货币",
     "🎮 游戏平台",
+    "Ⓜ️ 微软云盘",
+    "📺 哔哩哔哩",
     "🌏 国内媒体",
-    "🎥 奈飞视频",
+    "🍎 苹果服务",
     "Ⓜ️ 微软服务",
-    "📺 巴哈姆特",
     "Ⓜ️ 微软Bing",
+    "📢 谷歌FCM",
 )
+DELIVERY_DIRECT_FIRST_POLICIES = frozenset(
+    {
+        "🌏 国内媒体",
+        "📺 哔哩哔哩",
+        "🍎 苹果服务",
+        "Ⓜ️ 微软服务",
+        "Ⓜ️ 微软Bing",
+        "📢 谷歌FCM",
+    }
+)
+METACUBEX_MRS_RE = re.compile(
+    r"^(https://raw\.githubusercontent\.com/MetaCubeX/meta-rules-dat/meta/geo/(?:geosite|geoip))/([^/]+)\.mrs$"
+)
+
+
+def _rule_provider_ext(fmt: str | None) -> str:
+    value = str(fmt or "text").strip().lower()
+    if value == "mrs":
+        return ".mrs"
+    if value == "yaml":
+        return ".yaml"
+    return ".txt"
+
+
+def _surge_rule_set_url(url: str, fmt: str | None) -> str | None:
+    value = str(fmt or "text").strip().lower()
+    if value != "mrs":
+        return url
+    match = METACUBEX_MRS_RE.match(url.strip())
+    if not match:
+        return None
+    return f"{match.group(1)}/classical/{match.group(2)}.list"
 
 
 def _delivery_region_policy(region: str) -> str:
@@ -691,11 +730,19 @@ def _clash_delivery(name: str, nodes: list[dict[str, Any]]) -> str:
     regions = _delivery_regions(nodes)
     regional_groups = [_delivery_region_policy(region) for region, _ in regions]
     policy_choices = [DELIVERY_MAIN_POLICY, DELIVERY_DIRECT_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
+    direct_first_choices = [DELIVERY_DIRECT_POLICY, DELIVERY_MAIN_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
     proxy_groups: list[dict[str, Any]] = [
         {"name": DELIVERY_MAIN_POLICY, "type": "select", "proxies": [*regional_groups, DELIVERY_MANUAL_POLICY, "DIRECT"]},
         {"name": DELIVERY_MANUAL_POLICY, "type": "select", "proxies": [*[str(node["name"]) for node in nodes], "DIRECT"]},
     ]
-    proxy_groups.extend({"name": policy, "type": "select", "proxies": policy_choices} for policy in DELIVERY_SERVICE_POLICIES)
+    proxy_groups.extend(
+        {
+            "name": policy,
+            "type": "select",
+            "proxies": list(direct_first_choices if policy in DELIVERY_DIRECT_FIRST_POLICIES else policy_choices),
+        }
+        for policy in DELIVERY_SERVICE_POLICIES
+    )
     proxy_groups.extend(
         [
             {"name": DELIVERY_DIRECT_POLICY, "type": "select", "proxies": ["DIRECT", DELIVERY_MAIN_POLICY]},
@@ -739,16 +786,19 @@ def _clash_delivery(name: str, nodes: list[dict[str, Any]]) -> str:
     rules: list[str] = []
     for item in _delivery_rule_sets():
         provider_id = "egresscope-" + hashlib.sha1(str(item.get("id") or item["url"]).encode()).hexdigest()[:12]
+        fmt = str(item.get("format") or "text")
         rule_providers[provider_id] = {
             "type": "http",
             "url": str(item["url"]),
-            "path": f"./ruleset/{provider_id}.txt",
+            "path": f"./ruleset/{provider_id}{_rule_provider_ext(fmt)}",
             "interval": max(300, int(item.get("interval") or 86400)),
             "behavior": item.get("behavior") or "classical",
-            "format": item.get("format") or "text",
+            "format": fmt,
             "proxy": DELIVERY_MAIN_POLICY,
         }
-        rules.append(f"RULE-SET,{provider_id},{_delivery_policy(str(item['policy']), regions)}")
+        target_policy = _delivery_policy(str(item["policy"]), regions)
+        rule_entry = f"RULE-SET,{provider_id},{target_policy},no-resolve" if item.get("noResolve") else f"RULE-SET,{provider_id},{target_policy}"
+        rules.append(rule_entry)
     rules.extend((f"GEOIP,CN,{DELIVERY_DIRECT_POLICY}", f"MATCH,{DELIVERY_FINAL_POLICY}"))
     payload = {
         "mixed-port": 7890,
@@ -843,12 +893,16 @@ def _surge_delivery(name: str, nodes: list[dict[str, Any]], managed_url: str | N
     regions = _delivery_regions(supported_nodes)
     regional_groups = [_delivery_region_policy(region) for region, _ in regions]
     policy_choices = [DELIVERY_MAIN_POLICY, DELIVERY_DIRECT_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
+    direct_first_choices = [DELIVERY_DIRECT_POLICY, DELIVERY_MAIN_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
     node_names = [_surge_scalar(node["name"]) for node in supported_nodes]
     group_lines = [
         f"{DELIVERY_MAIN_POLICY} = select, {', '.join([*regional_groups, DELIVERY_MANUAL_POLICY, 'DIRECT'])}",
         f"{DELIVERY_MANUAL_POLICY} = select, {', '.join([*node_names, 'DIRECT'])}",
     ]
-    group_lines.extend(f"{policy} = select, {', '.join(policy_choices)}" for policy in DELIVERY_SERVICE_POLICIES)
+    group_lines.extend(
+        f"{policy} = select, {', '.join(direct_first_choices if policy in DELIVERY_DIRECT_FIRST_POLICIES else policy_choices)}"
+        for policy in DELIVERY_SERVICE_POLICIES
+    )
     group_lines.extend(
         [
             f"{DELIVERY_DIRECT_POLICY} = select, DIRECT, {DELIVERY_MAIN_POLICY}",
@@ -869,10 +923,15 @@ def _surge_delivery(name: str, nodes: list[dict[str, Any]], managed_url: str | N
                 f"{sticky} = load-balance, {', '.join(escaped_members)}, url={SURGE_DELIVERY_TEST_URL}, interval=300, timeout=5, persistent=true",
             ]
         )
-    rule_lines = [
-        f"RULE-SET,{item['url']},{_delivery_policy(str(item['policy']), regions)},update-interval={max(300, int(item.get('interval') or 86400))}"
-        for item in _delivery_rule_sets()
-    ]
+    rule_lines: list[str] = []
+    for item in _delivery_rule_sets():
+        surge_url = _surge_rule_set_url(str(item["url"]), item.get("format"))
+        if not surge_url:
+            continue
+        target_policy = _delivery_policy(str(item["policy"]), regions)
+        interval = max(300, int(item.get("interval") or 86400))
+        suffix = f",update-interval={interval},no-resolve" if item.get("noResolve") else f",update-interval={interval}"
+        rule_lines.append(f"RULE-SET,{surge_url},{target_policy}{suffix}")
     preamble = [f"#!MANAGED-CONFIG {managed_url} interval=86400 strict=true", ""] if managed_url else []
     return "\n".join(
         [
@@ -1702,18 +1761,19 @@ class RuleWorkspace:
             provider_id = self.provider_id(str(item.get("id")))
             if item.get("format") == "mrs" and item.get("behavior") == "classical":
                 raise ValueError(f"规则集 {item.get('name') or '未命名'}：MRS 不支持 classical 内容")
+            fmt = item.get("format") or "text"
             provider = {
                 "type": "http",
                 "url": url,
-                "path": f"./ruleset/{provider_id}.txt",
+                "path": f"./ruleset/{provider_id}{_rule_provider_ext(fmt)}",
                 "interval": max(300, int(item.get("interval") or 86400)),
                 "behavior": item.get("behavior") or "classical",
-                "format": item.get("format") or "text",
+                "format": fmt,
             }
             if download_proxy:
                 provider["proxy"] = download_proxy
             providers[provider_id] = provider
-            enabled.append(f"RULE-SET,{provider_id},{resolved_policy}")
+            enabled.append(f"RULE-SET,{provider_id},{resolved_policy},no-resolve" if item.get("noResolve") else f"RULE-SET,{provider_id},{resolved_policy}")
         enabled.extend(str(item.get("content") or "").strip() for item in after)
         enabled.extend(str(item) for item in workspace.get("fallbackRules") or [])
         errors: list[str] = []

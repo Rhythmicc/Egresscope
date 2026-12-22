@@ -195,9 +195,11 @@ final class AppState: ObservableObject {
     ]
 
     private static let serviceOrder: [String] = [
-        "💬 Ai平台", "🌍 国外媒体", "📹 油管视频", "🎥 奈飞视频", "📲 电报信息",
-        "🍎 苹果服务", "Ⓜ️ 微软服务", "Ⓜ️ 微软Bing", "Ⓜ️ 微软云盘", "🎮 游戏平台",
-        "📺 哔哩哔哩", "📺 巴哈姆特", "🌏 国内媒体", "📢 谷歌FCM"
+        "💬 Ai平台", "🐙 GitHub", "🔍 谷歌服务", "🎵 TikTok", "📹 油管视频",
+        "🎥 奈飞视频", "🎬 Disney+", "🎞️ HBO", "📺 巴哈姆特", "🌍 国外媒体",
+        "📲 电报信息", "🎓 学术资源", "🪙 加密货币", "🎮 游戏平台", "Ⓜ️ 微软云盘",
+        "📺 哔哩哔哩", "🌏 国内媒体", "🍎 苹果服务", "Ⓜ️ 微软服务", "Ⓜ️ 微软Bing",
+        "📢 谷歌FCM"
     ]
 
     private static let utilityOrder: [String] = [

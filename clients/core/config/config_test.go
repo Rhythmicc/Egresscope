@@ -261,7 +261,7 @@ dns:
 			t.Fatalf("expected %s to default to %s first, got %v", directSvc, DirectPolicy, got)
 		}
 	}
-	for _, proxySvc := range []string{"🌍 国外媒体", "💬 Ai平台", "📹 油管视频", "📲 电报信息"} {
+	for _, proxySvc := range []string{"🌍 国外媒体", "💬 Ai平台", "🐙 GitHub", "🎵 TikTok", "🎬 Disney+", "🎞️ HBO", "🎓 学术资源", "🪙 加密货币", "🔍 谷歌服务", "📹 油管视频", "📲 电报信息"} {
 		if got := groupMap[proxySvc].proxies; len(got) == 0 || got[0] != MainPolicy {
 			t.Fatalf("expected %s to default to %s first, got %v", proxySvc, MainPolicy, got)
 		}
@@ -275,8 +275,17 @@ dns:
 	if !slices.Contains(groupMap["🌐 其他最佳"].proxies, "My-Custom-Exit") {
 		t.Fatalf("expected My-Custom-Exit in 🌐 其他最佳, got %v", groupMap["🌐 其他最佳"].proxies)
 	}
-	if len(parsed.RuleProviders) != 37 {
-		t.Fatalf("expected 37 rule-providers from default-rule-sets.json, got %d", len(parsed.RuleProviders))
+	if len(parsed.RuleProviders) != 40 {
+		t.Fatalf("expected 40 MetaCubeX MRS rule-providers from default_rule_sets.json v2, got %d", len(parsed.RuleProviders))
+	}
+	for id, provider := range parsed.RuleProviders {
+		if provider["format"] != "mrs" {
+			t.Fatalf("expected provider %s format=mrs, got %v", id, provider["format"])
+		}
+		pathStr, _ := provider["path"].(string)
+		if !strings.HasSuffix(pathStr, ".mrs") {
+			t.Fatalf("expected MRS provider %s path to end with .mrs, got %q", id, pathStr)
+		}
 	}
 	firstRuleSetIdx := -1
 	for i, r := range parsed.Rules {
@@ -304,26 +313,65 @@ dns:
 		t.Fatalf("unexpected tail rules: %v", parsed.Rules[max(0, n-3):])
 	}
 
-	// Verify US rule falls back to MainPolicy when subscription has no US nodes.
-	hasFallbackToMain := false
-	hasUSRule := false
+	// Verify v2 default catalog contains NO hardcoded US/JP regional routing rules.
 	for _, r := range parsed.Rules {
-		if strings.HasSuffix(r, ","+MainPolicy) {
-			hasFallbackToMain = true
+		if strings.HasSuffix(r, ",🇺🇸 美国") || strings.HasSuffix(r, ",🇯🇵 日本") {
+			t.Fatalf("default v2 rule catalog should not hardcode regional policy in rule %q", r)
 		}
-		if strings.HasSuffix(r, ",🇺🇸 美国") {
-			hasUSRule = true
-		}
-	}
-	if !hasFallbackToMain || hasUSRule {
-		t.Fatalf("expected US rules to fall back to %s when no US nodes exist (fallback=%v hasUS=%v)", MainPolicy, hasFallbackToMain, hasUSRule)
 	}
 
-	// Verify US rules point to 🇺🇸 美国 when a US node is present.
-	withUSSub := noUSSub[:strings.Index(noUSSub, "proxy-groups:")] + "  - name: \"🇺🇸 LAX-01\"\n    type: vless\n    server: 198.51.100.13\n    port: 443\n    uuid: 00000000-0000-0000-0000-000000000001\n"
-	renderedUS, err := RenderMihomoConfig([]byte(withUSSub), DefaultSettings(), "sec")
+	// Verify key semantic bindings, no-resolve on early IP-CIDR sets, and gfw -> cn -> non-cn precedence.
+	pid := func(id string) string { return RuleProviderID(RuleSet{ID: id}) }
+	for _, want := range []string{
+		"RULE-SET," + pid("v2-private-ip") + "," + DirectPolicy + ",no-resolve",
+		"RULE-SET," + pid("v2-netflix-ip") + ",🎥 奈飞视频,no-resolve",
+		"RULE-SET," + pid("v2-telegram-ip") + ",📲 电报信息,no-resolve",
+		"RULE-SET," + pid("v2-ai") + ",💬 Ai平台",
+		"RULE-SET," + pid("v2-github") + ",🐙 GitHub",
+		"RULE-SET," + pid("v2-tiktok") + ",🎵 TikTok",
+		"RULE-SET," + pid("v2-scholar") + ",🎓 学术资源",
+		"RULE-SET," + pid("v2-cn-ip") + "," + DirectPolicy,
+	} {
+		if !slices.Contains(parsed.Rules, want) {
+			t.Fatalf("expected rule %q in compiled v2 rules", want)
+		}
+	}
+	if slices.Contains(parsed.Rules, "RULE-SET,"+pid("v2-cn-ip")+","+DirectPolicy+",no-resolve") {
+		t.Fatalf("v2-cn-ip must NOT use no-resolve so unmatched domains resolve and match CN IPs")
+	}
+	idxGFW := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-gfw")+","+MainPolicy)
+	idxCN := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-cn")+","+DirectPolicy)
+	idxNonCN := slices.Index(parsed.Rules, "RULE-SET,"+pid("v2-non-cn")+","+MainPolicy)
+	if !(idxGFW >= 0 && idxGFW < idxCN && idxCN < idxNonCN) {
+		t.Fatalf("expected gfw (%d) < cn (%d) < non-cn (%d)", idxGFW, idxCN, idxNonCN)
+	}
+
+	// Verify a user-defined regional rule falls back to MainPolicy when absent, and routes to 🇺🇸 美国 when present.
+	usRuleCfg := RulesConfig{
+		Initialized: true,
+		CustomRules: []CustomRule{
+			{ID: "u1", Enabled: true, Content: "DOMAIN-SUFFIX,us-only.example.com,🇺🇸 美国", Placement: "before"},
+		},
+		RuleSets: DefaultRuleSets(),
+	}
+	renderedNoUS, err := RenderMihomoConfigWithState([]byte(noUSSub), nil, DefaultSettings(), usRuleCfg, "sec", TailscaleRenderOpts{})
 	if err != nil {
-		t.Fatalf("RenderMihomoConfig with US node failed: %v", err)
+		t.Fatalf("RenderMihomoConfigWithState (no US) failed: %v", err)
+	}
+	var parsedNoUS struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(renderedNoUS, &parsedNoUS); err != nil {
+		t.Fatalf("unmarshal renderedNoUS failed: %v", err)
+	}
+	if !slices.Contains(parsedNoUS.Rules, "DOMAIN-SUFFIX,us-only.example.com,"+MainPolicy) {
+		t.Fatalf("expected regional custom rule to fall back to %s when no US node exists", MainPolicy)
+	}
+
+	withUSSub := noUSSub[:strings.Index(noUSSub, "proxy-groups:")] + "  - name: \"🇺🇸 LAX-01\"\n    type: vless\n    server: 198.51.100.13\n    port: 443\n    uuid: 00000000-0000-0000-0000-000000000001\n"
+	renderedUS, err := RenderMihomoConfigWithState([]byte(withUSSub), nil, DefaultSettings(), usRuleCfg, "sec", TailscaleRenderOpts{})
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigWithState with US node failed: %v", err)
 	}
 	var parsedUS struct {
 		Rules []string `yaml:"rules"`
@@ -331,15 +379,8 @@ dns:
 	if err := yaml.Unmarshal(renderedUS, &parsedUS); err != nil {
 		t.Fatalf("unmarshal renderedUS failed: %v", err)
 	}
-	foundUS := false
-	for _, r := range parsedUS.Rules {
-		if strings.HasSuffix(r, ",🇺🇸 美国") {
-			foundUS = true
-			break
-		}
-	}
-	if !foundUS {
-		t.Fatalf("expected US rule policy when US node is present, got rules: %v", parsedUS.Rules)
+	if !slices.Contains(parsedUS.Rules, "DOMAIN-SUFFIX,us-only.example.com,🇺🇸 美国") {
+		t.Fatalf("expected US custom rule policy when US node is present, got rules: %v", parsedUS.Rules)
 	}
 
 	// Verify unambiguous short region codes & false-positive word boundary protection.
@@ -827,6 +868,36 @@ func TestRulesValidationAndMigration(t *testing.T) {
 	}
 	if !reloaded.GetState().Rules.Initialized || len(reloaded.GetState().Rules.RuleSets) != 0 {
 		t.Fatalf("expected intentionally empty RuleSets to stay empty on reload, got %d", len(reloaded.GetState().Rules.RuleSets))
+	}
+
+	// Unmodified legacy v1 state.json (all legacy-* IDs, catalogVersion=0) auto-migrates to v2 catalog.
+	dirV1 := t.TempDir()
+	v1State := `{"activeProfileId":"","profiles":[],"settings":{"mode":"rule","mixedPort":7890,"tunStack":"mixed","logLevel":"info","controllerAddr":"127.0.0.1:9090"},"rules":{"initialized":true,"customRules":[],"ruleSets":[{"id":"legacy-us","name":"美国域名","url":"https://example.com/us.list","policy":"🇺🇸 美国","enabled":true,"interval":86400,"behavior":"classical","format":"text"}]},"controllerSecret":"abc123"}`
+	if err := os.WriteFile(filepath.Join(dirV1, "state.json"), []byte(v1State), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storeV1, err := NewStore(dirV1, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stV1 := storeV1.GetState()
+	if stV1.Rules.CatalogVersion != CurrentRuleCatalogVersion || len(stV1.Rules.RuleSets) != 40 || stV1.Rules.RuleSets[0].ID != "v2-private-domain" {
+		t.Fatalf("expected unmodified legacy v1 state to auto-migrate to v2 catalog (40 sets), got ver=%d len=%d", stV1.Rules.CatalogVersion, len(stV1.Rules.RuleSets))
+	}
+
+	// User-customized state.json (contains non-legacy rule-set ID) must NOT be overwritten during v2 migration.
+	dirCustom := t.TempDir()
+	customState := `{"activeProfileId":"","profiles":[],"settings":{"mode":"rule","mixedPort":7890,"tunStack":"mixed","logLevel":"info","controllerAddr":"127.0.0.1:9090"},"rules":{"initialized":true,"customRules":[],"ruleSets":[{"id":"rs-custom1","name":"My Custom","url":"https://example.com/custom.list","policy":"DIRECT","enabled":true,"interval":3600,"behavior":"classical","format":"text"}]},"controllerSecret":"abc123"}`
+	if err := os.WriteFile(filepath.Join(dirCustom, "state.json"), []byte(customState), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storeCustom, err := NewStore(dirCustom, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stCustom := storeCustom.GetState()
+	if stCustom.Rules.CatalogVersion != CurrentRuleCatalogVersion || len(stCustom.Rules.RuleSets) != 1 || stCustom.Rules.RuleSets[0].ID != "rs-custom1" {
+		t.Fatalf("expected user-customized rule-sets preserved on v2 migration, got %+v", stCustom.Rules)
 	}
 }
 

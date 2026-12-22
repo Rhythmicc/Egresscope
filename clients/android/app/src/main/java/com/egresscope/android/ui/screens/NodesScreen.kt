@@ -45,7 +45,13 @@ fun NodesScreen(
 ) {
     val c = LocalBeColors.current
     val groups = remember(state.proxies) {
-        val preferred = listOf("🚀 节点选择", "🔧 手动切换", "🇺🇸 美国", "🇯🇵 日本", "🇭🇰 香港", "🇸🇬 新加坡", "💬 Ai平台", "🌐 Tailscale")
+        val preferred = listOf(
+            "🚀 节点选择", "🔧 手动切换", "🌐 Tailscale",
+            "🇺🇸 美国", "🇯🇵 日本", "🇭🇰 香港", "🇸🇬 新加坡",
+            "💬 Ai平台", "🐙 GitHub", "🔍 谷歌服务", "🎵 TikTok",
+            "📹 油管视频", "🎥 奈飞视频", "🎬 Disney+", "🎞️ HBO",
+            "🎓 学术资源", "🪙 加密货币", "📲 电报信息"
+        )
         state.proxies.values
             .filter { it.all.isNotEmpty() && it.name != "GLOBAL" }
             .sortedWith(

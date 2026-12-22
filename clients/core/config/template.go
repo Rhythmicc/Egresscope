@@ -34,20 +34,27 @@ const (
 
 // ServicePolicies lists the canonical Egresscope service policy groups in template order.
 var ServicePolicies = []string{
+	"💬 Ai平台",
+	"🐙 GitHub",
+	"🔍 谷歌服务",
+	"🎵 TikTok",
+	"📹 油管视频",
+	"🎥 奈飞视频",
+	"🎬 Disney+",
+	"🎞️ HBO",
+	"📺 巴哈姆特",
 	"🌍 国外媒体",
 	"📲 电报信息",
-	"🍎 苹果服务",
-	"💬 Ai平台",
-	"📢 谷歌FCM",
-	"📹 油管视频",
-	"📺 哔哩哔哩",
-	"Ⓜ️ 微软云盘",
+	"🎓 学术资源",
+	"🪙 加密货币",
 	"🎮 游戏平台",
+	"Ⓜ️ 微软云盘",
+	"📺 哔哩哔哩",
 	"🌏 国内媒体",
-	"🎥 奈飞视频",
+	"🍎 苹果服务",
 	"Ⓜ️ 微软服务",
-	"📺 巴哈姆特",
 	"Ⓜ️ 微软Bing",
+	"📢 谷歌FCM",
 }
 
 // directFirstServicePolicies lists service policy groups that should default to DirectPolicy first.
@@ -210,14 +217,26 @@ type ruleSetCatalog struct {
 }
 
 type ruleSetSpec struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Policy   string `json:"policy"`
-	Enabled  *bool  `json:"enabled"`
-	Interval int    `json:"interval"`
-	Behavior string `json:"behavior"`
-	Format   string `json:"format"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Policy    string `json:"policy"`
+	Enabled   *bool  `json:"enabled"`
+	Interval  int    `json:"interval"`
+	Behavior  string `json:"behavior"`
+	Format    string `json:"format"`
+	NoResolve bool   `json:"noResolve,omitempty"`
+}
+
+func ruleProviderFileExt(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "mrs":
+		return ".mrs"
+	case "yaml":
+		return ".yaml"
+	default:
+		return ".txt"
+	}
 }
 
 type countryEntry struct {
@@ -1123,7 +1142,7 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 		ruleProviders[providerID] = map[string]any{
 			"type":     "http",
 			"url":      norm.URL,
-			"path":     "./ruleset/" + providerID + ".txt",
+			"path":     "./ruleset/" + providerID + ruleProviderFileExt(norm.Format),
 			"interval": norm.Interval,
 			"behavior": norm.Behavior,
 			"format":   norm.Format,
@@ -1136,7 +1155,11 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 		} else if !validPolicies[targetPolicy] {
 			targetPolicy = MainPolicy
 		}
-		rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s", providerID, targetPolicy))
+		if norm.NoResolve {
+			rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s,no-resolve", providerID, targetPolicy))
+		} else {
+			rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s", providerID, targetPolicy))
+		}
 	}
 	rules = append(rules, afterCustom...)
 	rules = append(rules,

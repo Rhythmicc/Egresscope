@@ -460,6 +460,7 @@ func normalizeStateDefaults(st *AppState) bool {
 	}
 	if !st.Rules.Initialized {
 		st.Rules.Initialized = true
+		st.Rules.CatalogVersion = CurrentRuleCatalogVersion
 		st.Rules.RuleSets = DefaultRuleSets()
 		if st.Rules.CustomRules == nil {
 			st.Rules.CustomRules = []CustomRule{}
@@ -472,6 +473,13 @@ func normalizeStateDefaults(st *AppState) bool {
 		}
 		if st.Rules.RuleSets == nil {
 			st.Rules.RuleSets = []RuleSet{}
+			changed = true
+		}
+		if st.Rules.CatalogVersion < CurrentRuleCatalogVersion {
+			if IsUnmodifiedLegacyV1RuleSets(st.Rules.RuleSets) {
+				st.Rules.RuleSets = DefaultRuleSets()
+			}
+			st.Rules.CatalogVersion = CurrentRuleCatalogVersion
 			changed = true
 		}
 	}
