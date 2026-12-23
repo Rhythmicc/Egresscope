@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -175,6 +176,12 @@ func (e *Engine) UpdateTUN(enabled bool, fd int, stack string) error {
 	if parsed, ok := constant.StackTypeMapping[strings.ToLower(strings.TrimSpace(stack))]; ok {
 		stackVal = parsed
 	}
+	mtu := uint32(9000)
+	recvMsgX := true
+	if runtime.GOOS == "ios" {
+		mtu = 4096
+		recvMsgX = false
+	}
 	tunConf := LC.Tun{
 		Enable:               true,
 		Stack:                stackVal,
@@ -183,10 +190,10 @@ func (e *Engine) UpdateTUN(enabled bool, fd int, stack string) error {
 		AutoRedirect:         false,
 		AutoDetectInterface:  false,
 		StrictRoute:          false,
-		MTU:                  9000,
+		MTU:                  mtu,
 		Inet4Address:         []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")},
 		Inet6Address:         []netip.Prefix{netip.MustParsePrefix("fdfe:dcba:9876::1/126")},
-		RecvMsgX:             true,
+		RecvMsgX:             recvMsgX,
 		ProcessorsPerChannel: 1,
 		FileDescriptor:       fd,
 	}

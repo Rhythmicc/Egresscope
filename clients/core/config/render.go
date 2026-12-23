@@ -284,11 +284,11 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 	profileCfg["store-selected"] = true
 	root["profile"] = profileCfg
 
-	isAndroid := tsOpts.AndroidMode || runtime.GOOS == "android"
-	if isAndroid {
+	isMobile := tsOpts.AndroidMode || runtime.GOOS == "android" || runtime.GOOS == "ios"
+	if isMobile {
 		root["find-process-mode"] = "off"
 	}
-	enableTUN := norm.TUNEnabled && (!isAndroid || tsOpts.TUNFD > 0)
+	enableTUN := norm.TUNEnabled && (!isMobile || tsOpts.TUNFD > 0)
 	defaultAndroidBootstrapDNS := []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
 	defaultAndroidNameserver := append([]string(nil), defaultDirectNameservers...)
 	if enableTUN {
@@ -305,7 +305,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			dnsCfg["default-nameserver"] = defaultAndroidBootstrapDNS
 		}
 		if _, ok := dnsCfg["proxy-server-nameserver"]; !ok {
-			if isAndroid {
+			if isMobile {
 				dnsCfg["proxy-server-nameserver"] = defaultAndroidBootstrapDNS
 			} else {
 				dnsCfg["proxy-server-nameserver"] = []string{"system", "223.5.5.5", "119.29.29.29", "1.1.1.1"}
@@ -315,13 +315,13 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			dnsCfg["direct-nameserver"] = append([]string(nil), defaultDirectNameservers...)
 		}
 		if _, ok := dnsCfg["nameserver"]; !ok {
-			if isAndroid {
+			if isMobile {
 				dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
 			} else {
 				dnsCfg["nameserver"] = []string{"system", "119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
 			}
 		}
-		if isAndroid {
+		if isMobile {
 			dnsCfg["default-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["default-nameserver"]), defaultAndroidBootstrapDNS)
 			dnsCfg["proxy-server-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["proxy-server-nameserver"]), defaultAndroidBootstrapDNS)
 			dnsCfg["direct-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["direct-nameserver"]), defaultDirectNameservers)
@@ -330,10 +330,14 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		root["dns"] = dnsCfg
 
 		if tsOpts.TUNFD > 0 {
+			mtu := 9000
+			if runtime.GOOS == "ios" {
+				mtu = 4096
+			}
 			root["tun"] = map[string]any{
 				"enable":                true,
 				"stack":                 norm.TUNStack,
-				"mtu":                   9000,
+				"mtu":                   mtu,
 				"file-descriptor":       tsOpts.TUNFD,
 				"dns-hijack":            []string{"any:53", "tcp://any:53"},
 				"auto-route":            false,
@@ -357,7 +361,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		root["tun"] = map[string]any{
 			"enable": false,
 		}
-		if isAndroid {
+		if isMobile {
 			dnsCfg := ensureStringMap(root["dns"])
 			dnsCfg["enable"] = true
 			if _, ok := dnsCfg["enhanced-mode"]; !ok {
@@ -375,7 +379,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		}
 	}
 
-	if enableTUN || isAndroid {
+	if enableTUN || isMobile {
 		root["sniffer"] = map[string]any{
 			"enable":               true,
 			"force-dns-mapping":    true,

@@ -18,6 +18,7 @@ All Egresscope client distributions live under `clients/`: the self-hosted **Doc
 | [`clients/core`](core) | GPL-3.0 | Shared Go packages (`config`, `profile`, `tailscale`, `core`, `api`, `sysproxy`, `service`) used by both macOS and Android |
 | [`clients/macos`](macos) | GPL-3.0 | Native macOS SwiftUI client + `egresscoped` Go supervisor daemon (Apple Silicon `arm64` & `universal` builds, macOS 14+) |
 | [`clients/android`](android) | GPL-3.0 | Native Android Kotlin + Jetpack Compose client + NDK-compiled embedded Mihomo/tsnet core (`libegresscope.so`) over `VpnService` (Android 7.0+ / API 24+) |
+| [`clients/ios`](ios) | GPL-3.0 | Native iOS SwiftUI client + `NEPacketTunnelProvider` embedding Go/Mihomo/Smart/tsnet (`EgresscopeCore.xcframework`, iOS 16+) |
 
 ## Release Artifacts
 
@@ -27,6 +28,8 @@ Prebuilt binaries are published on [GitHub Releases](https://github.com/Rhythmic
 - **macOS (Universal)**: `Egresscope-v<ver>-macos-universal.dmg` — native `arm64` + `x86_64` (`GOAMD64=v1` compatible Mihomo + `minos 14.0` Go/Swift slices) for both Apple Silicon and Intel Macs.
 - **Android (ARM64 slim)**: `Egresscope-v<ver>-android-arm64-v8a.apk` — recommended for modern 64-bit ARM Android phones.
 - **Android (Universal)**: `Egresscope-v<ver>-android-universal.apk` — includes `arm64-v8a` and `x86_64` native libraries.
+- **iOS (Unsigned IPA)**: `Egresscope-v<ver>-ios-unsigned.ipa` — for TrollStore, ESign, Feather, SideStore, or local/paid Apple Developer signing (requires Network Extension + App Groups capability).
+- **iOS (Signed IPA, optional)**: `Egresscope-v<ver>-ios-signed.ipa` — built automatically when Apple signing secrets are configured in GitHub Actions.
 
 ### macOS First-Launch Gatekeeper Fix
 
@@ -93,3 +96,14 @@ cd clients/android
 ```
 
 Outputs verified release APKs under `clients/android/dist/`.
+
+### iOS (`unsigned` & optional `signed` IPAs)
+
+Requires macOS, Xcode 16+, Go 1.25+, and `xcodegen` (`brew install xcodegen`):
+
+```bash
+cd clients/ios
+./scripts/build-ipa.sh
+```
+
+See [`clients/ios/README.md`](ios/README.md) for IPA signing instructions and CI certificate secrets.

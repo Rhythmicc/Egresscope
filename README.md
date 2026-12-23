@@ -24,7 +24,8 @@ Egresscope 是一套围绕 [mihomo](https://github.com/MetaCubeX/mihomo) 构建�
 | [`clients/docker`](clients/docker/README.md) | Docker / Web 网关控制面 | [AGPL-3.0](LICENSE) | FastAPI + React/Vite 多用户面板、持久化流量审计与 Docker Compose 部署配置 |
 | [`clients/macos`](clients/macos/README.md) | macOS 原生客户端 | [GPL-3.0](clients/LICENSE) | SwiftUI + `egresscoped` Go 守护进程（Apple Silicon `arm64` 专版 & `universal` 通用版） |
 | [`clients/android`](clients/android) | Android 原生客户端 | [GPL-3.0](clients/LICENSE) | Kotlin + Jetpack Compose + 嵌入式 Go/Mihomo `VpnService`（`arm64-v8a` & `universal`） |
-| [`clients/core`](clients/core) | 共享 Go 内核层 | [GPL-3.0](clients/LICENSE) | macOS 与 Android 共用的订阅解析、规范化路由模板、规则热重载与 Tailscale/Headscale 组网模块 |
+| [`clients/ios`](clients/ios/README.md) | iOS 原生客户端 | [GPL-3.0](clients/LICENSE) | SwiftUI + `NEPacketTunnelProvider` + 嵌入式 Go/Mihomo/智能选路/Tailscale（iOS 16+，IPA 签名分发） |
+| [`clients/core`](clients/core) | 共享 Go 内核层 | [GPL-3.0](clients/LICENSE) | macOS、Android 与 iOS 共用的订阅解析、规范化路由模板、智能选路、规则热重载与 Tailscale/Headscale 组网模块 |
 
 ## 核心能力
 
@@ -49,6 +50,7 @@ Egresscope 提供原生 **macOS**（SwiftUI + Go 守护进程，区分 Apple Sil
   - `Egresscope-v*-macos-universal.dmg`（Apple Silicon + Intel 通用版）
   - `Egresscope-v*-android-arm64-v8a.apk`（Android ARM64 主流机型精简版）
   - `Egresscope-v*-android-universal.apk`（Android 通用版：ARM64 + x86_64）
+  - `Egresscope-v*-ios-unsigned.ipa`（iOS 未签名安装包，支持 TrollStore / 轻松签 / Feather / SideStore 或配合 GitHub Secrets 自动产出 `signed.ipa`，详见 [`clients/ios/README.md`](clients/ios/README.md)）
 - 源码结构、构建指南与 GPL-3.0 协议说明见 [`clients/README.md`](clients/README.md)。
 
 ### macOS 首次安装提示「已损坏」或「无法验证开发者」

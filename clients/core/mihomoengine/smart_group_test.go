@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,15 @@ func TestWrapSmartGroupsInPlaceAndThreeRegionalModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderMihomoConfig failed: %v", err)
 	}
+	// Strip GEOIP lines so this unit test stays offline-deterministic on CI runners without geoip.metadb.
+	var filteredLines []string
+	for _, line := range strings.Split(string(rendered), "\n") {
+		if strings.Contains(line, "GEOIP,") {
+			continue
+		}
+		filteredLines = append(filteredLines, line)
+	}
+	rendered = []byte(strings.Join(filteredLines, "\n"))
 
 	cfg, err := executor.ParseWithBytes(rendered)
 	if err != nil {

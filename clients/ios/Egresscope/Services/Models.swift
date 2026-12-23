@@ -1,0 +1,1424 @@
+import Foundation
+
+struct RuntimeInfo: Codable, Equatable {
+    let pid: Int
+    let ipcAddr: String
+    let ipcToken: String
+    let mode: String
+    let privileged: Bool
+    let startedAt: Date
+}
+
+struct HealthResponse: Codable {
+    let ok: Bool
+    let mode: String
+    let privileged: Bool
+    let pid: Int
+}
+
+struct TailscaleConfig: Codable, Equatable {
+    var enabled: Bool
+    var hostname: String
+    var authKeyConfigured: Bool
+    var controlUrl: String
+    var exitNode: String
+    var exitNodeAllowLan: Bool
+    var acceptRoutes: Bool
+    var acceptDns: Bool
+    var ephemeral: Bool
+    var defaultUpstream: String
+    var extraRoutes: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, hostname, authKeyConfigured, controlUrl, exitNode
+        case exitNodeAllowLan, acceptRoutes, acceptDns, ephemeral, defaultUpstream, extraRoutes
+    }
+
+    init(
+        enabled: Bool = false,
+        hostname: String = "",
+        authKeyConfigured: Bool = false,
+        controlUrl: String = "",
+        exitNode: String = "",
+        exitNodeAllowLan: Bool = false,
+        acceptRoutes: Bool = true,
+        acceptDns: Bool = true,
+        ephemeral: Bool = false,
+        defaultUpstream: String = "",
+        extraRoutes: [String] = []
+    ) {
+        self.enabled = enabled
+        self.hostname = hostname
+        self.authKeyConfigured = authKeyConfigured
+        self.controlUrl = controlUrl
+        self.exitNode = exitNode
+        self.exitNodeAllowLan = exitNodeAllowLan
+        self.acceptRoutes = acceptRoutes
+        self.acceptDns = acceptDns
+        self.ephemeral = ephemeral
+        self.defaultUpstream = defaultUpstream
+        self.extraRoutes = extraRoutes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        authKeyConfigured = try c.decodeIfPresent(Bool.self, forKey: .authKeyConfigured) ?? false
+        controlUrl = try c.decodeIfPresent(String.self, forKey: .controlUrl) ?? ""
+        exitNode = try c.decodeIfPresent(String.self, forKey: .exitNode) ?? ""
+        exitNodeAllowLan = try c.decodeIfPresent(Bool.self, forKey: .exitNodeAllowLan) ?? false
+        acceptRoutes = try c.decodeIfPresent(Bool.self, forKey: .acceptRoutes) ?? true
+        acceptDns = try c.decodeIfPresent(Bool.self, forKey: .acceptDns) ?? true
+        ephemeral = try c.decodeIfPresent(Bool.self, forKey: .ephemeral) ?? false
+        defaultUpstream = try c.decodeIfPresent(String.self, forKey: .defaultUpstream) ?? ""
+        extraRoutes = try c.decodeIfPresent([String].self, forKey: .extraRoutes) ?? []
+    }
+
+    static let `default` = TailscaleConfig()
+}
+
+struct TailscaleUpdateRequest: Encodable {
+    var enabled: Bool
+    var hostname: String
+    var authKey: String?
+    var clearAuthKey: Bool
+    var controlUrl: String
+    var exitNode: String
+    var exitNodeAllowLan: Bool
+    var acceptRoutes: Bool
+    var acceptDns: Bool
+    var ephemeral: Bool
+    var defaultUpstream: String
+    var extraRoutes: [String]
+}
+
+struct MeshPeer: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var dnsName: String
+    var addrs: [String]
+    var os: String
+    var online: Bool
+    var exitOption: Bool
+    var isExitNode: Bool
+    var lastSeen: String
+    var keyExpiry: String
+    var routes: [String]
+    var rxBytes: Int64
+    var txBytes: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, dnsName, addrs, os, online, exitOption, isExitNode
+        case lastSeen, keyExpiry, routes, rxBytes, txBytes
+    }
+
+    init(
+        id: String,
+        name: String,
+        dnsName: String = "",
+        addrs: [String] = [],
+        os: String = "",
+        online: Bool = false,
+        exitOption: Bool = false,
+        isExitNode: Bool = false,
+        lastSeen: String = "",
+        keyExpiry: String = "",
+        routes: [String] = [],
+        rxBytes: Int64 = 0,
+        txBytes: Int64 = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.dnsName = dnsName
+        self.addrs = addrs
+        self.os = os
+        self.online = online
+        self.exitOption = exitOption
+        self.isExitNode = isExitNode
+        self.lastSeen = lastSeen
+        self.keyExpiry = keyExpiry
+        self.routes = routes
+        self.rxBytes = rxBytes
+        self.txBytes = txBytes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        dnsName = try c.decodeIfPresent(String.self, forKey: .dnsName) ?? ""
+        addrs = try c.decodeIfPresent([String].self, forKey: .addrs) ?? []
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        exitOption = try c.decodeIfPresent(Bool.self, forKey: .exitOption) ?? false
+        isExitNode = try c.decodeIfPresent(Bool.self, forKey: .isExitNode) ?? false
+        lastSeen = try c.decodeIfPresent(String.self, forKey: .lastSeen) ?? ""
+        keyExpiry = try c.decodeIfPresent(String.self, forKey: .keyExpiry) ?? ""
+        routes = try c.decodeIfPresent([String].self, forKey: .routes) ?? []
+        rxBytes = try c.decodeIfPresent(Int64.self, forKey: .rxBytes) ?? 0
+        txBytes = try c.decodeIfPresent(Int64.self, forKey: .txBytes) ?? 0
+    }
+
+    var primaryIPv4: String? {
+        addrs.first(where: { !$0.contains(":") }) ?? addrs.first
+    }
+
+    func displayName(in suffix: String) -> String {
+        let cleanDNS = dnsName.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let cleanSuffix = suffix.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if !cleanDNS.isEmpty {
+            if !cleanSuffix.isEmpty, cleanDNS.lowercased().hasSuffix("." + cleanSuffix.lowercased()) {
+                let stripped = String(cleanDNS.dropLast(cleanSuffix.count + 1))
+                if !stripped.isEmpty { return stripped }
+            }
+            if let first = cleanDNS.split(separator: ".").first, !first.isEmpty {
+                return String(first)
+            }
+            return cleanDNS
+        }
+        return name.isEmpty ? id : name
+    }
+}
+
+struct TailscalePingResult: Codable, Equatable {
+    var target: String
+    var latencyMs: Double
+    var path: String
+    var via: String
+    var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case target, latencyMs, path, via, error
+    }
+
+    init(target: String = "", latencyMs: Double = 0, path: String = "", via: String = "", error: String = "") {
+        self.target = target
+        self.latencyMs = latencyMs
+        self.path = path
+        self.via = via
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        target = try c.decodeIfPresent(String.self, forKey: .target) ?? ""
+        latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        via = try c.decodeIfPresent(String.self, forKey: .via) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+struct TailscaleRuntime: Codable, Equatable {
+    var enabled: Bool
+    var state: String
+    var loginState: String
+    var authUrl: String
+    var loginError: String
+    var tailnetName: String
+    var magicDnsSuffix: String
+    var hostname: String
+    var effectiveUpstream: String
+    var tailscaleIp: String
+    var selfPeer: MeshPeer?
+    var exitNode: String
+    var peers: [MeshPeer]
+    var onlineCount: Int
+    var message: String
+    var updatedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, state, loginState, authUrl, loginError, tailnetName, magicDnsSuffix
+        case hostname, effectiveUpstream, tailscaleIp
+        case selfPeer = "self"
+        case exitNode, peers, onlineCount, message, updatedAt
+    }
+
+    init(
+        enabled: Bool = false,
+        state: String = "disabled",
+        loginState: String = "",
+        authUrl: String = "",
+        loginError: String = "",
+        tailnetName: String = "",
+        magicDnsSuffix: String = "",
+        hostname: String = "",
+        effectiveUpstream: String = "DIRECT",
+        tailscaleIp: String = "",
+        selfPeer: MeshPeer? = nil,
+        exitNode: String = "",
+        peers: [MeshPeer] = [],
+        onlineCount: Int = 0,
+        message: String = "",
+        updatedAt: Date? = nil
+    ) {
+        self.enabled = enabled
+        self.state = state
+        self.loginState = loginState
+        self.authUrl = authUrl
+        self.loginError = loginError
+        self.tailnetName = tailnetName
+        self.magicDnsSuffix = magicDnsSuffix
+        self.hostname = hostname
+        self.effectiveUpstream = effectiveUpstream
+        self.tailscaleIp = tailscaleIp
+        self.selfPeer = selfPeer
+        self.exitNode = exitNode
+        self.peers = peers
+        self.onlineCount = onlineCount
+        self.message = message
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "disabled"
+        loginState = try c.decodeIfPresent(String.self, forKey: .loginState) ?? ""
+        authUrl = try c.decodeIfPresent(String.self, forKey: .authUrl) ?? ""
+        loginError = try c.decodeIfPresent(String.self, forKey: .loginError) ?? ""
+        tailnetName = try c.decodeIfPresent(String.self, forKey: .tailnetName) ?? ""
+        magicDnsSuffix = try c.decodeIfPresent(String.self, forKey: .magicDnsSuffix) ?? ""
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        effectiveUpstream = try c.decodeIfPresent(String.self, forKey: .effectiveUpstream) ?? "DIRECT"
+        tailscaleIp = try c.decodeIfPresent(String.self, forKey: .tailscaleIp) ?? ""
+        selfPeer = try c.decodeIfPresent(MeshPeer.self, forKey: .selfPeer)
+        exitNode = try c.decodeIfPresent(String.self, forKey: .exitNode) ?? ""
+        peers = try c.decodeIfPresent([MeshPeer].self, forKey: .peers) ?? []
+        onlineCount = try c.decodeIfPresent(Int.self, forKey: .onlineCount) ?? 0
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+    }
+
+    static let empty = TailscaleRuntime()
+}
+
+struct EgressInfo: Codable, Equatable {
+    var ip: String
+    var country: String
+    var countryCode: String
+    var region: String
+    var city: String
+    var org: String
+    var asn: String
+    var ispType: String
+    var viaProxy: Bool
+    var checkedAt: Date?
+    var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case ip, country, countryCode, region, city, org, asn, ispType, viaProxy, checkedAt, error
+    }
+
+    init(
+        ip: String = "",
+        country: String = "",
+        countryCode: String = "",
+        region: String = "",
+        city: String = "",
+        org: String = "",
+        asn: String = "",
+        ispType: String = "",
+        viaProxy: Bool = false,
+        checkedAt: Date? = nil,
+        error: String = ""
+    ) {
+        self.ip = ip
+        self.country = country
+        self.countryCode = countryCode
+        self.region = region
+        self.city = city
+        self.org = org
+        self.asn = asn
+        self.ispType = ispType
+        self.viaProxy = viaProxy
+        self.checkedAt = checkedAt
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ip = try c.decodeIfPresent(String.self, forKey: .ip) ?? ""
+        country = try c.decodeIfPresent(String.self, forKey: .country) ?? ""
+        countryCode = try c.decodeIfPresent(String.self, forKey: .countryCode) ?? ""
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? ""
+        city = try c.decodeIfPresent(String.self, forKey: .city) ?? ""
+        org = try c.decodeIfPresent(String.self, forKey: .org) ?? ""
+        asn = try c.decodeIfPresent(String.self, forKey: .asn) ?? ""
+        ispType = try c.decodeIfPresent(String.self, forKey: .ispType) ?? ""
+        viaProxy = try c.decodeIfPresent(Bool.self, forKey: .viaProxy) ?? false
+        checkedAt = try c.decodeIfPresent(Date.self, forKey: .checkedAt)
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+struct ServiceProbe: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var url: String
+    var delayMs: Int
+    var ok: Bool
+    var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, delayMs, ok, error
+    }
+
+    init(id: String, name: String, url: String = "", delayMs: Int = 0, ok: Bool = false, error: String = "") {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.delayMs = delayMs
+        self.ok = ok
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        delayMs = try c.decodeIfPresent(Int.self, forKey: .delayMs) ?? 0
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+struct ServiceProbesSnapshot: Codable, Equatable {
+    var services: [ServiceProbe]
+    var checkedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case services, checkedAt
+    }
+
+    init(services: [ServiceProbe] = [], checkedAt: Date? = nil) {
+        self.services = services
+        self.checkedAt = checkedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        services = try c.decodeIfPresent([ServiceProbe].self, forKey: .services) ?? []
+        checkedAt = try c.decodeIfPresent(Date.self, forKey: .checkedAt)
+    }
+}
+
+struct Profile: Codable, Identifiable, Equatable {
+    let id: String
+    var name: String
+    var url: String
+    var updatedAt: Date
+    var nodeCount: Int
+    var upload: Int64
+    var download: Int64
+    var total: Int64
+    var expire: Int64
+    var rawFile: String
+    var kind: String?
+    var sourceHint: String?
+    var tailscaleUpstream: String
+    var tailscaleDisabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, updatedAt, nodeCount, upload, download, total, expire, rawFile, kind, sourceHint
+        case tailscaleUpstream, tailscaleDisabled
+    }
+
+    init(
+        id: String,
+        name: String,
+        url: String,
+        updatedAt: Date,
+        nodeCount: Int,
+        upload: Int64,
+        download: Int64,
+        total: Int64,
+        expire: Int64,
+        rawFile: String,
+        kind: String? = nil,
+        sourceHint: String? = nil,
+        tailscaleUpstream: String = "",
+        tailscaleDisabled: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.updatedAt = updatedAt
+        self.nodeCount = nodeCount
+        self.upload = upload
+        self.download = download
+        self.total = total
+        self.expire = expire
+        self.rawFile = rawFile
+        self.kind = kind
+        self.sourceHint = sourceHint
+        self.tailscaleUpstream = tailscaleUpstream
+        self.tailscaleDisabled = tailscaleDisabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        nodeCount = try c.decodeIfPresent(Int.self, forKey: .nodeCount) ?? 0
+        upload = try c.decodeIfPresent(Int64.self, forKey: .upload) ?? 0
+        download = try c.decodeIfPresent(Int64.self, forKey: .download) ?? 0
+        total = try c.decodeIfPresent(Int64.self, forKey: .total) ?? 0
+        expire = try c.decodeIfPresent(Int64.self, forKey: .expire) ?? 0
+        rawFile = try c.decodeIfPresent(String.self, forKey: .rawFile) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+        sourceHint = try c.decodeIfPresent(String.self, forKey: .sourceHint)
+        tailscaleUpstream = try c.decodeIfPresent(String.self, forKey: .tailscaleUpstream) ?? ""
+        tailscaleDisabled = try c.decodeIfPresent(Bool.self, forKey: .tailscaleDisabled) ?? false
+    }
+
+    var isLocalYAML: Bool {
+        kind == "local_yaml" || url.isEmpty
+    }
+
+    var usedBytes: Int64 {
+        max(0, upload) + max(0, download)
+    }
+}
+
+struct ProfilesResponse: Codable {
+    let activeProfileId: String
+    let profiles: [Profile]
+
+    enum CodingKeys: String, CodingKey {
+        case activeProfileId, profiles
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activeProfileId = try c.decodeIfPresent(String.self, forKey: .activeProfileId) ?? ""
+        profiles = try c.decodeIfPresent([Profile].self, forKey: .profiles) ?? []
+    }
+}
+
+struct Settings: Codable, Equatable {
+    var mode: String
+    var mixedPort: Int
+    var allowLan: Bool
+    var systemProxy: Bool
+    var tunEnabled: Bool
+    var tunStack: String
+    var logLevel: String
+    var controllerAddr: String
+    var geoAutoUpdate: Bool
+    var geoUpdateInterval: Int
+    var tailscale: TailscaleConfig
+
+    enum CodingKeys: String, CodingKey {
+        case mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
+        case geoAutoUpdate, geoUpdateInterval, tailscale
+    }
+
+    init(
+        mode: String,
+        mixedPort: Int,
+        allowLan: Bool,
+        systemProxy: Bool,
+        tunEnabled: Bool,
+        tunStack: String,
+        logLevel: String,
+        controllerAddr: String,
+        geoAutoUpdate: Bool = true,
+        geoUpdateInterval: Int = 24,
+        tailscale: TailscaleConfig = .default
+    ) {
+        self.mode = mode
+        self.mixedPort = mixedPort
+        self.allowLan = allowLan
+        self.systemProxy = systemProxy
+        self.tunEnabled = tunEnabled
+        self.tunStack = tunStack
+        self.logLevel = logLevel
+        self.controllerAddr = controllerAddr
+        self.geoAutoUpdate = geoAutoUpdate
+        self.geoUpdateInterval = geoUpdateInterval
+        self.tailscale = tailscale
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "rule"
+        mixedPort = try c.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 7890
+        allowLan = try c.decodeIfPresent(Bool.self, forKey: .allowLan) ?? false
+        systemProxy = try c.decodeIfPresent(Bool.self, forKey: .systemProxy) ?? false
+        tunEnabled = try c.decodeIfPresent(Bool.self, forKey: .tunEnabled) ?? false
+        tunStack = try c.decodeIfPresent(String.self, forKey: .tunStack) ?? "mixed"
+        logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "info"
+        controllerAddr = try c.decodeIfPresent(String.self, forKey: .controllerAddr) ?? "127.0.0.1:9090"
+        geoAutoUpdate = try c.decodeIfPresent(Bool.self, forKey: .geoAutoUpdate) ?? true
+        geoUpdateInterval = try c.decodeIfPresent(Int.self, forKey: .geoUpdateInterval) ?? 24
+        tailscale = try c.decodeIfPresent(TailscaleConfig.self, forKey: .tailscale) ?? .default
+    }
+
+    static let `default` = Settings(
+        mode: "rule",
+        mixedPort: 7890,
+        allowLan: false,
+        systemProxy: false,
+        tunEnabled: false,
+        tunStack: "mixed",
+        logLevel: "info",
+        controllerAddr: "127.0.0.1:9090",
+        geoAutoUpdate: true,
+        geoUpdateInterval: 24
+    )
+}
+
+struct GeoIPStatus: Codable, Equatable {
+    var available: Bool
+    var fileName: String
+    var path: String
+    var size: Int64
+    var updatedAt: Date?
+    var source: String
+    var geoAutoUpdate: Bool
+    var geoUpdateInterval: Int
+
+    enum CodingKeys: String, CodingKey {
+        case available, fileName, path, size, updatedAt, source, geoAutoUpdate, geoUpdateInterval
+    }
+
+    init(
+        available: Bool = false,
+        fileName: String = "geoip.metadb",
+        path: String = "",
+        size: Int64 = 0,
+        updatedAt: Date? = nil,
+        source: String = "MetaCubeX/meta-rules-dat",
+        geoAutoUpdate: Bool = true,
+        geoUpdateInterval: Int = 24
+    ) {
+        self.available = available
+        self.fileName = fileName
+        self.path = path
+        self.size = size
+        self.updatedAt = updatedAt
+        self.source = source
+        self.geoAutoUpdate = geoAutoUpdate
+        self.geoUpdateInterval = geoUpdateInterval
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? "geoip.metadb"
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "MetaCubeX/meta-rules-dat"
+        geoAutoUpdate = try c.decodeIfPresent(Bool.self, forKey: .geoAutoUpdate) ?? true
+        geoUpdateInterval = try c.decodeIfPresent(Int.self, forKey: .geoUpdateInterval) ?? 24
+    }
+
+    static let empty = GeoIPStatus()
+}
+
+struct TrafficSample: Codable, Identifiable, Equatable {
+    var id: Date { timestamp }
+    let up: Int64
+    let down: Int64
+    let timestamp: Date
+}
+
+struct DaemonStatus: Codable, Equatable {
+    var running: Bool
+    var mode: String
+    var privileged: Bool
+    var serviceInstalled: Bool
+    var serviceLoaded: Bool
+    var daemonPid: Int
+    var corePid: Int
+    var coreVersion: String
+    var lastError: String
+    var settings: Settings
+    var activeProfile: Profile?
+    var traffic: TrafficSample
+    var trafficHistory: [TrafficSample]
+    var memory: Int64
+    var uploadTotal: Int64
+    var downloadTotal: Int64
+    var activeConnections: Int
+    var sysproxyServices: [String]
+    var tunInterfaceActive: Bool
+    var geoip: GeoIPStatus
+    var coreStartedAt: Date?
+    var lanIp: String
+    var tailscale: TailscaleRuntime
+    var rulesSummary: RulesSummary
+    var egress: EgressInfo?
+    var services: ServiceProbesSnapshot?
+
+    enum CodingKeys: String, CodingKey {
+        case running, mode, privileged, serviceInstalled, serviceLoaded, daemonPid, corePid
+        case coreVersion, coreStartedAt, lastError, settings, activeProfile, traffic, trafficHistory
+        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, geoip
+        case lanIp, tailscale, rulesSummary, egress, services
+    }
+
+    init(
+        running: Bool,
+        mode: String,
+        privileged: Bool,
+        serviceInstalled: Bool,
+        serviceLoaded: Bool,
+        daemonPid: Int,
+        corePid: Int,
+        coreVersion: String,
+        lastError: String,
+        settings: Settings,
+        activeProfile: Profile?,
+        traffic: TrafficSample,
+        trafficHistory: [TrafficSample],
+        memory: Int64,
+        uploadTotal: Int64,
+        downloadTotal: Int64,
+        activeConnections: Int = 0,
+        sysproxyServices: [String],
+        tunInterfaceActive: Bool,
+        geoip: GeoIPStatus = .empty,
+        coreStartedAt: Date? = nil,
+        lanIp: String = "",
+        tailscale: TailscaleRuntime = .empty,
+        rulesSummary: RulesSummary = .empty,
+        egress: EgressInfo? = nil,
+        services: ServiceProbesSnapshot? = nil
+    ) {
+        self.running = running
+        self.mode = mode
+        self.privileged = privileged
+        self.serviceInstalled = serviceInstalled
+        self.serviceLoaded = serviceLoaded
+        self.daemonPid = daemonPid
+        self.corePid = corePid
+        self.coreVersion = coreVersion
+        self.lastError = lastError
+        self.settings = settings
+        self.activeProfile = activeProfile
+        self.traffic = traffic
+        self.trafficHistory = trafficHistory
+        self.memory = memory
+        self.uploadTotal = uploadTotal
+        self.downloadTotal = downloadTotal
+        self.activeConnections = activeConnections
+        self.sysproxyServices = sysproxyServices
+        self.tunInterfaceActive = tunInterfaceActive
+        self.geoip = geoip
+        self.coreStartedAt = coreStartedAt
+        self.lanIp = lanIp
+        self.tailscale = tailscale
+        self.rulesSummary = rulesSummary
+        self.egress = egress
+        self.services = services
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "user"
+        privileged = try c.decodeIfPresent(Bool.self, forKey: .privileged) ?? false
+        serviceInstalled = try c.decodeIfPresent(Bool.self, forKey: .serviceInstalled) ?? false
+        serviceLoaded = try c.decodeIfPresent(Bool.self, forKey: .serviceLoaded) ?? false
+        daemonPid = try c.decodeIfPresent(Int.self, forKey: .daemonPid) ?? 0
+        corePid = try c.decodeIfPresent(Int.self, forKey: .corePid) ?? 0
+        coreVersion = try c.decodeIfPresent(String.self, forKey: .coreVersion) ?? ""
+        coreStartedAt = try c.decodeIfPresent(Date.self, forKey: .coreStartedAt)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
+        settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
+        activeProfile = try c.decodeIfPresent(Profile.self, forKey: .activeProfile)
+        traffic = try c.decodeIfPresent(TrafficSample.self, forKey: .traffic) ?? TrafficSample(up: 0, down: 0, timestamp: Date())
+        trafficHistory = try c.decodeIfPresent([TrafficSample].self, forKey: .trafficHistory) ?? []
+        memory = try c.decodeIfPresent(Int64.self, forKey: .memory) ?? 0
+        uploadTotal = try c.decodeIfPresent(Int64.self, forKey: .uploadTotal) ?? 0
+        downloadTotal = try c.decodeIfPresent(Int64.self, forKey: .downloadTotal) ?? 0
+        activeConnections = try c.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
+        sysproxyServices = try c.decodeIfPresent([String].self, forKey: .sysproxyServices) ?? []
+        tunInterfaceActive = try c.decodeIfPresent(Bool.self, forKey: .tunInterfaceActive) ?? false
+        geoip = try c.decodeIfPresent(GeoIPStatus.self, forKey: .geoip) ?? .empty
+        lanIp = try c.decodeIfPresent(String.self, forKey: .lanIp) ?? ""
+        tailscale = try c.decodeIfPresent(TailscaleRuntime.self, forKey: .tailscale) ?? .empty
+        rulesSummary = try c.decodeIfPresent(RulesSummary.self, forKey: .rulesSummary) ?? .empty
+        egress = try c.decodeIfPresent(EgressInfo.self, forKey: .egress)
+        services = try c.decodeIfPresent(ServiceProbesSnapshot.self, forKey: .services)
+    }
+
+    static let empty = DaemonStatus(
+        running: false,
+        mode: "user",
+        privileged: false,
+        serviceInstalled: false,
+        serviceLoaded: false,
+        daemonPid: 0,
+        corePid: 0,
+        coreVersion: "",
+        lastError: "",
+        settings: .default,
+        activeProfile: nil,
+        traffic: TrafficSample(up: 0, down: 0, timestamp: Date()),
+        trafficHistory: [],
+        memory: 0,
+        uploadTotal: 0,
+        downloadTotal: 0,
+        sysproxyServices: [],
+        tunInterfaceActive: false,
+        geoip: .empty
+    )
+}
+
+struct DelayHistoryPoint: Codable, Equatable {
+    let time: String
+    let delay: Int
+}
+
+struct ProxyNode: Codable, Identifiable, Equatable {
+    var id: String { name }
+    let name: String
+    let type: String
+    let now: String?
+    let all: [String]?
+    let udp: Bool?
+    let history: [DelayHistoryPoint]?
+
+    var isGroup: Bool {
+        !(all?.isEmpty ?? true)
+    }
+
+    var latestDelay: Int? {
+        history?.last?.delay
+    }
+}
+
+struct ProxiesResponse: Codable {
+    let proxies: [String: ProxyNode]
+}
+
+struct ConnectionMetadata: Codable, Equatable {
+    let network: String
+    let type: String
+    let sourceIP: String
+    let destinationIP: String
+    let sourcePort: String
+    let destinationPort: String
+    let host: String
+    let dnsMode: String
+    let processPath: String
+    let process: String
+    let remoteDestination: String
+
+    enum CodingKeys: String, CodingKey {
+        case network, type, sourceIP, destinationIP, sourcePort, destinationPort
+        case host, dnsMode, processPath, process, remoteDestination
+    }
+
+    init(
+        network: String = "",
+        type: String = "",
+        sourceIP: String = "",
+        destinationIP: String = "",
+        sourcePort: String = "",
+        destinationPort: String = "",
+        host: String = "",
+        dnsMode: String = "",
+        processPath: String = "",
+        process: String = "",
+        remoteDestination: String = ""
+    ) {
+        self.network = network
+        self.type = type
+        self.sourceIP = sourceIP
+        self.destinationIP = destinationIP
+        self.sourcePort = sourcePort
+        self.destinationPort = destinationPort
+        self.host = host
+        self.dnsMode = dnsMode
+        self.processPath = processPath
+        self.process = process
+        self.remoteDestination = remoteDestination
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        network = try c.decodeIfPresent(String.self, forKey: .network) ?? ""
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        sourceIP = try c.decodeIfPresent(String.self, forKey: .sourceIP) ?? ""
+        destinationIP = try c.decodeIfPresent(String.self, forKey: .destinationIP) ?? ""
+        sourcePort = try c.decodeIfPresent(String.self, forKey: .sourcePort) ?? ""
+        destinationPort = try c.decodeIfPresent(String.self, forKey: .destinationPort) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        dnsMode = try c.decodeIfPresent(String.self, forKey: .dnsMode) ?? ""
+        processPath = try c.decodeIfPresent(String.self, forKey: .processPath) ?? ""
+        process = try c.decodeIfPresent(String.self, forKey: .process) ?? ""
+        remoteDestination = try c.decodeIfPresent(String.self, forKey: .remoteDestination) ?? ""
+    }
+
+    var displayHost: String {
+        if !host.isEmpty { return host }
+        if !remoteDestination.isEmpty { return remoteDestination }
+        if !destinationIP.isEmpty { return destinationIP }
+        return "-"
+    }
+
+    var displayProcess: String {
+        if !process.isEmpty { return process }
+        if !processPath.isEmpty {
+            return URL(fileURLWithPath: processPath).lastPathComponent
+        }
+        return "-"
+    }
+}
+
+struct ProxyConnection: Codable, Identifiable, Equatable {
+    let id: String
+    let metadata: ConnectionMetadata
+    let upload: Int64
+    let download: Int64
+    let start: String
+    let chains: [String]
+    let rule: String
+    let rulePayload: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, metadata, upload, download, start, chains, rule, rulePayload
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        metadata = try c.decodeIfPresent(ConnectionMetadata.self, forKey: .metadata) ?? ConnectionMetadata()
+        upload = try c.decodeIfPresent(Int64.self, forKey: .upload) ?? 0
+        download = try c.decodeIfPresent(Int64.self, forKey: .download) ?? 0
+        start = try c.decodeIfPresent(String.self, forKey: .start) ?? ""
+        chains = try c.decodeIfPresent([String].self, forKey: .chains) ?? []
+        rule = try c.decodeIfPresent(String.self, forKey: .rule) ?? ""
+        rulePayload = try c.decodeIfPresent(String.self, forKey: .rulePayload) ?? ""
+    }
+}
+
+struct ConnectionsSnapshot: Codable, Equatable {
+    let downloadTotal: Int64
+    let uploadTotal: Int64
+    let memory: Int64
+    let connections: [ProxyConnection]
+
+    enum CodingKeys: String, CodingKey {
+        case downloadTotal, uploadTotal, memory, connections
+    }
+
+    init(downloadTotal: Int64, uploadTotal: Int64, memory: Int64, connections: [ProxyConnection]) {
+        self.downloadTotal = downloadTotal
+        self.uploadTotal = uploadTotal
+        self.memory = memory
+        self.connections = connections
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        downloadTotal = try c.decodeIfPresent(Int64.self, forKey: .downloadTotal) ?? 0
+        uploadTotal = try c.decodeIfPresent(Int64.self, forKey: .uploadTotal) ?? 0
+        memory = try c.decodeIfPresent(Int64.self, forKey: .memory) ?? 0
+        connections = try c.decodeIfPresent([ProxyConnection].self, forKey: .connections) ?? []
+    }
+}
+
+struct LogEntry: Codable, Identifiable, Equatable {
+    var id: String { seq.map(String.init) ?? "\(timestamp.timeIntervalSince1970)-\(source)-\(message)" }
+    let seq: UInt64?
+    let timestamp: Date
+    let source: String
+    let level: String
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case seq, timestamp, source, level, message
+    }
+
+    init(seq: UInt64? = nil, timestamp: Date, source: String, level: String, message: String) {
+        self.seq = seq
+        self.timestamp = timestamp
+        self.source = source
+        self.level = level
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decodeIfPresent(UInt64.self, forKey: .seq)
+        timestamp = try c.decode(Date.self, forKey: .timestamp)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        level = try c.decodeIfPresent(String.self, forKey: .level) ?? "info"
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+}
+
+struct LogsResponse: Codable {
+    let logs: [LogEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case logs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        logs = try c.decodeIfPresent([LogEntry].self, forKey: .logs) ?? []
+    }
+}
+
+struct ServiceStatus: Codable, Equatable {
+    let installed: Bool
+    let loaded: Bool
+    let privileged: Bool
+    let runningMode: String
+    let label: String
+    let plistPath: String
+}
+
+struct ServiceScriptsResponse: Codable {
+    let plist: String
+    let installScript: String
+    let uninstallScript: String
+}
+
+struct APIErrorResponse: Codable {
+    let error: String
+    let code: String
+}
+
+struct RulesSummary: Codable, Equatable {
+    var customCount: Int
+    var enabledCustomCount: Int
+    var ruleSetCount: Int
+    var enabledRuleSetCount: Int
+
+    init(customCount: Int = 0, enabledCustomCount: Int = 0, ruleSetCount: Int = 0, enabledRuleSetCount: Int = 0) {
+        self.customCount = customCount
+        self.enabledCustomCount = enabledCustomCount
+        self.ruleSetCount = ruleSetCount
+        self.enabledRuleSetCount = enabledRuleSetCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        customCount = try c.decodeIfPresent(Int.self, forKey: .customCount) ?? 0
+        enabledCustomCount = try c.decodeIfPresent(Int.self, forKey: .enabledCustomCount) ?? 0
+        ruleSetCount = try c.decodeIfPresent(Int.self, forKey: .ruleSetCount) ?? 0
+        enabledRuleSetCount = try c.decodeIfPresent(Int.self, forKey: .enabledRuleSetCount) ?? 0
+    }
+
+    static let empty = RulesSummary()
+}
+
+struct CustomRuleItem: Codable, Equatable, Identifiable {
+    var id: String
+    var enabled: Bool
+    var content: String
+    var placement: String
+    var note: String
+    var type: String
+    var payload: String
+    var policy: String
+    var noResolve: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, enabled, content, placement, note, type, payload, policy, noResolve
+    }
+
+    init(
+        id: String,
+        enabled: Bool = true,
+        content: String,
+        placement: String = "before",
+        note: String = "",
+        type: String = "",
+        payload: String = "",
+        policy: String = "",
+        noResolve: Bool = false
+    ) {
+        self.id = id
+        self.enabled = enabled
+        self.content = content
+        self.placement = placement
+        self.note = note
+        self.type = type
+        self.payload = payload
+        self.policy = policy
+        self.noResolve = noResolve
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        placement = try c.decodeIfPresent(String.self, forKey: .placement) ?? "before"
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        payload = try c.decodeIfPresent(String.self, forKey: .payload) ?? ""
+        policy = try c.decodeIfPresent(String.self, forKey: .policy) ?? ""
+        noResolve = try c.decodeIfPresent(Bool.self, forKey: .noResolve) ?? false
+    }
+}
+
+struct RuleSetItem: Codable, Equatable, Identifiable {
+    var id: String
+    var providerId: String
+    var name: String
+    var url: String
+    var policy: String
+    var enabled: Bool
+    var interval: Int
+    var behavior: String
+    var format: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, providerId, name, url, policy, enabled, interval, behavior, format
+    }
+
+    init(
+        id: String,
+        providerId: String = "",
+        name: String,
+        url: String,
+        policy: String,
+        enabled: Bool = true,
+        interval: Int = 86400,
+        behavior: String = "classical",
+        format: String = "text"
+    ) {
+        self.id = id
+        self.providerId = providerId
+        self.name = name
+        self.url = url
+        self.policy = policy
+        self.enabled = enabled
+        self.interval = interval
+        self.behavior = behavior
+        self.format = format
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        providerId = try c.decodeIfPresent(String.self, forKey: .providerId) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        policy = try c.decodeIfPresent(String.self, forKey: .policy) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        interval = try c.decodeIfPresent(Int.self, forKey: .interval) ?? 86400
+        behavior = try c.decodeIfPresent(String.self, forKey: .behavior) ?? "classical"
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? "text"
+    }
+
+    var sourceHost: String {
+        URL(string: url)?.host ?? url
+    }
+}
+
+struct RulesWorkspace: Codable, Equatable {
+    var customRules: [CustomRuleItem]
+    var ruleSets: [RuleSetItem]
+    var availablePolicies: [String]
+    var fallbackRules: [String]
+    var summary: RulesSummary
+
+    enum CodingKeys: String, CodingKey {
+        case customRules, ruleSets, availablePolicies, fallbackRules, summary
+    }
+
+    init(
+        customRules: [CustomRuleItem] = [],
+        ruleSets: [RuleSetItem] = [],
+        availablePolicies: [String] = ["🚀 节点选择", "🎯 全球直连", "🛑 全球拦截", "DIRECT", "REJECT"],
+        fallbackRules: [String] = [],
+        summary: RulesSummary = .empty
+    ) {
+        self.customRules = customRules
+        self.ruleSets = ruleSets
+        self.availablePolicies = availablePolicies
+        self.fallbackRules = fallbackRules
+        self.summary = summary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        customRules = try c.decodeIfPresent([CustomRuleItem].self, forKey: .customRules) ?? []
+        ruleSets = try c.decodeIfPresent([RuleSetItem].self, forKey: .ruleSets) ?? []
+        availablePolicies = try c.decodeIfPresent([String].self, forKey: .availablePolicies) ?? []
+        fallbackRules = try c.decodeIfPresent([String].self, forKey: .fallbackRules) ?? []
+        summary = try c.decodeIfPresent(RulesSummary.self, forKey: .summary) ?? .empty
+    }
+
+    static let empty = RulesWorkspace()
+}
+
+struct SmartEvaluationSnapshot: Codable, Equatable {
+    var samples: Int64 = 0
+    var smartSuccessRate: Double = 0
+    var smartAvgTtfbMs: Double = 0
+    var smartP50TtfbMs: Double = 0
+    var smartP95TtfbMs: Double = 0
+    var failoversRescued: Int64 = 0
+    var urlTestEvalSamples: Int64 = 0
+    var urlTestDisagreeRate: Double = 0
+    var urlTestEstSuccessRate: Double = 0
+    var urlTestEstAvgTtfbMs: Double = 0
+    var savedVsUrlTestMs: Double = 0
+    var failuresAvoidedVsUrlTest: Double = 0
+    var hashEvalSamples: Int64 = 0
+    var hashDisagreeRate: Double = 0
+    var hashEstSuccessRate: Double = 0
+    var hashEstAvgTtfbMs: Double = 0
+    var savedVsHashMs: Double = 0
+    var failuresAvoidedVsHash: Double = 0
+    var baselineCoverage: Double = 0
+
+    enum CodingKeys: String, CodingKey {
+        case samples, smartSuccessRate, smartAvgTtfbMs, smartP50TtfbMs, smartP95TtfbMs, failoversRescued
+        case urlTestEvalSamples, urlTestDisagreeRate, urlTestEstSuccessRate, urlTestEstAvgTtfbMs, savedVsUrlTestMs, failuresAvoidedVsUrlTest
+        case hashEvalSamples, hashDisagreeRate, hashEstSuccessRate, hashEstAvgTtfbMs, savedVsHashMs, failuresAvoidedVsHash
+        case baselineCoverage
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        samples = try c.decodeIfPresent(Int64.self, forKey: .samples) ?? 0
+        smartSuccessRate = try c.decodeIfPresent(Double.self, forKey: .smartSuccessRate) ?? 0
+        smartAvgTtfbMs = try c.decodeIfPresent(Double.self, forKey: .smartAvgTtfbMs) ?? 0
+        smartP50TtfbMs = try c.decodeIfPresent(Double.self, forKey: .smartP50TtfbMs) ?? 0
+        smartP95TtfbMs = try c.decodeIfPresent(Double.self, forKey: .smartP95TtfbMs) ?? 0
+        failoversRescued = try c.decodeIfPresent(Int64.self, forKey: .failoversRescued) ?? 0
+        urlTestEvalSamples = try c.decodeIfPresent(Int64.self, forKey: .urlTestEvalSamples) ?? 0
+        urlTestDisagreeRate = try c.decodeIfPresent(Double.self, forKey: .urlTestDisagreeRate) ?? 0
+        urlTestEstSuccessRate = try c.decodeIfPresent(Double.self, forKey: .urlTestEstSuccessRate) ?? 0
+        urlTestEstAvgTtfbMs = try c.decodeIfPresent(Double.self, forKey: .urlTestEstAvgTtfbMs) ?? 0
+        savedVsUrlTestMs = try c.decodeIfPresent(Double.self, forKey: .savedVsUrlTestMs) ?? 0
+        failuresAvoidedVsUrlTest = try c.decodeIfPresent(Double.self, forKey: .failuresAvoidedVsUrlTest) ?? 0
+        hashEvalSamples = try c.decodeIfPresent(Int64.self, forKey: .hashEvalSamples) ?? 0
+        hashDisagreeRate = try c.decodeIfPresent(Double.self, forKey: .hashDisagreeRate) ?? 0
+        hashEstSuccessRate = try c.decodeIfPresent(Double.self, forKey: .hashEstSuccessRate) ?? 0
+        hashEstAvgTtfbMs = try c.decodeIfPresent(Double.self, forKey: .hashEstAvgTtfbMs) ?? 0
+        savedVsHashMs = try c.decodeIfPresent(Double.self, forKey: .savedVsHashMs) ?? 0
+        failuresAvoidedVsHash = try c.decodeIfPresent(Double.self, forKey: .failuresAvoidedVsHash) ?? 0
+        baselineCoverage = try c.decodeIfPresent(Double.self, forKey: .baselineCoverage) ?? 0
+    }
+
+    static let empty = SmartEvaluationSnapshot()
+}
+
+struct SmartNodeSnapshot: Codable, Identifiable, Equatable {
+    var name: String
+    var score: Double
+    var ttfbMs: Double
+    var dialMs: Double
+    var urlTestMs: Int
+    var successRate: Double
+    var samples: Int64
+    var activeConns: Int
+    var circuitOpen: Bool
+    var cooldownSec: Int
+    var reason: String
+    var pinned: Bool
+    var city: String
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, score, ttfbMs, dialMs, urlTestMs, successRate
+        case samples, activeConns, circuitOpen, cooldownSec, reason, pinned, city
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        ttfbMs = try c.decodeIfPresent(Double.self, forKey: .ttfbMs) ?? 0
+        dialMs = try c.decodeIfPresent(Double.self, forKey: .dialMs) ?? 0
+        urlTestMs = try c.decodeIfPresent(Int.self, forKey: .urlTestMs) ?? 0
+        successRate = try c.decodeIfPresent(Double.self, forKey: .successRate) ?? 100
+        samples = try c.decodeIfPresent(Int64.self, forKey: .samples) ?? 0
+        activeConns = try c.decodeIfPresent(Int.self, forKey: .activeConns) ?? 0
+        circuitOpen = try c.decodeIfPresent(Bool.self, forKey: .circuitOpen) ?? false
+        cooldownSec = try c.decodeIfPresent(Int.self, forKey: .cooldownSec) ?? 0
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        city = try c.decodeIfPresent(String.self, forKey: .city) ?? ""
+    }
+}
+
+struct SmartSiteSnapshot: Codable, Identifiable, Equatable {
+    var site: String
+    var preferredNode: String
+    var ttfbMs: Double
+    var successRate: Double
+    var samples: Int64
+    var lastUsedAt: Date?
+
+    var id: String { site }
+
+    enum CodingKeys: String, CodingKey {
+        case site, preferredNode, ttfbMs, successRate, samples, lastUsedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        site = try c.decodeIfPresent(String.self, forKey: .site) ?? ""
+        preferredNode = try c.decodeIfPresent(String.self, forKey: .preferredNode) ?? ""
+        ttfbMs = try c.decodeIfPresent(Double.self, forKey: .ttfbMs) ?? 0
+        successRate = try c.decodeIfPresent(Double.self, forKey: .successRate) ?? 100
+        samples = try c.decodeIfPresent(Int64.self, forKey: .samples) ?? 0
+        lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
+    }
+}
+
+struct SmartGroupSnapshot: Codable, Identifiable, Equatable {
+    var name: String
+    var activeBest: String
+    var activeCity: String
+    var pinned: String
+    var memberCount: Int
+    var decisions: Int64
+    var failovers: Int64
+    var siteCount: Int
+    var evaluation: SmartEvaluationSnapshot
+    var nodes: [SmartNodeSnapshot]
+    var sites: [SmartSiteSnapshot]
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, activeBest, activeCity, pinned, memberCount, decisions, failovers, siteCount, evaluation, nodes, sites
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        activeBest = try c.decodeIfPresent(String.self, forKey: .activeBest) ?? ""
+        activeCity = try c.decodeIfPresent(String.self, forKey: .activeCity) ?? ""
+        pinned = try c.decodeIfPresent(String.self, forKey: .pinned) ?? ""
+        memberCount = try c.decodeIfPresent(Int.self, forKey: .memberCount) ?? 0
+        decisions = try c.decodeIfPresent(Int64.self, forKey: .decisions) ?? 0
+        failovers = try c.decodeIfPresent(Int64.self, forKey: .failovers) ?? 0
+        siteCount = try c.decodeIfPresent(Int.self, forKey: .siteCount) ?? 0
+        evaluation = try c.decodeIfPresent(SmartEvaluationSnapshot.self, forKey: .evaluation) ?? .empty
+        nodes = try c.decodeIfPresent([SmartNodeSnapshot].self, forKey: .nodes) ?? []
+        sites = try c.decodeIfPresent([SmartSiteSnapshot].self, forKey: .sites) ?? []
+    }
+}
+
+struct SmartStatus: Codable, Equatable {
+    var algorithm: String
+    var totalDecisions: Int64
+    var totalFailovers: Int64
+    var trackedSites: Int
+    var telemetryCount: Int
+    var persistedAt: Date?
+    var evaluation: SmartEvaluationSnapshot
+    var groups: [SmartGroupSnapshot]
+
+    enum CodingKeys: String, CodingKey {
+        case algorithm, totalDecisions, totalFailovers, trackedSites, telemetryCount, persistedAt, evaluation, groups
+    }
+
+    init(
+        algorithm: String = "contextual-bandit-v1",
+        totalDecisions: Int64 = 0,
+        totalFailovers: Int64 = 0,
+        trackedSites: Int = 0,
+        telemetryCount: Int = 0,
+        persistedAt: Date? = nil,
+        evaluation: SmartEvaluationSnapshot = .empty,
+        groups: [SmartGroupSnapshot] = []
+    ) {
+        self.algorithm = algorithm
+        self.totalDecisions = totalDecisions
+        self.totalFailovers = totalFailovers
+        self.trackedSites = trackedSites
+        self.telemetryCount = telemetryCount
+        self.persistedAt = persistedAt
+        self.evaluation = evaluation
+        self.groups = groups
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        algorithm = try c.decodeIfPresent(String.self, forKey: .algorithm) ?? "contextual-bandit-v1"
+        totalDecisions = try c.decodeIfPresent(Int64.self, forKey: .totalDecisions) ?? 0
+        totalFailovers = try c.decodeIfPresent(Int64.self, forKey: .totalFailovers) ?? 0
+        trackedSites = try c.decodeIfPresent(Int.self, forKey: .trackedSites) ?? 0
+        telemetryCount = try c.decodeIfPresent(Int.self, forKey: .telemetryCount) ?? 0
+        persistedAt = try c.decodeIfPresent(Date.self, forKey: .persistedAt)
+        evaluation = try c.decodeIfPresent(SmartEvaluationSnapshot.self, forKey: .evaluation) ?? .empty
+        groups = try c.decodeIfPresent([SmartGroupSnapshot].self, forKey: .groups) ?? []
+    }
+
+    static let empty = SmartStatus()
+}
+
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case overview = "Overview"
+    case proxies = "Proxies"
+    case profiles = "Profiles"
+    case rules = "Rules"
+    case mesh = "Mesh"
+    case connections = "Connections"
+    case logs = "Logs"
+    case settings = "Settings"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return "概览"
+        case .proxies: return "节点"
+        case .profiles: return "订阅"
+        case .rules: return "规则"
+        case .mesh: return "组网"
+        case .connections: return "连接"
+        case .logs: return "日志"
+        case .settings: return "设置"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .overview: return "square.grid.2x2"
+        case .proxies: return "point.3.connected.trianglepath.dotted"
+        case .profiles: return "tray.full"
+        case .rules: return "list.bullet.rectangle"
+        case .mesh: return "network.badge.shield.half.filled"
+        case .connections: return "arrow.left.arrow.right.circle"
+        case .logs: return "doc.text.magnifyingglass"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+enum ByteFormat {
+    static func rate(_ bytesPerSec: Int64) -> String {
+        "\(bytes(bytesPerSec))/s"
+    }
+
+    static func bytes(_ count: Int64) -> String {
+        let val = Double(max(0, count))
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var size = val
+        var idx = 0
+        while size >= 1024 && idx < units.count - 1 {
+            size /= 1024
+            idx += 1
+        }
+        if idx == 0 {
+            return "\(Int64(size)) B"
+        }
+        return String(format: "%.1f %@", size, units[idx])
+    }
+}

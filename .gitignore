@@ -26,7 +26,7 @@ docs/page-map.md
 .audit/
 docs/DEPLOYMENT_HANDOFF.md
 
-# Desktop & Mobile Clients (macOS / Android)
+# Desktop & Mobile Clients (macOS / Android / iOS)
 clients/macos/build/
 clients/macos/dist/
 clients/macos/app/.build/
@@ -37,5 +37,10 @@ clients/android/dist/
 clients/android/local.properties
 clients/android/app/src/main/jniLibs/
 clients/android/app/src/main/assets/geoip.metadb
+clients/ios/build/
+clients/ios/dist/
+clients/ios/Egresscope.xcodeproj/
 *.keystore
 *.jks
+*.p12
+*.mobileprovision

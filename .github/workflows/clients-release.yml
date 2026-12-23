@@ -84,9 +84,38 @@ jobs:
           name: android-apks
           path: clients/android/dist/Egresscope-v*-android-*.apk
 
+  build-ios:
+    needs: test-core
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: clients/ios/core/go.sum
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Run iOS Go core tests
+        working-directory: clients/ios/core
+        run: go test -v -tags "with_gvisor" ./...
+      - name: Build iOS IPA
+        working-directory: clients/ios
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_APP_PROVISION_BASE64: ${{ secrets.IOS_APP_PROVISION_BASE64 }}
+          IOS_TUNNEL_PROVISION_BASE64: ${{ secrets.IOS_TUNNEL_PROVISION_BASE64 }}
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP }}
+        run: ./scripts/build-ipa.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-ipas
+          path: clients/ios/dist/Egresscope-v*-ios-*.ipa
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/app-v')
-    needs: [build-macos, build-android]
+    needs: [build-macos, build-android, build-ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -106,6 +135,6 @@ jobs:
           else
             gh release create "${GITHUB_REF_NAME}" release-artifacts/* \
               -R "${GITHUB_REPOSITORY}" \
-              --title "Egresscope App ${GITHUB_REF_NAME#app-} (macOS & Android)" \
+              --title "Egresscope App ${GITHUB_REF_NAME#app-} (macOS, Android & iOS)" \
               --generate-notes
           fi
