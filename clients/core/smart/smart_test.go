@@ -705,3 +705,146 @@ func TestStaleBaselineNodeNotCountedAsObserved(t *testing.T) {
 		t.Fatalf("expected 0%% baseline coverage for stale NodeB, got %.1f%%", ev.BaselineCoverage)
 	}
 }
+
+func TestSameCityAffinityAnchorsAndFailsOverWithinCity(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 101,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := []CandidateInput{
+		{Name: "🇺🇸 美国西雅图 01", Alive: true, URLTestDelayMs: 220},
+		{Name: "🇺🇸 美国西雅图 02", Alive: true, URLTestDelayMs: 235},
+		{Name: "🇺🇸 美国西雅图 03", Alive: true, URLTestDelayMs: 245},
+		{Name: "🇺🇸 美国洛杉矶 01", Alive: true, URLTestDelayMs: 210},
+		{Name: "🇺🇸 美国洛杉矶 02", Alive: true, URLTestDelayMs: 225},
+		{Name: "🇺🇸 美国洛杉矶 03", Alive: true, URLTestDelayMs: 240},
+	}
+	names := make([]string, len(cands))
+	for i, c := range cands {
+		names[i] = c.Name
+	}
+	eng.SyncGroup(group, names)
+
+	// Seed Seattle 01 slightly faster so Seattle becomes the initial anchor city.
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "🇺🇸 美国西雅图 01", Site: "seed.example.com", Proto: "tcp",
+			DialMs: 70, TTFBMs: 180, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+	// Seed LA 01 slightly faster than Seattle 02/03 but within the 12-point hysteresis margin.
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "🇺🇸 美国洛杉矶 01", Site: "seed2.example.com", Proto: "tcp",
+			DialMs: 65, TTFBMs: 170, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+
+	// First selection anchors to Seattle (wait: make sure Seattle wins initially via a fresh fast sample).
+	eng.SetPinned(group, "🇺🇸 美国西雅图 01")
+	eng.SetPinned(group, "") // clear pin while keeping Seattle as active anchor city!
+
+	for i := 0; i < 15; i++ {
+		site := fmt.Sprintf("site-%d.example.com", i)
+		sels := eng.SelectOrdered(group, cands, RequestContext{Site: site, Proto: "tcp", Now: now}, "")
+		if len(sels) < 2 {
+			t.Fatalf("expected >= 2 ranked selections, got %+v", sels)
+		}
+		for idx, sel := range sels {
+			if city := ExtractNodeCity(sel.Node); city != "西雅图" {
+				t.Fatalf("step %d rank %d escaped active city 西雅图: got %s (%s)", i, idx, sel.Node, city)
+			}
+		}
+	}
+
+	snap := eng.Snapshot()
+	if snap.Groups[0].ActiveCity != "西雅图" {
+		t.Fatalf("expected ActiveCity 西雅图 in snapshot, got %q", snap.Groups[0].ActiveCity)
+	}
+}
+
+func TestActiveCityMigratesWhenCityDegradesOrHoldWindowExpires(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 202,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := []CandidateInput{
+		{Name: "🇺🇸 美国西雅图 01", Alive: true, URLTestDelayMs: 200},
+		{Name: "🇺🇸 美国洛杉矶 01", Alive: true, URLTestDelayMs: 195},
+	}
+	eng.SyncGroup(group, []string{"🇺🇸 美国西雅图 01", "🇺🇸 美国洛杉矶 01"})
+	eng.SetPinned(group, "🇺🇸 美国西雅图 01")
+	eng.SetPinned(group, "")
+
+	// Degrade Seattle sharply and make LA much faster (>= 12 pts gap).
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "🇺🇸 美国西雅图 01", Site: "a.example.com", Proto: "tcp",
+			DialMs: 200, TTFBMs: 1200, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "🇺🇸 美国洛杉矶 01", Site: "a.example.com", Proto: "tcp",
+			DialMs: 50, TTFBMs: 140, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+
+	// Before the 10m hold window expires, Seattle stays anchored as long as it is healthy.
+	_ = eng.SelectOrdered(group, cands, RequestContext{Site: "b.example.com", Proto: "tcp", Now: now.Add(2 * time.Minute)}, "")
+	if got := eng.Snapshot().Groups[0].ActiveCity; got != "西雅图" {
+		t.Fatalf("expected Seattle held during minHoldWindow, got %q", got)
+	}
+
+	// After 11m hold window, superior LA (>= 12 pts gap) takes over ActiveCity.
+	now = now.Add(11 * time.Minute)
+	_ = eng.SelectOrdered(group, cands, RequestContext{Site: "c.example.com", Proto: "tcp", Now: now}, "")
+	if got := eng.Snapshot().Groups[0].ActiveCity; got != "洛杉矶" {
+		t.Fatalf("expected migration to 洛杉矶 after hold window, got %q", got)
+	}
+
+	// Immediate failover when the entire active city (LA) goes offline.
+	candsLAOff := []CandidateInput{
+		{Name: "🇺🇸 美国西雅图 01", Alive: true, URLTestDelayMs: 200},
+		{Name: "🇺🇸 美国洛杉矶 01", Alive: false, URLTestDelayMs: 0},
+	}
+	now = now.Add(30 * time.Second)
+	sels := eng.SelectOrdered(group, candsLAOff, RequestContext{Site: "d.example.com", Proto: "tcp", Now: now}, "")
+	if len(sels) == 0 || ExtractNodeCity(sels[0].Node) != "西雅图" {
+		t.Fatalf("expected immediate migration back to 西雅图 when 洛杉矶 goes offline, got %+v", sels)
+	}
+}
+
+func TestActiveCityExpiresAfterIdleTTL(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 303,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := []CandidateInput{
+		{Name: "🇺🇸 美国西雅图 01", Alive: true, URLTestDelayMs: 320},
+		{Name: "🇺🇸 美国洛杉矶 01", Alive: true, URLTestDelayMs: 140},
+	}
+	eng.SyncGroup(group, []string{"🇺🇸 美国西雅图 01", "🇺🇸 美国洛杉矶 01"})
+	eng.SetPinned(group, "🇺🇸 美国西雅图 01")
+	eng.SetPinned(group, "")
+
+	// Advance past cityAnchorTTL (30m) without traffic -> next decision re-anchors to faster 洛杉矶.
+	now = now.Add(35 * time.Minute)
+	sels := eng.SelectOrdered(group, cands, RequestContext{Site: "idle.example.com", Proto: "tcp", Now: now}, "")
+	if len(sels) == 0 || ExtractNodeCity(sels[0].Node) != "洛杉矶" {
+		t.Fatalf("expected re-anchor to 洛杉矶 after idle TTL, got %+v", sels)
+	}
+	if got := eng.Snapshot().Groups[0].ActiveCity; got != "洛杉矶" {
+		t.Fatalf("expected snapshot ActiveCity 洛杉矶, got %q", got)
+	}
+}

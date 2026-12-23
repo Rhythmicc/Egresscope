@@ -34,6 +34,11 @@ type CandidateFeatures struct {
 	CircuitOpen         bool
 	CooldownRemaining   time.Duration
 
+	// City anchoring context (for multi-city country groups)
+	City         string
+	ActiveCity   string
+	IsActiveCity bool
+
 	// Per-site statistics for RequestContext.Site (time-decayed)
 	SiteAlpha               float64
 	SiteBeta                float64
@@ -60,19 +65,23 @@ type Scorer interface {
 }
 
 // ContextualBanditScorer combines discounted Beta-Bernoulli Thompson Sampling,
-// real-traffic TTFB/jitter/load scoring, and per-site stickiness.
+// real-traffic TTFB/jitter/load scoring, same-city exit anchoring, and per-site stickiness.
 type ContextualBanditScorer struct {
-	ExplorationScale float64 // max exploration bonus in score points (default 7.5)
-	StickyBonus      float64 // quality-point bonus for healthy site-preferred node (default 4.0)
-	LoadPenaltyMs    float64 // equivalent latency penalty per active connection (default 8.0ms)
+	ExplorationScale  float64 // max exploration bonus in score points (default 6.0)
+	StickyBonus       float64 // quality-point bonus for healthy site-preferred node (default 5.5)
+	LoadPenaltyMs     float64 // equivalent latency penalty per active connection (default 8.0ms)
+	CityAffinityBonus float64 // rank-score bonus for healthy nodes in the active anchor city (default 9.0)
+	CrossCityPenalty  float64 // rank-score penalty for nodes outside the active anchor city (default 3.0)
 }
 
 // NewContextualBanditScorer returns the default online Contextual Bandit scorer.
 func NewContextualBanditScorer() *ContextualBanditScorer {
 	return &ContextualBanditScorer{
-		ExplorationScale: 6.0,
-		StickyBonus:      5.5,
-		LoadPenaltyMs:    8.0,
+		ExplorationScale:  6.0,
+		StickyBonus:       5.5,
+		LoadPenaltyMs:     8.0,
+		CityAffinityBonus: 9.0,
+		CrossCityPenalty:  3.0,
 	}
 }
 
@@ -92,6 +101,14 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 	loadPenaltyMs := s.LoadPenaltyMs
 	if loadPenaltyMs <= 0 {
 		loadPenaltyMs = 8.0
+	}
+	cityBonus := s.CityAffinityBonus
+	if cityBonus <= 0 {
+		cityBonus = 9.0
+	}
+	crossCityPenalty := s.CrossCityPenalty
+	if crossCityPenalty <= 0 {
+		crossCityPenalty = 3.0
 	}
 
 	// 1. Success probability posterior: blend global & per-site discounted Beta posteriors.
@@ -186,7 +203,18 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 	quality = clamp(quality, 0.0, 100.0)
 	rankScore := quality
 
-	// 3. Per-site stickiness: avoid flapping IPs when the site's current preferred node is healthy.
+	// 3. Same-city exit anchoring: keep traffic within the active anchor city unless degraded/offline.
+	appliedCity := false
+	if cand.ActiveCity != "" && cand.Alive && !cand.CircuitOpen {
+		if cand.IsActiveCity {
+			rankScore += cityBonus
+			appliedCity = true
+		} else {
+			rankScore -= crossCityPenalty
+		}
+	}
+
+	// 4. Per-site stickiness: avoid flapping IPs when the site's current preferred node is healthy.
 	appliedSticky := false
 	if req.Site != "" && cand.IsSitePreferred && cand.Alive && !cand.CircuitOpen &&
 		cand.ConsecutiveFailures == 0 && cand.SiteConsecutiveFailures == 0 &&
@@ -195,7 +223,7 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 		appliedSticky = true
 	}
 
-	// 4. Contextual Discounted Thompson Sampling + uncertainty exploration bonus.
+	// 5. Contextual Discounted Thompson Sampling + uncertainty exploration bonus.
 	appliedExplore := false
 	if rng != nil && cand.Alive && !cand.CircuitOpen {
 		sampled := sampleBeta(rng, effAlpha, effBeta)
@@ -211,7 +239,9 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 
 		// Optimistic cold-start lift so competitive online nodes earn 2-3 real probes
 		// instead of starving behind already-sampled nodes under the conservative Beta prior.
-		if cand.GlobalSamples < 3 && cand.ConsecutiveFailures == 0 && cand.SiteConsecutiveFailures == 0 {
+		// Suppress cross-city cold-start probing while a healthy anchor city is active.
+		if cand.GlobalSamples < 3 && cand.ConsecutiveFailures == 0 && cand.SiteConsecutiveFailures == 0 &&
+			(cand.ActiveCity == "" || cand.IsActiveCity) {
 			coldScale := 14.0
 			switch {
 			case urlDelay == 0:
@@ -227,7 +257,7 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 		}
 	}
 
-	// 5. Human-readable Chinese decision reason for UI observability.
+	// 6. Human-readable Chinese decision reason for UI observability.
 	reason := "综合优选"
 	switch {
 	case cand.CircuitOpen:
@@ -240,6 +270,8 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 		reason = "近期失败降权"
 	case appliedSticky:
 		reason = "站点优选"
+	case appliedCity:
+		reason = "同城优选"
 	case appliedExplore:
 		reason = "探索采样"
 	case cand.GlobalSamples == 0 && urlDelay == 0:

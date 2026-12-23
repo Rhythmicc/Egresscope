@@ -45,6 +45,9 @@ const (
 	siteFailureClearAfter    = 10 * time.Minute
 	earlyErrorBurstWindow    = 500 * time.Millisecond
 	baselineFreshWindow      = 30 * time.Minute
+	cityAnchorTTL            = 30 * time.Minute
+	cityMinHoldWindow        = 10 * time.Minute
+	citySwitchMargin         = 12.0
 	baseCircuitCooldown      = 15 * time.Second
 	maxCircuitCooldown     = 120 * time.Second
 	maxSelectCandidates    = 3
@@ -154,6 +157,7 @@ type NodeSnapshot struct {
 	CooldownSec int     `json:"cooldownSec"`
 	Reason      string  `json:"reason"`
 	Pinned      bool    `json:"pinned"`
+	City        string  `json:"city,omitempty"`
 }
 
 // SiteSnapshot is the JSON-serializable per-site learned preference entry.
@@ -168,9 +172,11 @@ type SiteSnapshot struct {
 
 // GroupSnapshot summarizes one smart policy group for IPC and UI display.
 type GroupSnapshot struct {
-	Name        string         `json:"name"`
-	ActiveBest  string         `json:"activeBest"`
-	Pinned      string         `json:"pinned,omitempty"`
+	Name            string         `json:"name"`
+	ActiveBest      string         `json:"activeBest"`
+	ActiveCity      string         `json:"activeCity,omitempty"`
+	ActiveCitySince *time.Time     `json:"activeCitySince,omitempty"`
+	Pinned          string         `json:"pinned,omitempty"`
 	MemberCount int            `json:"memberCount"`
 	Decisions   int64          `json:"decisions"`
 	Failovers   int64          `json:"failovers"`
@@ -271,9 +277,12 @@ type evalState struct {
 }
 
 type groupState struct {
-	Members   []string              `json:"members"`
-	Pinned    string                `json:"pinned,omitempty"`
-	Decisions int64                 `json:"decisions"`
+	Members              []string              `json:"members"`
+	Pinned               string                `json:"pinned,omitempty"`
+	ActiveCity           string                `json:"activeCity,omitempty"`
+	ActiveCitySince      time.Time             `json:"activeCitySince,omitempty"`
+	ActiveCityLastUsedAt time.Time             `json:"activeCityLastUsedAt,omitempty"`
+	Decisions            int64                 `json:"decisions"`
 	Failovers int64                 `json:"failovers"`
 	Nodes     map[string]*nodeStats `json:"nodes"`
 	Sites     map[string]*siteEntry `json:"sites"`
@@ -420,7 +429,16 @@ func (e *Engine) SetPinned(groupName, node string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	g := e.ensureGroupLocked(groupName)
-	g.Pinned = strings.TrimSpace(node)
+	trimmed := strings.TrimSpace(node)
+	g.Pinned = trimmed
+	if trimmed != "" {
+		if c := ExtractNodeCity(trimmed); c != "" {
+			now := e.nowFn()
+			g.ActiveCity = c
+			g.ActiveCitySince = now
+			g.ActiveCityLastUsedAt = now
+		}
+	}
 	e.dirty = true
 }
 
@@ -459,6 +477,8 @@ func (e *Engine) SelectWithShadow(groupName string, candidates []CandidateInput,
 		siteEnt = g.Sites[req.Site]
 	}
 
+	activeCity := e.resolveActiveCityLocked(g, candidates, now, pinned, true)
+
 	healthy := make([]Selection, 0, len(candidates))
 	tripped := make([]Selection, 0, len(candidates))
 	var pinnedSel *Selection
@@ -488,6 +508,11 @@ func (e *Engine) SelectWithShadow(groupName string, candidates []CandidateInput,
 		}
 
 		feat := buildCandidateFeatures(cand, ns, siteEnt, now, circuitOpen)
+		if activeCity != "" {
+			feat.City = ExtractNodeCity(cand.Name)
+			feat.ActiveCity = activeCity
+			feat.IsActiveCity = feat.City == activeCity
+		}
 		res := e.scorer.Score(req, feat, e.rng)
 		sel := Selection{
 			Node:        cand.Name,
@@ -583,16 +608,22 @@ func (e *Engine) BestNode(groupName string, candidates []CandidateInput, pinned 
 	}
 
 	now := e.nowFn()
+	activeCity := e.resolveActiveCityLocked(g, candidates, now, pinned, false)
 	bestName := candidates[0].Name
-	bestScore := -1.0
+	bestRank := -1e9
 	for _, cand := range candidates {
 		ns := e.ensureNodeLocked(g, cand.Name, now)
 		decayNodeLocked(ns, now)
 		circuitOpen := !ns.CircuitUntil.IsZero() && now.Before(ns.CircuitUntil)
 		feat := buildCandidateFeatures(cand, ns, nil, now, circuitOpen)
+		if activeCity != "" {
+			feat.City = ExtractNodeCity(cand.Name)
+			feat.ActiveCity = activeCity
+			feat.IsActiveCity = feat.City == activeCity
+		}
 		res := e.scorer.Score(RequestContext{Proto: "tcp", Now: now}, feat, nil)
-		if res.Quality > bestScore {
-			bestScore = res.Quality
+		if res.RankScore > bestRank {
+			bestRank = res.RankScore
 			bestName = cand.Name
 		}
 	}
@@ -836,15 +867,10 @@ func (e *Engine) Snapshot() StatusSnapshot {
 			sort.Strings(memberList)
 		}
 
-		nodeSnaps := make([]NodeSnapshot, 0, len(memberList))
+		memberCands := make([]CandidateInput, 0, len(memberList))
 		for _, nodeName := range memberList {
 			ns := e.ensureNodeLocked(g, nodeName, now)
 			decayNodeLocked(ns, now)
-			circuitOpen := !ns.CircuitUntil.IsZero() && now.Before(ns.CircuitUntil)
-			cooldownSec := 0
-			if circuitOpen {
-				cooldownSec = int(math.Ceil(ns.CircuitUntil.Sub(now).Seconds()))
-			}
 			alive := true
 			if ns.AliveKnown {
 				alive = ns.LastAlive
@@ -853,16 +879,43 @@ func (e *Engine) Snapshot() StatusSnapshot {
 			if !alive {
 				urlTestMs = 0
 			}
-			cand := CandidateInput{
+			memberCands = append(memberCands, CandidateInput{
 				Name:           nodeName,
 				Alive:          alive,
 				URLTestDelayMs: urlTestMs,
+			})
+		}
+		activeCity := e.resolveActiveCityLocked(g, memberCands, now, g.Pinned, false)
+
+		nodeSnaps := make([]NodeSnapshot, 0, len(memberList))
+		bestRankName := ""
+		bestRankVal := -1e9
+		for _, cand := range memberCands {
+			nodeName := cand.Name
+			ns := e.ensureNodeLocked(g, nodeName, now)
+			circuitOpen := !ns.CircuitUntil.IsZero() && now.Before(ns.CircuitUntil)
+			cooldownSec := 0
+			if circuitOpen {
+				cooldownSec = int(math.Ceil(ns.CircuitUntil.Sub(now).Seconds()))
 			}
+			city := ExtractNodeCity(nodeName)
 			feat := buildCandidateFeatures(cand, ns, nil, now, circuitOpen)
+			if activeCity != "" {
+				feat.City = city
+				feat.ActiveCity = activeCity
+				feat.IsActiveCity = city == activeCity
+			}
 			res := e.scorer.Score(RequestContext{Proto: "tcp", Now: now}, feat, nil)
 			sr := ns.Alpha / math.Max(ns.Alpha+ns.Beta, 1.0)
 			if g.Pinned == nodeName {
 				res.Reason = "手动固定"
+			}
+			if g.Pinned == nodeName {
+				bestRankName = nodeName
+				bestRankVal = 1e9
+			} else if res.RankScore > bestRankVal {
+				bestRankVal = res.RankScore
+				bestRankName = nodeName
 			}
 			nodeSnaps = append(nodeSnaps, NodeSnapshot{
 				Name:        nodeName,
@@ -877,6 +930,7 @@ func (e *Engine) Snapshot() StatusSnapshot {
 				CooldownSec: cooldownSec,
 				Reason:      res.Reason,
 				Pinned:      g.Pinned == nodeName,
+				City:        city,
 			})
 		}
 
@@ -890,8 +944,8 @@ func (e *Engine) Snapshot() StatusSnapshot {
 			return nodeSnaps[i].Name < nodeSnaps[j].Name
 		})
 
-		activeBest := ""
-		if len(nodeSnaps) > 0 {
+		activeBest := bestRankName
+		if activeBest == "" && len(nodeSnaps) > 0 {
 			activeBest = nodeSnaps[0].Name
 		}
 
@@ -926,17 +980,25 @@ func (e *Engine) Snapshot() StatusSnapshot {
 			siteSnaps = siteSnaps[:20]
 		}
 
+		var activeCitySince *time.Time
+		if activeCity != "" && !g.ActiveCitySince.IsZero() && g.ActiveCity == activeCity {
+			t := g.ActiveCitySince.UTC()
+			activeCitySince = &t
+		}
+
 		groups = append(groups, GroupSnapshot{
-			Name:        name,
-			ActiveBest:  activeBest,
-			Pinned:      g.Pinned,
-			MemberCount: len(nodeSnaps),
-			Decisions:   g.Decisions,
-			Failovers:   g.Failovers,
-			SiteCount:   len(g.Sites),
-			Evaluation:  buildEvalSnapshot(g.Eval),
-			Nodes:       nodeSnaps,
-			Sites:       siteSnaps,
+			Name:            name,
+			ActiveBest:      activeBest,
+			ActiveCity:      activeCity,
+			ActiveCitySince: activeCitySince,
+			Pinned:          g.Pinned,
+			MemberCount:     len(nodeSnaps),
+			Decisions:       g.Decisions,
+			Failovers:       g.Failovers,
+			SiteCount:       len(g.Sites),
+			Evaluation:      buildEvalSnapshot(g.Eval),
+			Nodes:           nodeSnaps,
+			Sites:           siteSnaps,
 		})
 	}
 
@@ -1176,6 +1238,9 @@ func resetGroupLocked(g *groupState, now time.Time) {
 	g.Decisions = 0
 	g.Failovers = 0
 	g.Pinned = ""
+	g.ActiveCity = ""
+	g.ActiveCitySince = time.Time{}
+	g.ActiveCityLastUsedAt = time.Time{}
 	g.Eval = nil
 	g.Sites = make(map[string]*siteEntry)
 	freshNodes := make(map[string]*nodeStats, len(g.Members))
@@ -1188,6 +1253,108 @@ func resetGroupLocked(g *groupState, now time.Time) {
 		}
 	}
 	g.Nodes = freshNodes
+}
+
+func (e *Engine) resolveActiveCityLocked(g *groupState, candidates []CandidateInput, now time.Time, pinned string, mutate bool) string {
+	type cityAgg struct {
+		bestQuality  float64
+		healthyCount int
+		aliveCount   int
+	}
+	stats := make(map[string]*cityAgg)
+	for _, cand := range candidates {
+		city := ExtractNodeCity(cand.Name)
+		if city == "" {
+			continue
+		}
+		ns := e.ensureNodeLocked(g, cand.Name, now)
+		decayNodeLocked(ns, now)
+		circuitOpen := !ns.CircuitUntil.IsZero() && now.Before(ns.CircuitUntil)
+		feat := buildCandidateFeatures(cand, ns, nil, now, circuitOpen)
+		res := e.scorer.Score(RequestContext{Proto: "tcp", Now: now}, feat, nil)
+		agg := stats[city]
+		if agg == nil {
+			agg = &cityAgg{bestQuality: -1}
+			stats[city] = agg
+		}
+		if cand.Alive {
+			agg.aliveCount++
+		}
+		if cand.Alive && !circuitOpen && ns.ConsecutiveFailures < 2 {
+			agg.healthyCount++
+		}
+		if res.Quality > agg.bestQuality {
+			agg.bestQuality = res.Quality
+		}
+	}
+	// City anchoring only activates for groups spanning 2+ distinct cities.
+	if len(stats) < 2 {
+		return ""
+	}
+	if pinned != "" {
+		if pc := ExtractNodeCity(pinned); pc != "" {
+			if mutate && g.ActiveCity != pc {
+				g.ActiveCity = pc
+				g.ActiveCitySince = now
+				e.dirty = true
+			}
+			if mutate {
+				g.ActiveCityLastUsedAt = now
+			}
+			return pc
+		}
+	}
+
+	bestCity := ""
+	bestHealthyQ := -1.0
+	fallbackCity := ""
+	fallbackQ := -1.0
+	for city, agg := range stats {
+		if agg.healthyCount > 0 && (agg.bestQuality > bestHealthyQ || (agg.bestQuality == bestHealthyQ && city < bestCity)) {
+			bestHealthyQ = agg.bestQuality
+			bestCity = city
+		}
+		if agg.aliveCount > 0 && (agg.bestQuality > fallbackQ || (agg.bestQuality == fallbackQ && city < fallbackCity)) {
+			fallbackQ = agg.bestQuality
+			fallbackCity = city
+		}
+	}
+	if bestCity == "" {
+		bestCity = fallbackCity
+	}
+	if bestCity == "" {
+		return ""
+	}
+
+	active := g.ActiveCity
+	expired := active == "" ||
+		stats[active] == nil ||
+		stats[active].healthyCount == 0 ||
+		(!g.ActiveCityLastUsedAt.IsZero() && now.Sub(g.ActiveCityLastUsedAt) > cityAnchorTTL)
+
+	switch {
+	case expired:
+		active = bestCity
+		if mutate {
+			g.ActiveCity = active
+			g.ActiveCitySince = now
+			e.dirty = true
+		}
+	case bestCity != active &&
+		!g.ActiveCitySince.IsZero() &&
+		now.Sub(g.ActiveCitySince) >= cityMinHoldWindow &&
+		stats[bestCity].bestQuality >= stats[active].bestQuality+citySwitchMargin:
+		active = bestCity
+		if mutate {
+			g.ActiveCity = active
+			g.ActiveCitySince = now
+			e.dirty = true
+		}
+	}
+	if mutate && active != "" {
+		g.ActiveCityLastUsedAt = now
+	}
+	return active
 }
 
 func buildCandidateFeatures(cand CandidateInput, ns *nodeStats, se *siteEntry, now time.Time, circuitOpen bool) CandidateFeatures {

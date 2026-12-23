@@ -345,7 +345,7 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                         onClick={() => setSmartGroup(group.name)}
                       >
                         <strong>{group.name}</strong>
-                        <small>{group.decisions} 次 · {group.memberCount} 节点</small>
+                        <small>{group.activeCity ? `${group.activeCity} · ` : ""}{group.decisions} 次 · {group.memberCount} 节点</small>
                       </button>
                     ))}
                   </div>
@@ -360,7 +360,7 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                       <div className="smart-section-head">
                         <div>
                           <h3>{activeSmart.name} · 节点实时评分榜</h3>
-                          <p>当前首选 <strong>{activeSmart.activeBest || "—"}</strong> · 本组实测 TTFB {fmtMs(activeSmart.evaluation?.smartAvgTtfbMs)} · 较 URLTest {fmtSaved(activeSmart.evaluation?.savedVsUrlTestMs, Number(activeSmart.evaluation?.samples || 0) > 0)}</p>
+                          <p>{activeSmart.activeCity ? <>锚定城市 <strong>{activeSmart.activeCity}</strong> · </> : null}当前首选 <strong>{activeSmart.activeBest || "—"}</strong> · 本组实测 TTFB {fmtMs(activeSmart.evaluation?.smartAvgTtfbMs)} · 较 URLTest {fmtSaved(activeSmart.evaluation?.savedVsUrlTestMs, Number(activeSmart.evaluation?.samples || 0) > 0)}</p>
                         </div>
                       </div>
                       <div className="smart-node-list">
@@ -372,7 +372,7 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                             <div className="smart-node-main">
                               <span className="smart-node-rank">{idx + 1}</span>
                               <div className="smart-node-copy">
-                                <strong title={node.name}>{node.name}{node.pinned && <em>已固定</em>}</strong>
+                                <strong title={node.name}>{node.name}{node.city && <i className={node.city === activeSmart.activeCity ? "smart-city-badge is-active" : "smart-city-badge"}>{node.city}</i>}{node.pinned && <em>已固定</em>}</strong>
                                 <div className="smart-node-metrics">
                                   <span>TTFB {fmtMs(node.ttfbMs)}</span>
                                   <span>建连 {fmtMs(node.dialMs)}</span>
