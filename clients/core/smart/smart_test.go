@@ -570,3 +570,138 @@ func TestHealthyUntestedNodesGetExplored(t *testing.T) {
 		t.Fatalf("expected Smart to explore at least 3 distinct live nodes across 24 requests, got %+v", visited)
 	}
 }
+
+func TestConsecutiveFailuresDecayUnderContinuousTraffic(t *testing.T) {
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 31,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"NodeA", "NodeOffline"})
+	cands := []CandidateInput{
+		{Name: "NodeA", Alive: true, URLTestDelayMs: 180},
+		{Name: "NodeOffline", Alive: false, URLTestDelayMs: 0},
+	}
+	eng.SyncCandidates(group, cands)
+
+	// Seed healthy baseline, then trigger 3 hard failures on NodeA.
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeA", Site: "example.com", Proto: "tcp",
+			DialMs: 60, TTFBMs: 190, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+	for i := 0; i < 3; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeA", Site: "example.com", Proto: "tcp",
+			Outcome: OutcomeTimeout, Timestamp: now,
+		})
+	}
+
+	// Simulate continuous traffic polling Snapshot/SelectOrdered every 30s for 6 minutes.
+	// This used to refresh LastDecayAt every call and permanently lock ConsecutiveFailures > 0.
+	var midScore float64
+	for step := 1; step <= 12; step++ {
+		now = now.Add(30 * time.Second)
+		_ = eng.SelectOrdered(group, cands, RequestContext{Site: "other.com", Proto: "tcp", Now: now}, "")
+		snap := eng.Snapshot()
+		if step == 6 { // 3 minutes: softened to ConsecutiveFailures == 1
+			for _, n := range snap.Groups[0].Nodes {
+				if n.Name == "NodeA" {
+					midScore = n.Score
+				}
+			}
+		}
+	}
+
+	finalSnap := eng.Snapshot()
+	var nodeA NodeSnapshot
+	for _, n := range finalSnap.Groups[0].Nodes {
+		if n.Name == "NodeA" {
+			nodeA = n
+		}
+	}
+	if midScore <= 8.0 {
+		t.Fatalf("expected NodeA softened above floor at 3m, got midScore=%.1f", midScore)
+	}
+	if nodeA.Score <= 20.0 || nodeA.Reason == "近期失败降权" || nodeA.CircuitOpen {
+		t.Fatalf("expected NodeA consecutive failures cleared by 6m under continuous polling, got %+v", nodeA)
+	}
+}
+
+func TestEarlyErrorBurstDebounceAndOnlineFloor(t *testing.T) {
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 43,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"LiveBurst", "DeadNode"})
+	cands := []CandidateInput{
+		{Name: "LiveBurst", Alive: true, URLTestDelayMs: 220},
+		{Name: "DeadNode", Alive: false, URLTestDelayMs: 0},
+	}
+	eng.SyncCandidates(group, cands)
+
+	// Emit 4 early_errors within 50ms (concurrent aborted sockets / Happy Eyeballs RSTs).
+	for i := 0; i < 4; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "LiveBurst", Site: fmt.Sprintf("s%d.example.com", i), Proto: "tcp",
+			DialMs: 0, Outcome: OutcomeEarlyError, Timestamp: now.Add(time.Duration(i*15) * time.Millisecond),
+		})
+	}
+
+	snap := eng.Snapshot()
+	nodes := snap.Groups[0].Nodes
+	if nodes[0].Name != "LiveBurst" {
+		t.Fatalf("expected online LiveBurst to stay above offline DeadNode, got %+v", nodes)
+	}
+	if nodes[0].CircuitOpen {
+		t.Fatalf("expected early_error burst NOT to trip circuit breaker, got %+v", nodes[0])
+	}
+	if nodes[0].Score < 8.0 || nodes[1].Score > 5.0 {
+		t.Fatalf("expected online floor >= 8.0 and offline <= 5.0, got live=%+v dead=%+v", nodes[0], nodes[1])
+	}
+}
+
+func TestStaleBaselineNodeNotCountedAsObserved(t *testing.T) {
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 57,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"NodeA", "NodeB"})
+
+	// Seed NodeB with 1 sample so it has history, then let 45m pass (beyond baselineFreshWindow).
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "NodeB", Site: "example.com", Proto: "tcp",
+		DialMs: 90, TTFBMs: 320, Outcome: OutcomeSuccess, Timestamp: now,
+	})
+	now = now.Add(45 * time.Minute)
+
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "NodeA", Site: "example.com", Proto: "tcp",
+		DialMs: 70, TTFBMs: 210, Outcome: OutcomeSuccess,
+		URLTestNode: "NodeB", HashNode: "NodeB", Timestamp: now,
+	})
+
+	ev := eng.Snapshot().Evaluation
+	// Note: NodeB's own seed record had no shadow baseline; only NodeA's record checked NodeB.
+	if ev.URLTestEvalSamples != 0 || ev.HashEvalSamples != 0 {
+		t.Fatalf("expected stale NodeB excluded from observed baseline evals, got %+v", ev)
+	}
+	if ev.FailuresAvoidedVsURLTest != 0 || ev.SavedVsURLTestMs != 0 {
+		t.Fatalf("expected 0 savings/failures avoided against stale NodeB, got %+v", ev)
+	}
+	if ev.BaselineCoverage != 0 {
+		t.Fatalf("expected 0%% baseline coverage for stale NodeB, got %.1f%%", ev.BaselineCoverage)
+	}
+}

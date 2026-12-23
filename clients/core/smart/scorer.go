@@ -165,10 +165,14 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 
 	// Immediate consecutive-failure penalties (global + site-specific).
 	if cand.ConsecutiveFailures > 0 {
-		quality -= math.Min(45.0, float64(cand.ConsecutiveFailures)*14.0)
+		quality -= math.Min(32.0, float64(cand.ConsecutiveFailures)*10.0)
 	}
 	if cand.SiteConsecutiveFailures > 0 {
 		quality -= math.Min(50.0, float64(cand.SiteConsecutiveFailures)*18.0)
+	}
+	if cand.Alive && !cand.CircuitOpen {
+		// Online, non-tripped nodes always stay above explicitly offline nodes (<= 5.0).
+		quality = math.Max(quality, 8.0)
 	}
 	if !cand.Alive {
 		quality *= 0.12

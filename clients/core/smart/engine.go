@@ -38,8 +38,14 @@ const (
 	defaultPriorBeta       = 0.5
 	maxSitesPerGroup       = 2000
 	maxTelemetryRecords    = 2000
-	circuitTripThreshold   = 3
-	baseCircuitCooldown    = 15 * time.Second
+	circuitTripThreshold     = 3
+	earlyErrorTripThreshold  = 5
+	globalFailureSoftenAfter = 2 * time.Minute
+	globalFailureClearAfter  = 5 * time.Minute
+	siteFailureClearAfter    = 10 * time.Minute
+	earlyErrorBurstWindow    = 500 * time.Millisecond
+	baselineFreshWindow      = 30 * time.Minute
+	baseCircuitCooldown      = 15 * time.Second
 	maxCircuitCooldown     = 120 * time.Second
 	maxSelectCandidates    = 3
 	persistFlushInterval   = 60 * time.Second
@@ -208,6 +214,8 @@ type nodeStats struct {
 	LastAlive           bool      `json:"lastAlive"`
 	AliveKnown          bool      `json:"aliveKnown,omitempty"`
 	ConsecutiveFailures int       `json:"consecutiveFailures"`
+	LastFailureAt       time.Time `json:"lastFailureAt,omitempty"`
+	LastEarlyErrorAt    time.Time `json:"-"`
 	TripCount           int       `json:"tripCount"`
 	CircuitUntil        time.Time `json:"circuitUntil,omitempty"`
 	HalfOpenInFlight    bool      `json:"-"`
@@ -222,6 +230,7 @@ type siteNodeStats struct {
 	Samples             int64     `json:"samples"`
 	EWMATTFBMs          float64   `json:"ewmaTtfbMs"`
 	ConsecutiveFailures int       `json:"consecutiveFailures"`
+	LastFailureAt       time.Time `json:"lastFailureAt,omitempty"`
 	LastDecayAt         time.Time `json:"lastDecayAt"`
 	LastUsedAt          time.Time `json:"lastUsedAt"`
 }
@@ -690,18 +699,33 @@ func (e *Engine) RecordOutcome(obs Observation) {
 			}
 		}
 	} else {
-		// Weight dial/timeout failures slightly heavier than UDP misses.
-		penalty := 1.0
-		if obs.Outcome == OutcomeDialFail || obs.Outcome == OutcomeTimeout {
-			penalty = 1.5
+		// Differentiate hard failures (dial_fail/timeout) from softer early resets/UDP errors,
+		// and debounce simultaneous early_error bursts on the same node (e.g. Happy Eyeballs/RSTs).
+		penalty := 1.5
+		tripThreshold := circuitTripThreshold
+		isBurstEarlyError := false
+		switch obs.Outcome {
+		case OutcomeEarlyError:
+			penalty = 0.6
+			tripThreshold = earlyErrorTripThreshold
+			if !ns.LastEarlyErrorAt.IsZero() && now.Sub(ns.LastEarlyErrorAt) < earlyErrorBurstWindow {
+				isBurstEarlyError = true
+				penalty = 0.15
+			}
+			ns.LastEarlyErrorAt = now
+		case OutcomeUDPError:
+			penalty = 0.8
 		}
 		ns.Beta += penalty
-		ns.ConsecutiveFailures++
+		if !isBurstEarlyError {
+			ns.ConsecutiveFailures++
+			ns.LastFailureAt = now
+		}
 		if obs.Outcome == OutcomeDialFail {
 			ns.AliveKnown = true
 			ns.LastAlive = false
 		}
-		if ns.ConsecutiveFailures >= circuitTripThreshold {
+		if ns.ConsecutiveFailures >= tripThreshold {
 			ns.TripCount++
 			cooldown := baseCircuitCooldown * time.Duration(1<<min(ns.TripCount-1, 3))
 			if cooldown > maxCircuitCooldown {
@@ -745,8 +769,13 @@ func (e *Engine) RecordOutcome(obs Observation) {
 				sn.EWMATTFBMs = updateEWMA(sn.EWMATTFBMs, obs.TTFBMs, ewmaAlphaFast)
 			}
 		} else {
-			sn.Beta += 1.5
+			sitePenalty := 1.5
+			if obs.Outcome == OutcomeEarlyError {
+				sitePenalty = 1.0
+			}
+			sn.Beta += sitePenalty
 			sn.ConsecutiveFailures++
+			sn.LastFailureAt = now
 		}
 		recomputeSitePreferredLocked(se, g.Nodes, now)
 	}
@@ -1200,6 +1229,26 @@ func buildCandidateFeatures(cand CandidateInput, ns *nodeStats, se *siteEntry, n
 }
 
 func decayNodeLocked(ns *nodeStats, now time.Time) {
+	// Decay/clear ConsecutiveFailures by elapsed time since the actual failure, NOT LastDecayAt,
+	// because continuous traffic refreshes LastDecayAt every 10s.
+	if ns.ConsecutiveFailures > 0 {
+		ref := ns.LastFailureAt
+		if ref.IsZero() {
+			ref = ns.LastUpdatedAt
+		}
+		if ref.IsZero() {
+			ref = ns.LastDecayAt
+		}
+		if !ref.IsZero() {
+			sinceFail := now.Sub(ref)
+			if sinceFail >= globalFailureClearAfter {
+				ns.ConsecutiveFailures = 0
+				ns.TripCount = 0
+			} else if sinceFail >= globalFailureSoftenAfter && ns.ConsecutiveFailures > 1 {
+				ns.ConsecutiveFailures = 1
+			}
+		}
+	}
 	if ns.LastDecayAt.IsZero() {
 		ns.LastDecayAt = now
 		return
@@ -1212,13 +1261,22 @@ func decayNodeLocked(ns *nodeStats, now time.Time) {
 	// Pull excess evidence back toward the gentle prior while preserving floor >= prior.
 	ns.Alpha = defaultPriorAlpha + math.Max(0, ns.Alpha-defaultPriorAlpha)*factor
 	ns.Beta = defaultPriorBeta + math.Max(0, ns.Beta-defaultPriorBeta)*factor
-	if elapsed > defaultGlobalHalfLife && ns.ConsecutiveFailures > 0 {
-		ns.ConsecutiveFailures = 0
-	}
 	ns.LastDecayAt = now
 }
 
 func decaySiteNodeLocked(sn *siteNodeStats, now time.Time) {
+	if sn.ConsecutiveFailures > 0 {
+		ref := sn.LastFailureAt
+		if ref.IsZero() {
+			ref = sn.LastUsedAt
+		}
+		if ref.IsZero() {
+			ref = sn.LastDecayAt
+		}
+		if !ref.IsZero() && now.Sub(ref) >= siteFailureClearAfter {
+			sn.ConsecutiveFailures = 0
+		}
+	}
 	if sn.LastDecayAt.IsZero() {
 		sn.LastDecayAt = now
 		return
@@ -1232,9 +1290,6 @@ func decaySiteNodeLocked(sn *siteNodeStats, now time.Time) {
 	priorB := defaultPriorBeta * 0.5
 	sn.Alpha = priorA + math.Max(0, sn.Alpha-priorA)*factor
 	sn.Beta = priorB + math.Max(0, sn.Beta-priorB)*factor
-	if elapsed > defaultSiteHalfLife && sn.ConsecutiveFailures > 0 {
-		sn.ConsecutiveFailures = 0
-	}
 	sn.LastDecayAt = now
 }
 
@@ -1395,21 +1450,26 @@ func estimateBaselineLocked(g *groupState, baseNode, site string, now time.Time)
 		globalLatency = 420.0
 	}
 	estTTFB = globalLatency
-	observed = ns.Samples > 0
+	observed = ns.Samples > 0 &&
+		!ns.LastUpdatedAt.IsZero() &&
+		now.Sub(ns.LastUpdatedAt) <= baselineFreshWindow &&
+		(ns.Alpha+ns.Beta) >= (defaultPriorAlpha+defaultPriorBeta+0.5)
 
 	if site != "" {
 		if se := g.Sites[site]; se != nil {
 			if sn := se.Nodes[baseNode]; sn != nil && sn.Samples > 0 {
 				decaySiteNodeLocked(sn, now)
-				sAlpha := math.Max(1.0, sn.Alpha)
-				sBeta := math.Max(0.5, sn.Beta)
-				sw := float64(sn.Samples) / (float64(sn.Samples) + 3.0)
-				estSuccess = (1.0-sw)*estSuccess + sw*(sAlpha/(sAlpha+sBeta))
-				if sn.EWMATTFBMs > 0 {
-					lw := float64(sn.Samples) / (float64(sn.Samples) + 2.5)
-					estTTFB = (1.0-lw)*estTTFB + lw*sn.EWMATTFBMs
+				if !sn.LastUsedAt.IsZero() && now.Sub(sn.LastUsedAt) <= baselineFreshWindow {
+					sAlpha := math.Max(1.0, sn.Alpha)
+					sBeta := math.Max(0.5, sn.Beta)
+					sw := float64(sn.Samples) / (float64(sn.Samples) + 3.0)
+					estSuccess = (1.0-sw)*estSuccess + sw*(sAlpha/(sAlpha+sBeta))
+					if sn.EWMATTFBMs > 0 {
+						lw := float64(sn.Samples) / (float64(sn.Samples) + 2.5)
+						estTTFB = (1.0-lw)*estTTFB + lw*sn.EWMATTFBMs
+					}
+					observed = true
 				}
-				observed = true
 			}
 		}
 	}
