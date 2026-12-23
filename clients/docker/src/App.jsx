@@ -255,10 +255,10 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
         {view === "groups" ? (
           <div className="proxy-workbench-actions"><label className="proxy-search"><MagnifyingGlass /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索策略或节点" /></label>{canManage && <StatefulButton type="button" variant="secondary" size="md" state={testState} loadingText="测速中…" successText="测速完成" errorText="测速失败" onClick={runTestDelay} className="h-11 shrink-0 rounded-xl border border-border px-4 text-sm font-semibold">重新测速</StatefulButton>}{canManage && <label className="reconnect-toggle"><input type="checkbox" checked={reconnect} onChange={event => setReconnect(event.target.checked)} /><span><strong>切换后重连</strong></span></label>}</div>
         ) : (
-          <div className="proxy-workbench-actions">
+          <div className="proxy-workbench-actions smart-workbench-actions">
             <button type="button" className="filter-button" disabled={smartLoading} onClick={() => loadSmart(false)}><ArrowClockwise className={smartLoading ? "spinning" : ""} /> 刷新</button>
             <a className="filter-button" href={api.smartTelemetryUrl("jsonl")} download="egresscope-smart-telemetry.jsonl"><DownloadSimple /> 导出脱敏 JSONL</a>
-            {canManage && <button type="button" className="filter-button danger-link" disabled={smartLoading || !smartData?.available} onClick={() => resetSmart("")}>重置学习</button>}
+            {canManage && <button type="button" className="filter-button is-danger" disabled={smartLoading || !smartData?.available} onClick={() => resetSmart("")}>重置学习</button>}
           </div>
         )}
       </div>
@@ -308,27 +308,27 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                 <div className="smart-compare-head"><span>策略</span><span>成功率</span><span>平均 TTFB</span><span>决策分歧率</span><span>智能预估节省延迟</span><span>智能预估避免失败</span></div>
                 <div className="smart-compare-row is-primary">
                   <span><b>智能选路（实测）</b><em>Smart · Bandit</em></span>
-                  <strong>{fmtPct(globalEval.smartSuccessRate, hasEval)}</strong>
-                  <strong>{fmtMs(globalEval.smartAvgTtfbMs)}</strong>
-                  <span>—（基准）</span>
-                  <span>P50 {fmtMs(globalEval.smartP50TtfbMs)} / P95 {fmtMs(globalEval.smartP95TtfbMs)}</span>
-                  <span>挽救 {globalEval.failoversRescued ?? 0} 次</span>
+                  <strong data-label="成功率">{fmtPct(globalEval.smartSuccessRate, hasEval)}</strong>
+                  <strong data-label="平均 TTFB">{fmtMs(globalEval.smartAvgTtfbMs)}</strong>
+                  <span data-label="决策分歧率">—（基准）</span>
+                  <span data-label="P50 / P95">P50 {fmtMs(globalEval.smartP50TtfbMs)} / P95 {fmtMs(globalEval.smartP95TtfbMs)}</span>
+                  <span data-label="故障挽救">挽救 {globalEval.failoversRescued ?? 0} 次</span>
                 </div>
                 <div className="smart-compare-row">
                   <span><b>最佳（影子估算）</b><em>URLTest 最低延迟</em></span>
-                  <span>{fmtPct(globalEval.urlTestEstSuccessRate, hasUrlEval)}</span>
-                  <span>{hasUrlEval ? fmtMs(globalEval.urlTestEstAvgTtfbMs) : "—"}</span>
-                  <span>{fmtPct(globalEval.urlTestDisagreeRate, hasEval)}</span>
-                  <strong className={!hasUrlEval ? "" : Number(globalEval.savedVsUrlTestMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsUrlTestMs, hasUrlEval)}</strong>
-                  <strong className={!hasUrlEval ? "" : Number(globalEval.failuresAvoidedVsUrlTest || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsUrlTest, hasUrlEval)}</strong>
+                  <span data-label="成功率">{fmtPct(globalEval.urlTestEstSuccessRate, hasUrlEval)}</span>
+                  <span data-label="平均 TTFB">{hasUrlEval ? fmtMs(globalEval.urlTestEstAvgTtfbMs) : "—"}</span>
+                  <span data-label="决策分歧率">{fmtPct(globalEval.urlTestDisagreeRate, hasEval)}</span>
+                  <strong data-label="预估节省延迟" className={!hasUrlEval ? "" : Number(globalEval.savedVsUrlTestMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsUrlTestMs, hasUrlEval)}</strong>
+                  <strong data-label="预估避免失败" className={!hasUrlEval ? "" : Number(globalEval.failuresAvoidedVsUrlTest || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsUrlTest, hasUrlEval)}</strong>
                 </div>
                 <div className="smart-compare-row">
                   <span><b>均衡（影子估算）</b><em>ConsistentHash</em></span>
-                  <span>{fmtPct(globalEval.hashEstSuccessRate, hasHashEval)}</span>
-                  <span>{hasHashEval ? fmtMs(globalEval.hashEstAvgTtfbMs) : "—"}</span>
-                  <span>{fmtPct(globalEval.hashDisagreeRate, hasEval)}</span>
-                  <strong className={!hasHashEval ? "" : Number(globalEval.savedVsHashMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsHashMs, hasHashEval)}</strong>
-                  <strong className={!hasHashEval ? "" : Number(globalEval.failuresAvoidedVsHash || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsHash, hasHashEval)}</strong>
+                  <span data-label="成功率">{fmtPct(globalEval.hashEstSuccessRate, hasHashEval)}</span>
+                  <span data-label="平均 TTFB">{hasHashEval ? fmtMs(globalEval.hashEstAvgTtfbMs) : "—"}</span>
+                  <span data-label="决策分歧率">{fmtPct(globalEval.hashDisagreeRate, hasEval)}</span>
+                  <strong data-label="预估节省延迟" className={!hasHashEval ? "" : Number(globalEval.savedVsHashMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsHashMs, hasHashEval)}</strong>
+                  <strong data-label="预估避免失败" className={!hasHashEval ? "" : Number(globalEval.failuresAvoidedVsHash || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsHash, hasHashEval)}</strong>
                 </div>
               </div>
             </section>
@@ -350,7 +350,7 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                     ))}
                   </div>
                   {activeSmart && canManage && (
-                    <button type="button" className="filter-button" disabled={smartLoading} onClick={() => resetSmart(activeSmart.name)}>重置本组</button>
+                    <button type="button" className="filter-button is-danger smart-reset-group" disabled={smartLoading} onClick={() => resetSmart(activeSmart.name)}>重置本组</button>
                   )}
                 </div>
 
@@ -410,9 +410,9 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                             <div className="smart-site-row" key={site.site}>
                               <code title={site.site}>{site.site}</code>
                               <span title={site.preferredNode}>{site.preferredNode}</span>
-                              <b>{fmtMs(site.ttfbMs)}</b>
-                              <b>{Number(site.successRate || 0).toFixed(1)}%</b>
-                              <small>{site.samples}</small>
+                              <b data-label="TTFB">{fmtMs(site.ttfbMs)}</b>
+                              <b data-label="成功率">{Number(site.successRate || 0).toFixed(1)}%</b>
+                              <small data-label="样本">{site.samples}</small>
                             </div>
                           ))}
                         </div>
