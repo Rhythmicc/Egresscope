@@ -9,23 +9,27 @@ services:
     container_name: egresscope-mihomo
     network_mode: host
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN, NET_RAW]
+    cap_add: [NET_ADMIN, NET_RAW, DAC_READ_SEARCH]
     devices:
       - /dev/net/tun:/dev/net/tun
     security_opt:
       - no-new-privileges:true
     environment:
       EGRESSCOPE_SMART_LISTEN: 127.0.0.1:9091
-      EGRESSCOPE_SMART_STATE: /etc/mihomo/smart_state.json
+      EGRESSCOPE_SMART_STATE: /var/lib/egresscope-smart/smart_state.json
     volumes:
       - ./runtime/mihomo:/etc/mihomo
       - ./runtime/panel:/managed:ro
+      - smart_state:/var/lib/egresscope-smart
     restart: unless-stopped
     mem_limit: 512m
     pids_limit: 256
     logging:
       driver: local
       options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  smart_state:
 
   panel:
     build:
@@ -67,3 +71,6 @@ services:
     logging:
       driver: local
       options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  smart_state:

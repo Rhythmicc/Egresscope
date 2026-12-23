@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -202,5 +204,84 @@ func TestSmartGroupFastFailoverAndRealTTFB(t *testing.T) {
 	site := snap.Groups[0].Sites[0]
 	if site.Site != "openai.com" || site.PreferredNode != "GoodNode" || site.TTFBMs < 10 {
 		t.Fatalf("unexpected learned site metrics: %+v", site)
+	}
+}
+
+func TestWrapSmartGroupsExtractsTestURLAndSyncLiveHealth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	testURL := srv.URL + "/generate_204"
+
+	subYAML := []byte(`proxies:
+  - {name: "🇺🇸 US-Live", type: ss, server: 198.51.100.10, port: 443, cipher: aes-128-gcm, password: p1}
+  - {name: "🇺🇸 US-Dead", type: ss, server: 198.51.100.11, port: 443, cipher: aes-128-gcm, password: p2}
+proxy-groups:
+  - name: "🇺🇸 美国智能"
+    type: url-test
+    url: "` + testURL + `"
+    interval: 300
+    proxies: ["🇺🇸 US-Live", "🇺🇸 US-Dead"]
+`)
+	cfg, err := executor.ParseWithBytes(subYAML)
+	if err != nil {
+		t.Fatalf("executor.ParseWithBytes failed: %v", err)
+	}
+
+	// Replace inner adapters so URLTest hits local httptest server for US-Live and fails immediately for US-Dead.
+	liveAP := cfg.Proxies["🇺🇸 US-Live"].(*adapter.Proxy)
+	liveAP.ProxyAdapter = &mockDialAdapter{
+		Base: outbound.NewBase(outbound.BaseOption{Name: "🇺🇸 US-Live", Type: C.Socks5}),
+		dialFn: func(ctx context.Context, _ *C.Metadata) (C.Conn, error) {
+			raw, derr := (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			if derr != nil {
+				return nil, derr
+			}
+			return &fakeMihomoConn{ExtendedConn: N.NewExtendedConn(raw), chains: C.Chain{"🇺🇸 US-Live"}}, nil
+		},
+	}
+	deadAP := cfg.Proxies["🇺🇸 US-Dead"].(*adapter.Proxy)
+	deadAP.ProxyAdapter = &mockDialAdapter{
+		Base: outbound.NewBase(outbound.BaseOption{Name: "🇺🇸 US-Dead", Type: C.Socks5}),
+		dialFn: func(context.Context, *C.Metadata) (C.Conn, error) {
+			return nil, errors.New("connection refused")
+		},
+	}
+
+	smartEng := smart.NewEngine(smart.EngineOptions{RandSeed: 7})
+	defer smartEng.Close()
+
+	groups := wrapSmartGroupsCollect(cfg, smartEng)
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 wrapped group, got %d", len(groups))
+	}
+	if groups[0].testURL != testURL {
+		t.Fatalf("expected extracted testURL %q, got %q", testURL, groups[0].testURL)
+	}
+
+	// Run real Mihomo URLTest on both proxies so ExtraDelayHistories is populated authentically.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	delay, err := liveAP.URLTest(ctx, testURL, nil)
+	if err != nil || delay == 0 {
+		t.Fatalf("expected liveAP.URLTest to succeed, got delay=%d err=%v", delay, err)
+	}
+	if _, derr := deadAP.URLTest(ctx, testURL, nil); derr == nil {
+		t.Fatalf("expected deadAP.URLTest to fail")
+	}
+
+	groups[0].SyncLiveHealth()
+	snap := smartEng.Snapshot()
+	if len(snap.Groups) != 1 || len(snap.Groups[0].Nodes) != 2 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	top := snap.Groups[0].Nodes[0]
+	bottom := snap.Groups[0].Nodes[1]
+	if top.Name != "🇺🇸 US-Live" || top.URLTestMs == 0 {
+		t.Fatalf("expected US-Live with positive delay on top, got %+v", top)
+	}
+	if bottom.Name != "🇺🇸 US-Dead" || bottom.Score > 5.0 || bottom.Reason != "节点离线" {
+		t.Fatalf("expected US-Dead offline at bottom, got %+v", bottom)
 	}
 }

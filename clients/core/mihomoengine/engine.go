@@ -36,6 +36,7 @@ type Engine struct {
 	androidMode bool
 	protectFn   func(fd int) bool
 	smart       *smart.Engine
+	smartGroups []*SmartGroup
 	appendFn    func(source, level, msg string)
 	logStop     chan struct{}
 	started     bool
@@ -90,7 +91,9 @@ func (e *Engine) StartWithInfo(coreDir, cfgPath, dataDir string) (string, int, e
 		return "", 0, fmt.Errorf("mihomo parse: %w", err)
 	}
 
-	wrapped := WrapSmartGroups(cfg, e.smart)
+	groups := wrapSmartGroupsCollect(cfg, e.smart)
+	e.smartGroups = groups
+	wrapped := len(groups)
 	hub.ApplyConfig(cfg)
 
 	if e.androidMode && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
@@ -140,7 +143,9 @@ func (e *Engine) ReloadBytes(raw []byte, cfgPath string) (string, int, error) {
 		e.tunMu.Unlock()
 	}
 
-	wrapped := WrapSmartGroups(cfg, e.smart)
+	groups := wrapSmartGroupsCollect(cfg, e.smart)
+	e.smartGroups = groups
+	wrapped := len(groups)
 	if cfgPath != "" {
 		constant.SetConfig(cfgPath)
 	}
@@ -192,6 +197,17 @@ func (e *Engine) UpdateTUN(enabled bool, fd int, stack string) error {
 	return nil
 }
 
+// SyncSmartHealth refreshes live Mihomo proxy alive/delay status into the Smart Engine for all wrapped groups.
+func (e *Engine) SyncSmartHealth() {
+	e.mu.Lock()
+	groups := make([]*SmartGroup, len(e.smartGroups))
+	copy(groups, e.smartGroups)
+	e.mu.Unlock()
+	for _, sg := range groups {
+		sg.SyncLiveHealth()
+	}
+}
+
 func (e *Engine) Stop() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -200,6 +216,7 @@ func (e *Engine) Stop() error {
 		close(e.logStop)
 		e.logStop = nil
 	}
+	e.smartGroups = nil
 	if e.started {
 		executor.Shutdown()
 		e.started = false

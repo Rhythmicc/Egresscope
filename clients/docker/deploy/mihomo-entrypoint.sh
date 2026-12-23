@@ -12,4 +12,4 @@ exec /usr/local/bin/egresscope-mihomo \
   -d /etc/mihomo \
   -f "$config" \
   -smart-listen "${EGRESSCOPE_SMART_LISTEN:-127.0.0.1:9091}" \
-  -smart-state "${EGRESSCOPE_SMART_STATE:-/etc/mihomo/smart_state.json}"
+  -smart-state "${EGRESSCOPE_SMART_STATE:-/var/lib/egresscope-smart/smart_state.json}"

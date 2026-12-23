@@ -170,8 +170,9 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 	if cand.SiteConsecutiveFailures > 0 {
 		quality -= math.Min(50.0, float64(cand.SiteConsecutiveFailures)*18.0)
 	}
-	if !cand.Alive && cand.GlobalSamples == 0 {
-		quality -= 25.0
+	if !cand.Alive {
+		quality *= 0.12
+		quality = math.Min(quality, 5.0)
 	}
 	if cand.CircuitOpen {
 		quality *= 0.25
@@ -183,7 +184,7 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 
 	// 3. Per-site stickiness: avoid flapping IPs when the site's current preferred node is healthy.
 	appliedSticky := false
-	if req.Site != "" && cand.IsSitePreferred && !cand.CircuitOpen &&
+	if req.Site != "" && cand.IsSitePreferred && cand.Alive && !cand.CircuitOpen &&
 		cand.ConsecutiveFailures == 0 && cand.SiteConsecutiveFailures == 0 &&
 		siteMean >= 0.85 {
 		rankScore += stickyBonus
@@ -192,7 +193,7 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 
 	// 4. Contextual Discounted Thompson Sampling + uncertainty exploration bonus.
 	appliedExplore := false
-	if rng != nil && !cand.CircuitOpen {
+	if rng != nil && cand.Alive && !cand.CircuitOpen {
 		sampled := sampleBeta(rng, effAlpha, effBeta)
 		delta := sampled - expectedSuccess
 		// Posterior standard deviation proxy shrinks as effective observations grow.
@@ -203,6 +204,23 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 		if exploreDelta > 2.2 && cand.GlobalSamples < 8 {
 			appliedExplore = true
 		}
+
+		// Optimistic cold-start lift so competitive online nodes earn 2-3 real probes
+		// instead of starving behind already-sampled nodes under the conservative Beta prior.
+		if cand.GlobalSamples < 3 && cand.ConsecutiveFailures == 0 && cand.SiteConsecutiveFailures == 0 {
+			coldScale := 14.0
+			switch {
+			case urlDelay == 0:
+				coldScale = 7.0
+			case urlDelay > 800:
+				coldScale = 4.0
+			}
+			coldBoost := (3.0 - float64(cand.GlobalSamples)) / 3.0 * coldScale
+			rankScore += coldBoost
+			if coldBoost >= 4.0 {
+				appliedExplore = true
+			}
+		}
 	}
 
 	// 5. Human-readable Chinese decision reason for UI observability.
@@ -210,6 +228,8 @@ func (s *ContextualBanditScorer) Score(req RequestContext, cand CandidateFeature
 	switch {
 	case cand.CircuitOpen:
 		reason = "熔断冷却"
+	case !cand.Alive:
+		reason = "节点离线"
 	case cand.SiteConsecutiveFailures > 0:
 		reason = "该站异常降权"
 	case cand.ConsecutiveFailures > 0:

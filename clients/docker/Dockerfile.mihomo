@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -o /out/egresscope-mihomo ./cmd/egresscope-mihomo
 
 FROM alpine:3.22.1
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata && mkdir -p /var/lib/egresscope-smart
 
 LABEL org.opencontainers.image.title="egresscope-mihomo" \
       org.opencontainers.image.description="Official Mihomo core embedded with Egresscope Smart Routing Engine" \

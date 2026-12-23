@@ -119,11 +119,13 @@ type EvalSnapshot struct {
 	SmartP50TTFBMs           float64 `json:"smartP50TtfbMs"`
 	SmartP95TTFBMs           float64 `json:"smartP95TtfbMs"`
 	FailoversRescued         int64   `json:"failoversRescued"`
+	URLTestEvalSamples       int64   `json:"urlTestEvalSamples"`
 	URLTestDisagreeRate      float64 `json:"urlTestDisagreeRate"`
 	URLTestEstSuccessRate    float64 `json:"urlTestEstSuccessRate"`
 	URLTestEstAvgTTFBMs      float64 `json:"urlTestEstAvgTtfbMs"`
 	SavedVsURLTestMs         float64 `json:"savedVsUrlTestMs"`
 	FailuresAvoidedVsURLTest float64 `json:"failuresAvoidedVsUrlTest"`
+	HashEvalSamples          int64   `json:"hashEvalSamples"`
 	HashDisagreeRate         float64 `json:"hashDisagreeRate"`
 	HashEstSuccessRate       float64 `json:"hashEstSuccessRate"`
 	HashEstAvgTTFBMs         float64 `json:"hashEstAvgTtfbMs"`
@@ -204,6 +206,7 @@ type nodeStats struct {
 	UDPSamples          int64     `json:"udpSamples"`
 	LastURLTestMs       uint16    `json:"lastUrlTestMs"`
 	LastAlive           bool      `json:"lastAlive"`
+	AliveKnown          bool      `json:"aliveKnown,omitempty"`
 	ConsecutiveFailures int       `json:"consecutiveFailures"`
 	TripCount           int       `json:"tripCount"`
 	CircuitUntil        time.Time `json:"circuitUntil,omitempty"`
@@ -237,6 +240,7 @@ type evalState struct {
 	SmartTTFBWindow          []float64 `json:"-"`
 	FailoversRescued         int64     `json:"failoversRescued"`
 	URLTestSamples           int64     `json:"urlTestSamples"`
+	URLTestEvalSamples       int64     `json:"urlTestEvalSamples"`
 	URLTestDisagreements     int64     `json:"urlTestDisagreements"`
 	URLTestEstSuccessSum     float64   `json:"urlTestEstSuccessSum"`
 	URLTestEstTTFBSum        float64   `json:"urlTestEstTtfbSum"`
@@ -245,6 +249,7 @@ type evalState struct {
 	URLTestSavedTTFBCount    int64     `json:"urlTestSavedTtfbCount"`
 	URLTestFailuresAvoided   float64   `json:"urlTestFailuresAvoided"`
 	HashSamples              int64     `json:"hashSamples"`
+	HashEvalSamples          int64     `json:"hashEvalSamples"`
 	HashDisagreements        int64     `json:"hashDisagreements"`
 	HashEstSuccessSum        float64   `json:"hashEstSuccessSum"`
 	HashEstTTFBSum           float64   `json:"hashEstTtfbSum"`
@@ -375,6 +380,32 @@ func (e *Engine) SyncGroup(groupName string, members []string) {
 	}
 }
 
+// SyncCandidates refreshes live health-check status (alive/dead and URLTest delay) for a group's members.
+func (e *Engine) SyncCandidates(groupName string, candidates []CandidateInput) {
+	if groupName == "" || len(candidates) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn()
+	g := e.ensureGroupLocked(groupName)
+	for _, cand := range candidates {
+		name := strings.TrimSpace(cand.Name)
+		if name == "" {
+			continue
+		}
+		ns := e.ensureNodeLocked(g, name, now)
+		ns.AliveKnown = true
+		ns.LastAlive = cand.Alive
+		if cand.Alive && cand.URLTestDelayMs > 0 && cand.URLTestDelayMs < 0xffff {
+			ns.LastURLTestMs = cand.URLTestDelayMs
+		} else if !cand.Alive {
+			ns.LastURLTestMs = 0
+		}
+	}
+}
+
 // SetPinned records or clears a manual node pin for a smart group.
 func (e *Engine) SetPinned(groupName, node string) {
 	e.mu.Lock()
@@ -426,9 +457,12 @@ func (e *Engine) SelectWithShadow(groupName string, candidates []CandidateInput,
 	for _, cand := range candidates {
 		ns := e.ensureNodeLocked(g, cand.Name, now)
 		decayNodeLocked(ns, now)
+		ns.AliveKnown = true
 		ns.LastAlive = cand.Alive
-		if cand.URLTestDelayMs > 0 && cand.URLTestDelayMs < 0xffff {
+		if cand.Alive && cand.URLTestDelayMs > 0 && cand.URLTestDelayMs < 0xffff {
 			ns.LastURLTestMs = cand.URLTestDelayMs
+		} else if !cand.Alive {
+			ns.LastURLTestMs = 0
 		}
 
 		// Evaluate circuit breaker state & half-open probe eligibility.
@@ -464,7 +498,7 @@ func (e *Engine) SelectWithShadow(groupName string, candidates []CandidateInput,
 			pinnedSel = &c
 			continue
 		}
-		if circuitOpen {
+		if circuitOpen || (!cand.Alive && !halfOpen) {
 			tripped = append(tripped, sel)
 		} else {
 			healthy = append(healthy, sel)
@@ -632,6 +666,7 @@ func (e *Engine) RecordOutcome(obs Observation) {
 		ns.ConsecutiveFailures = 0
 		ns.TripCount = 0
 		ns.CircuitUntil = time.Time{}
+		ns.AliveKnown = true
 		ns.LastAlive = true
 
 		if obs.DialMs > 0 {
@@ -663,6 +698,7 @@ func (e *Engine) RecordOutcome(obs Observation) {
 		ns.Beta += penalty
 		ns.ConsecutiveFailures++
 		if obs.Outcome == OutcomeDialFail {
+			ns.AliveKnown = true
 			ns.LastAlive = false
 		}
 		if ns.ConsecutiveFailures >= circuitTripThreshold {
@@ -780,10 +816,18 @@ func (e *Engine) Snapshot() StatusSnapshot {
 			if circuitOpen {
 				cooldownSec = int(math.Ceil(ns.CircuitUntil.Sub(now).Seconds()))
 			}
+			alive := true
+			if ns.AliveKnown {
+				alive = ns.LastAlive
+			}
+			urlTestMs := ns.LastURLTestMs
+			if !alive {
+				urlTestMs = 0
+			}
 			cand := CandidateInput{
 				Name:           nodeName,
-				Alive:          ns.LastAlive || ns.Samples == 0,
-				URLTestDelayMs: ns.LastURLTestMs,
+				Alive:          alive,
+				URLTestDelayMs: urlTestMs,
 			}
 			feat := buildCandidateFeatures(cand, ns, nil, now, circuitOpen)
 			res := e.scorer.Score(RequestContext{Proto: "tcp", Now: now}, feat, nil)
@@ -1135,7 +1179,7 @@ func buildCandidateFeatures(cand CandidateInput, ns *nodeStats, se *siteEntry, n
 		ActiveConns:         ns.ActiveConns,
 		CircuitOpen:         circuitOpen,
 	}
-	if feat.URLTestDelayMs == 0 {
+	if cand.Alive && feat.URLTestDelayMs == 0 {
 		feat.URLTestDelayMs = ns.LastURLTestMs
 	}
 	if circuitOpen {
@@ -1404,6 +1448,7 @@ func recordShadowEvalLocked(g *groupState, obs Observation, now time.Time) (estU
 	if obs.URLTestNode != "" {
 		ev.URLTestSamples++
 		if obs.URLTestNode == obs.Node {
+			ev.URLTestEvalSamples++
 			ev.URLTestEstSuccessSum += actualSuccess
 			if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
 				ev.URLTestEstTTFBSum += obs.TTFBMs
@@ -1417,16 +1462,17 @@ func recordShadowEvalLocked(g *groupState, obs Observation, now time.Time) (estU
 			estSucc, estLat, observed := estimateBaselineLocked(g, obs.URLTestNode, obs.Site, now)
 			if observed {
 				ev.BaselineObservedChecks++
-			}
-			ev.URLTestEstSuccessSum += estSucc
-			ev.URLTestFailuresAvoided += actualSuccess - estSucc
-			if estLat > 0 {
-				ev.URLTestEstTTFBSum += estLat
-				ev.URLTestEstTTFBCount++
-				estURLTestMs = estLat
-				if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
-					ev.URLTestSavedTTFBSum += estLat - obs.TTFBMs
-					ev.URLTestSavedTTFBCount++
+				ev.URLTestEvalSamples++
+				ev.URLTestEstSuccessSum += estSucc
+				ev.URLTestFailuresAvoided += actualSuccess - estSucc
+				if estLat > 0 {
+					ev.URLTestEstTTFBSum += estLat
+					ev.URLTestEstTTFBCount++
+					estURLTestMs = estLat
+					if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
+						ev.URLTestSavedTTFBSum += estLat - obs.TTFBMs
+						ev.URLTestSavedTTFBCount++
+					}
 				}
 			}
 		}
@@ -1435,6 +1481,7 @@ func recordShadowEvalLocked(g *groupState, obs Observation, now time.Time) (estU
 	if obs.HashNode != "" {
 		ev.HashSamples++
 		if obs.HashNode == obs.Node {
+			ev.HashEvalSamples++
 			ev.HashEstSuccessSum += actualSuccess
 			if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
 				ev.HashEstTTFBSum += obs.TTFBMs
@@ -1448,16 +1495,17 @@ func recordShadowEvalLocked(g *groupState, obs Observation, now time.Time) (estU
 			estSucc, estLat, observed := estimateBaselineLocked(g, obs.HashNode, obs.Site, now)
 			if observed {
 				ev.BaselineObservedChecks++
-			}
-			ev.HashEstSuccessSum += estSucc
-			ev.HashFailuresAvoided += actualSuccess - estSucc
-			if estLat > 0 {
-				ev.HashEstTTFBSum += estLat
-				ev.HashEstTTFBCount++
-				estHashMs = estLat
-				if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
-					ev.HashSavedTTFBSum += estLat - obs.TTFBMs
-					ev.HashSavedTTFBCount++
+				ev.HashEvalSamples++
+				ev.HashEstSuccessSum += estSucc
+				ev.HashFailuresAvoided += actualSuccess - estSucc
+				if estLat > 0 {
+					ev.HashEstTTFBSum += estLat
+					ev.HashEstTTFBCount++
+					estHashMs = estLat
+					if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
+						ev.HashSavedTTFBSum += estLat - obs.TTFBMs
+						ev.HashSavedTTFBCount++
+					}
 				}
 			}
 		}
@@ -1477,6 +1525,7 @@ func mergeEvalState(dst, src *evalState) {
 	dst.SmartTTFBWindow = append(dst.SmartTTFBWindow, src.SmartTTFBWindow...)
 	dst.FailoversRescued += src.FailoversRescued
 	dst.URLTestSamples += src.URLTestSamples
+	dst.URLTestEvalSamples += src.URLTestEvalSamples
 	dst.URLTestDisagreements += src.URLTestDisagreements
 	dst.URLTestEstSuccessSum += src.URLTestEstSuccessSum
 	dst.URLTestEstTTFBSum += src.URLTestEstTTFBSum
@@ -1485,6 +1534,7 @@ func mergeEvalState(dst, src *evalState) {
 	dst.URLTestSavedTTFBCount += src.URLTestSavedTTFBCount
 	dst.URLTestFailuresAvoided += src.URLTestFailuresAvoided
 	dst.HashSamples += src.HashSamples
+	dst.HashEvalSamples += src.HashEvalSamples
 	dst.HashDisagreements += src.HashDisagreements
 	dst.HashEstSuccessSum += src.HashEstSuccessSum
 	dst.HashEstTTFBSum += src.HashEstTTFBSum
@@ -1520,7 +1570,10 @@ func buildEvalSnapshot(ev *evalState) EvalSnapshot {
 	}
 	if ev.URLTestSamples > 0 {
 		snap.URLTestDisagreeRate = round1(float64(ev.URLTestDisagreements) * 100.0 / float64(ev.URLTestSamples))
-		snap.URLTestEstSuccessRate = round1(ev.URLTestEstSuccessSum * 100.0 / float64(ev.URLTestSamples))
+	}
+	snap.URLTestEvalSamples = ev.URLTestEvalSamples
+	if ev.URLTestEvalSamples > 0 {
+		snap.URLTestEstSuccessRate = round1(ev.URLTestEstSuccessSum * 100.0 / float64(ev.URLTestEvalSamples))
 	}
 	if ev.URLTestEstTTFBCount > 0 {
 		snap.URLTestEstAvgTTFBMs = round1(ev.URLTestEstTTFBSum / float64(ev.URLTestEstTTFBCount))
@@ -1530,7 +1583,10 @@ func buildEvalSnapshot(ev *evalState) EvalSnapshot {
 	}
 	if ev.HashSamples > 0 {
 		snap.HashDisagreeRate = round1(float64(ev.HashDisagreements) * 100.0 / float64(ev.HashSamples))
-		snap.HashEstSuccessRate = round1(ev.HashEstSuccessSum * 100.0 / float64(ev.HashSamples))
+	}
+	snap.HashEvalSamples = ev.HashEvalSamples
+	if ev.HashEvalSamples > 0 {
+		snap.HashEstSuccessRate = round1(ev.HashEstSuccessSum * 100.0 / float64(ev.HashEvalSamples))
 	}
 	if ev.HashEstTTFBCount > 0 {
 		snap.HashEstAvgTTFBMs = round1(ev.HashEstTTFBSum / float64(ev.HashEstTTFBCount))

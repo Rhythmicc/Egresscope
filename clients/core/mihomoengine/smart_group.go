@@ -23,6 +23,7 @@ import (
 const (
 	fastFailoverDialTimeout = 4 * time.Second
 	smartGroupSuffix        = "智能"
+	preferredHTTPSTestURL   = "https://www.gstatic.com/generate_204"
 )
 
 // SmartGroup wraps an official Mihomo ProxyGroup in-place with Egresscope's online
@@ -58,10 +59,14 @@ func NewSmartGroup(base outboundgroup.ProxyGroup, engine *smart.Engine, testURL 
 // WrapSmartGroups scans cfg.Proxies and replaces every "*智能" group's ProxyAdapter in-place
 // with a SmartGroup backed by engine, requiring zero fork or patch to official Mihomo.
 func WrapSmartGroups(cfg *mconfig.Config, engine *smart.Engine) int {
+	return len(wrapSmartGroupsCollect(cfg, engine))
+}
+
+func wrapSmartGroupsCollect(cfg *mconfig.Config, engine *smart.Engine) []*SmartGroup {
 	if cfg == nil || engine == nil {
-		return 0
+		return nil
 	}
-	wrapped := 0
+	var collected []*SmartGroup
 	for name, proxy := range cfg.Proxies {
 		if !strings.HasSuffix(name, smartGroupSuffix) {
 			continue
@@ -72,17 +77,99 @@ func WrapSmartGroups(cfg *mconfig.Config, engine *smart.Engine) int {
 		}
 		if existing, already := ap.Adapter().(*SmartGroup); already {
 			existing.syncMembers()
-			wrapped++
+			collected = append(collected, existing)
 			continue
 		}
 		pg, ok := ap.Adapter().(outboundgroup.ProxyGroup)
 		if !ok || pg == nil {
 			continue
 		}
-		ap.ProxyAdapter = NewSmartGroup(pg, engine, C.DefaultTestURL)
-		wrapped++
+		sg := NewSmartGroup(pg, engine, extractGroupTestURL(pg))
+		ap.ProxyAdapter = sg
+		collected = append(collected, sg)
 	}
-	return wrapped
+	return collected
+}
+
+func extractGroupTestURL(pg outboundgroup.ProxyGroup) string {
+	if pg == nil {
+		return C.DefaultTestURL
+	}
+	raw, err := pg.MarshalJSON()
+	if err == nil && len(raw) > 0 {
+		var meta struct {
+			TestURL string `json:"testUrl"`
+		}
+		if json.Unmarshal(raw, &meta) == nil {
+			if u := strings.TrimSpace(meta.TestURL); u != "" {
+				return u
+			}
+		}
+	}
+	return C.DefaultTestURL
+}
+
+func lastDelayIfAlive(alive bool, hist []C.DelayHistory) uint16 {
+	if !alive || len(hist) == 0 {
+		return 0
+	}
+	d := hist[len(hist)-1].Delay
+	if d == 0 || d >= 0xffff {
+		return 0
+	}
+	return d
+}
+
+// probeProxyHealth resolves a proxy's live alive status and delay, prioritizing the group's
+// configured testURL and falling back to HTTPS/default/most-recent delay test records.
+func probeProxyHealth(p C.Proxy, preferredURL string) (alive bool, delay uint16) {
+	if p == nil {
+		return false, 0
+	}
+	extra := p.ExtraDelayHistories()
+	if preferredURL != "" {
+		if st, ok := extra[preferredURL]; ok && (len(st.History) > 0 || !st.Alive) {
+			return st.Alive, lastDelayIfAlive(st.Alive, st.History)
+		}
+	}
+	for _, fallbackURL := range []string{preferredHTTPSTestURL, C.DefaultTestURL} {
+		if fallbackURL == preferredURL {
+			continue
+		}
+		if st, ok := extra[fallbackURL]; ok && (len(st.History) > 0 || !st.Alive) {
+			return st.Alive, lastDelayIfAlive(st.Alive, st.History)
+		}
+	}
+	var newestTime time.Time
+	var newestState C.ProxyState
+	foundNewest := false
+	for _, st := range extra {
+		if len(st.History) == 0 {
+			continue
+		}
+		t := st.History[len(st.History)-1].Time
+		if !foundNewest || t.After(newestTime) {
+			newestTime = t
+			newestState = st
+			foundNewest = true
+		}
+	}
+	if foundNewest {
+		return newestState.Alive, lastDelayIfAlive(newestState.Alive, newestState.History)
+	}
+	if hist := p.DelayHistory(); len(hist) > 0 {
+		a := p.AliveForTestUrl(preferredURL)
+		return a, lastDelayIfAlive(a, hist)
+	}
+	return p.AliveForTestUrl(preferredURL), 0
+}
+
+// SyncLiveHealth pushes fresh Mihomo proxy alive/delay states into the Smart Engine.
+func (g *SmartGroup) SyncLiveHealth() {
+	if g.engine == nil {
+		return
+	}
+	g.engine.SyncCandidates(g.Name(), g.buildCandidates(g.ProxyGroup.Proxies()))
 }
 
 func (g *SmartGroup) syncMembers() {
@@ -174,10 +261,11 @@ func (g *SmartGroup) MarshalJSON() ([]byte, error) {
 func (g *SmartGroup) buildCandidates(proxies []C.Proxy) []smart.CandidateInput {
 	cands := make([]smart.CandidateInput, 0, len(proxies))
 	for _, p := range proxies {
+		alive, delay := probeProxyHealth(p, g.testURL)
 		cands = append(cands, smart.CandidateInput{
 			Name:           p.Name(),
-			Alive:          p.AliveForTestUrl(g.testURL),
-			URLTestDelayMs: p.LastDelayForTestUrl(g.testURL),
+			Alive:          alive,
+			URLTestDelayMs: delay,
 		})
 	}
 	return cands
@@ -200,10 +288,11 @@ func (g *SmartGroup) selectProxies(metadata *C.Metadata, proto string, touch boo
 	cands := make([]smart.CandidateInput, 0, len(proxies))
 	for _, p := range proxies {
 		byName[p.Name()] = p
+		alive, delay := probeProxyHealth(p, g.testURL)
 		cands = append(cands, smart.CandidateInput{
 			Name:           p.Name(),
-			Alive:          p.AliveForTestUrl(g.testURL),
-			URLTestDelayMs: p.LastDelayForTestUrl(g.testURL),
+			Alive:          alive,
+			URLTestDelayMs: delay,
 		})
 	}
 

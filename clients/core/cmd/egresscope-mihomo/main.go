@@ -104,6 +104,9 @@ func newSidecarHandler(state *sidecarState) http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 			return
 		}
+		if state.engine != nil {
+			state.engine.SyncSmartHealth()
+		}
 		snap := state.smartEngine.Snapshot()
 		writeJSON(w, http.StatusOK, snap)
 	}))
@@ -122,6 +125,9 @@ func newSidecarHandler(state *sidecarState) http.Handler {
 		if err := state.smartEngine.Reset(req.Group); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
+		}
+		if state.engine != nil {
+			state.engine.SyncSmartHealth()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":       true,

@@ -163,6 +163,12 @@ func (m *Manager) SmartStatus() smart.StatusSnapshot {
 	if m.smart == nil {
 		return smart.StatusSnapshot{Groups: []smart.GroupSnapshot{}}
 	}
+	m.mu.Lock()
+	emb := m.embedded
+	m.mu.Unlock()
+	if syncer, ok := emb.(interface{ SyncSmartHealth() }); ok {
+		syncer.SyncSmartHealth()
+	}
 	return m.smart.Snapshot()
 }
 

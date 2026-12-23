@@ -238,6 +238,8 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
     return `${n >= 0 ? "+" : ""}${n.toFixed(1)} 次`;
   };
   const hasEval = Number(globalEval.samples || 0) > 0;
+  const hasUrlEval = hasEval && (globalEval.urlTestEvalSamples == null ? true : Number(globalEval.urlTestEvalSamples) > 0);
+  const hasHashEval = hasEval && (globalEval.hashEvalSamples == null ? true : Number(globalEval.hashEvalSamples) > 0);
   return (
     <div className="page-content strategies-page">
       <div className="proxy-workbench-head">
@@ -314,19 +316,19 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                 </div>
                 <div className="smart-compare-row">
                   <span><b>最佳（影子估算）</b><em>URLTest 最低延迟</em></span>
-                  <span>{fmtPct(globalEval.urlTestEstSuccessRate, hasEval)}</span>
-                  <span>{fmtMs(globalEval.urlTestEstAvgTtfbMs)}</span>
+                  <span>{fmtPct(globalEval.urlTestEstSuccessRate, hasUrlEval)}</span>
+                  <span>{hasUrlEval ? fmtMs(globalEval.urlTestEstAvgTtfbMs) : "—"}</span>
                   <span>{fmtPct(globalEval.urlTestDisagreeRate, hasEval)}</span>
-                  <strong className={Number(globalEval.savedVsUrlTestMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsUrlTestMs, hasEval)}</strong>
-                  <strong className={Number(globalEval.failuresAvoidedVsUrlTest || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsUrlTest, hasEval)}</strong>
+                  <strong className={!hasUrlEval ? "" : Number(globalEval.savedVsUrlTestMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsUrlTestMs, hasUrlEval)}</strong>
+                  <strong className={!hasUrlEval ? "" : Number(globalEval.failuresAvoidedVsUrlTest || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsUrlTest, hasUrlEval)}</strong>
                 </div>
                 <div className="smart-compare-row">
                   <span><b>均衡（影子估算）</b><em>ConsistentHash</em></span>
-                  <span>{fmtPct(globalEval.hashEstSuccessRate, hasEval)}</span>
-                  <span>{fmtMs(globalEval.hashEstAvgTtfbMs)}</span>
+                  <span>{fmtPct(globalEval.hashEstSuccessRate, hasHashEval)}</span>
+                  <span>{hasHashEval ? fmtMs(globalEval.hashEstAvgTtfbMs) : "—"}</span>
                   <span>{fmtPct(globalEval.hashDisagreeRate, hasEval)}</span>
-                  <strong className={Number(globalEval.savedVsHashMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsHashMs, hasEval)}</strong>
-                  <strong className={Number(globalEval.failuresAvoidedVsHash || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsHash, hasEval)}</strong>
+                  <strong className={!hasHashEval ? "" : Number(globalEval.savedVsHashMs || 0) >= 0 ? "is-good" : "is-warn"}>{fmtSaved(globalEval.savedVsHashMs, hasHashEval)}</strong>
+                  <strong className={!hasHashEval ? "" : Number(globalEval.failuresAvoidedVsHash || 0) >= 0 ? "is-good" : "is-warn"}>{fmtFailures(globalEval.failuresAvoidedVsHash, hasHashEval)}</strong>
                 </div>
               </div>
             </section>
@@ -362,8 +364,11 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                         </div>
                       </div>
                       <div className="smart-node-list">
-                        {(activeSmart.nodes || []).map((node, idx) => (
-                          <div className={`smart-node-row ${node.circuitOpen ? "is-tripped" : idx === 0 ? "is-top" : ""}`} key={node.name}>
+                        {(activeSmart.nodes || []).map((node, idx) => {
+                          const isOffline = node.reason === "节点离线";
+                          const isDimmed = node.circuitOpen || isOffline;
+                          return (
+                          <div className={`smart-node-row ${isDimmed ? "is-tripped" : idx === 0 ? "is-top" : ""}`} key={node.name}>
                             <div className="smart-node-main">
                               <span className="smart-node-rank">{idx + 1}</span>
                               <div className="smart-node-copy">
@@ -379,14 +384,15 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
                               </div>
                             </div>
                             <div className="smart-node-score">
-                              <span className={`smart-reason-tag ${node.circuitOpen ? "is-tripped" : ""}`}>{node.circuitOpen ? `熔断 ${node.cooldownSec}s` : node.reason}</span>
+                              <span className={`smart-reason-tag ${isDimmed ? "is-tripped" : ""}`}>{node.circuitOpen ? `熔断 ${node.cooldownSec}s` : node.reason}</span>
                               <div className="smart-score-bar-wrap">
                                 <b>{Number(node.score || 0).toFixed(1)}</b>
                                 <i><u style={{ width: `${Math.min(100, Math.max(0, Number(node.score || 0)))}%` }} /></i>
                               </div>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </section>
 

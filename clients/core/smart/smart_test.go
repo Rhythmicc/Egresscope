@@ -438,3 +438,135 @@ func TestShadowEvaluationCounterfactualAndJSONL(t *testing.T) {
 		t.Fatalf("expected hashed site in JSONL record, got %q", last.SiteHash)
 	}
 }
+
+func TestOfflineNodesRankBelowLiveNodesInSelectAndSnapshot(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 19,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"DeadA", "DeadB", "LiveSlow"})
+	cands := []CandidateInput{
+		{Name: "DeadA", Alive: false, URLTestDelayMs: 0},
+		{Name: "DeadB", Alive: false, URLTestDelayMs: 0},
+		{Name: "LiveSlow", Alive: true, URLTestDelayMs: 450},
+	}
+
+	eng.SyncCandidates(group, cands)
+	snap := eng.Snapshot()
+	if len(snap.Groups) != 1 || len(snap.Groups[0].Nodes) != 3 {
+		t.Fatalf("unexpected snapshot shape: %+v", snap)
+	}
+	nodes := snap.Groups[0].Nodes
+	if nodes[0].Name != "LiveSlow" {
+		t.Fatalf("expected LiveSlow to rank #1 above dead nodes, got %+v", nodes)
+	}
+	for _, n := range nodes[1:] {
+		if n.Score > 5.0 || n.Reason != "节点离线" {
+			t.Fatalf("expected dead node score <= 5.0 and reason 节点离线, got %+v", n)
+		}
+	}
+
+	sels, _ := eng.SelectWithShadow(group, cands, RequestContext{Site: "example.com", Proto: "tcp", Now: now}, "")
+	if len(sels) == 0 || sels[0].Node != "LiveSlow" {
+		t.Fatalf("expected SelectWithShadow to pick LiveSlow ahead of dead nodes, got %+v", sels)
+	}
+}
+
+func TestUnobservedShadowBaselineDoesNotInflateSavings(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 5,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"NodeA", "NodeB"})
+	eng.RecordOutcome(Observation{
+		Group:       group,
+		Node:        "NodeA",
+		Site:        "example.com",
+		Proto:       "tcp",
+		DialMs:      90,
+		TTFBMs:      280,
+		Outcome:     OutcomeSuccess,
+		URLTestNode: "NodeB", // NodeB has zero real observations
+		HashNode:    "NodeB",
+		Timestamp:   now,
+	})
+
+	ev := eng.Snapshot().Evaluation
+	if ev.URLTestDisagreeRate != 100.0 {
+		t.Fatalf("expected 100%% disagree rate, got %.1f%%", ev.URLTestDisagreeRate)
+	}
+	if ev.BaselineCoverage != 0.0 {
+		t.Fatalf("expected 0%% baseline coverage, got %.1f%%", ev.BaselineCoverage)
+	}
+	if ev.URLTestEvalSamples != 0 || ev.HashEvalSamples != 0 {
+		t.Fatalf("expected 0 observed eval samples, got urlTest=%d hash=%d", ev.URLTestEvalSamples, ev.HashEvalSamples)
+	}
+	if ev.SavedVsURLTestMs != 0 || ev.FailuresAvoidedVsURLTest != 0 || ev.SavedVsHashMs != 0 || ev.FailuresAvoidedVsHash != 0 {
+		t.Fatalf("unobserved baseline must not fabricate savings/failures avoided: %+v", ev)
+	}
+	recs := eng.ExportTelemetry()
+	if len(recs) != 1 || recs[0].EstURLTestMs != 0 || recs[0].EstHashMs != 0 {
+		t.Fatalf("expected 0 est latencies for unobserved baseline in JSONL, got %+v", recs)
+	}
+}
+
+func TestHealthyUntestedNodesGetExplored(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 2026,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := []CandidateInput{
+		{Name: "Live1", Alive: true, URLTestDelayMs: 310},
+		{Name: "Live2", Alive: true, URLTestDelayMs: 330},
+		{Name: "Live3", Alive: true, URLTestDelayMs: 360},
+		{Name: "Live4", Alive: true, URLTestDelayMs: 390},
+		{Name: "Dead1", Alive: false, URLTestDelayMs: 0},
+		{Name: "Dead2", Alive: false, URLTestDelayMs: 0},
+	}
+	names := make([]string, len(cands))
+	for i, c := range cands {
+		names[i] = c.Name
+	}
+	eng.SyncGroup(group, names)
+
+	visited := make(map[string]int)
+	for i := 0; i < 24; i++ {
+		site := fmt.Sprintf("site-%d.example.com", i)
+		sels, shadow := eng.SelectWithShadow(group, cands, RequestContext{Site: site, Proto: "tcp", Now: now}, "")
+		if len(sels) == 0 {
+			t.Fatalf("empty selection at step %d", i)
+		}
+		pick := sels[0].Node
+		if pick == "Dead1" || pick == "Dead2" {
+			t.Fatalf("Smart picked offline node %q at step %d", pick, i)
+		}
+		visited[pick]++
+		eng.RecordOutcome(Observation{
+			Group:       group,
+			Node:        pick,
+			Site:        site,
+			Proto:       "tcp",
+			DialMs:      120,
+			TTFBMs:      320,
+			Outcome:     OutcomeSuccess,
+			URLTestNode: shadow.URLTestNode,
+			HashNode:    shadow.HashNode,
+			Timestamp:   now,
+		})
+	}
+	if len(visited) < 3 {
+		t.Fatalf("expected Smart to explore at least 3 distinct live nodes across 24 requests, got %+v", visited)
+	}
+}
