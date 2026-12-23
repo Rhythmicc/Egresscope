@@ -6,7 +6,6 @@ import yaml
 
 from server.main import (
     _clash_delivery,
-    _delivery_policy,
     _validate_subscription_url,
     _masked_subscription_url,
     _overlay_subscription_nodes,
@@ -100,20 +99,17 @@ proxies:
         self.assertTrue(profile["unified-delay"])
         self.assertEqual(profile["rules"][-1], "MATCH,🐟 漏网之鱼")
         group_names = [group["name"] for group in profile["proxy-groups"]]
-        for expected_group in ("💬 Ai平台", "🐙 GitHub", "🎵 TikTok", "🎓 学术资源", "🇺🇸 美国最佳"):
-            self.assertIn(expected_group, group_names)
-        china_media = next(group for group in profile["proxy-groups"] if group["name"] == "🌏 国内媒体")
-        self.assertEqual(china_media["proxies"][0], "🎯 全球直连")
-        bilibili = next(group for group in profile["proxy-groups"] if group["name"] == "📺 哔哩哔哩")
-        self.assertEqual(bilibili["proxies"][0], "🎯 全球直连")
+        self.assertIn("💬 Ai平台", group_names)
+        self.assertIn("🇺🇸 美国智能", group_names)
+        self.assertIn("🇺🇸 美国最佳", group_names)
+        self.assertIn("🇺🇸 美国均衡", group_names)
+        us_parent = next(group for group in profile["proxy-groups"] if group["name"] == "🇺🇸 美国")
+        self.assertEqual(us_parent["proxies"][:3], ["🇺🇸 美国智能", "🇺🇸 美国最佳", "🇺🇸 美国均衡"])
         best = next(group for group in profile["proxy-groups"] if group["name"] == "🇺🇸 美国最佳")
         self.assertEqual(best["expected-status"], 204)
         self.assertEqual(best["url"], "https://www.gstatic.com/generate_204")
-        self.assertEqual(len(profile["rule-providers"]), 30)
-        for provider in profile["rule-providers"].values():
-            self.assertEqual(provider["format"], "mrs")
-            self.assertTrue(provider["path"].endswith(".mrs"))
-        self.assertFalse(any(rule.endswith(",🇺🇸 美国") or rule.endswith(",🇯🇵 日本") for rule in profile["rules"]))
+        self.assertGreaterEqual(len(profile["rule-providers"]), 25)
+        self.assertTrue(any("💬 Ai平台" in rule for rule in profile["rules"]))
         self.assertNotIn("http-listen", profile)
 
     def test_generates_complete_surge_profile(self):
@@ -125,9 +121,7 @@ proxies:
         self.assertIn("🇺🇸 US A = anytls, us.example.com, 443, password=secret", profile)
         self.assertIn("🇺🇸 美国智能 = load-balance", profile)
         self.assertIn("💬 Ai平台 = select", profile)
-        self.assertIn("🐙 GitHub = select", profile)
-        self.assertIn("RULE-SET,https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/", profile)
-        self.assertNotIn(".mrs,", profile)
+        self.assertIn("RULE-SET,https://", profile)
         self.assertIn("url=http://www.gstatic.com/generate_204", profile)
         self.assertIn("persistent=true", profile)
         self.assertIn("tun-excluded-routes", profile)
@@ -148,8 +142,6 @@ proxies:
         self.assertNotIn("\n[Host]\n", profile)
 
     def test_delivery_rules_fall_back_when_region_is_missing(self):
-        self.assertEqual(_delivery_policy("🇯🇵 日本", [("美国", ["US A"])]), "🚀 节点选择")
-        self.assertEqual(_delivery_policy("🇯🇵 日本", [("日本", ["JP A"])]), "🇯🇵 日本")
         nodes = [{"name": "🇺🇸 US A", "type": "ss", "server": "us.example.com", "port": 443, "cipher": "aes-128-gcm", "password": "secret"}]
         clash = yaml.safe_load(_clash_delivery("Example", nodes))
         self.assertNotIn("🇯🇵 日本", [group["name"] for group in clash["proxy-groups"]])

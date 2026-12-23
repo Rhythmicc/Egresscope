@@ -1,6 +1,6 @@
 # Node 22's Debian image still publishes amd64, arm64 and arm/v7 variants. The
 # newer Alpine image used previously did not provide arm/v7.
-FROM node:22.17.1-bookworm-slim AS web
+FROM --platform=$BUILDPLATFORM node:22.17.1-bookworm-slim AS web
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -29,4 +29,4 @@ RUN useradd --system --uid 10001 --create-home egresscope && mkdir -p /data && c
 USER egresscope
 EXPOSE 2086
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2086/health/ready', timeout=3)"
-CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "2086", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
+CMD ["uvicorn", "server.main:app", "--host", "0.0.0.0", "--port", "2086", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1", "--no-access-log"]

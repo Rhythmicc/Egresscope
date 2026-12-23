@@ -1,22 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
+import { RefreshButton } from "@/components/motion/refresh-button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import {
   AppleLogo,
-  ArrowRight,
   CaretDown,
   CaretUp,
+  CheckCircle,
   ClockCounterClockwise,
   Desktop,
   GithubLogo,
   Globe,
   GoogleLogo,
+  ListBullets,
   MagnifyingGlass,
   OpenAiLogo,
   Plus,
+  Prohibit,
   ShieldCheck,
   SlidersHorizontal,
   TelegramLogo,
   WarningCircle,
   WindowsLogo,
+  X,
   XLogo,
   YoutubeLogo,
 } from "@phosphor-icons/react";
@@ -160,40 +165,135 @@ function TrafficLedger({ ledger, range, route, routeTotal, setRoute, order, setO
   };
   const attributedTraffic = ledger.summary?.traffic || 0;
   const reconciledTotal = Math.max(routeTotal || 0, attributedTraffic);
-  const unattributedTraffic = Math.max(0, reconciledTotal - attributedTraffic);
   const coverage = reconciledTotal ? attributedTraffic / reconciledTotal * 100 : 0;
   return <section className="proxy-ledger panel">
     <div className="proxy-ledger-head">
-      <div className="ledger-summary"><div className="ledger-primary"><h3>{route === "proxy" ? "代理流量明细" : "直连流量明细"}</h3><strong>{bytes(attributedTraffic)}</strong><b>明细 {coverage.toFixed(1)}%</b></div><div className="ledger-reconciliation"><span>出口总量 {bytes(reconciledTotal)}</span><span>系统与历史汇总 {bytes(unattributedTraffic)}</span><span>{ledger.summary?.groups ?? events.length} 个设备-目标组合 · {ledger.summary?.events || 0} 次连接</span></div></div>
-      <div className="ledger-controls"><div className="analysis-toggle"><button className={route==="proxy"?"active":""} onClick={()=>setRoute("proxy")}>代理出口</button><button className={route==="direct"?"active":""} onClick={()=>setRoute("direct")}>直连对照</button></div><div className="analysis-toggle"><button className={visibility==="significant"?"active":""} onClick={()=>setVisibility("significant")}>&ge; 1 MiB</button><button className={visibility==="all"?"active":""} onClick={()=>setVisibility("all")}>全部流量</button></div><div className="analysis-toggle"><button className={order==="traffic"?"active":""} onClick={()=>setOrder("traffic")}>流量优先</button><button className={order==="recent"?"active":""} onClick={()=>setOrder("recent")}>最近发生</button></div></div>
+      <div className="ledger-summary">
+        <div className="ledger-primary">
+          <h3>{route === "proxy" ? "代理流量明细" : "直连流量明细"}</h3>
+          <strong>{bytes(attributedTraffic)}</strong>
+          <b>{coverage.toFixed(1)}%</b>
+          <span className="ledger-count">{ledger.summary?.groups ?? events.length} 组 · {(ledger.summary?.events || 0).toLocaleString()} 连接</span>
+        </div>
+      </div>
+      <div className="ledger-controls">
+        <div className="analysis-toggle"><button className={route==="proxy"?"active":""} onClick={()=>setRoute("proxy")}>代理</button><button className={route==="direct"?"active":""} onClick={()=>setRoute("direct")}>直连</button></div>
+        <div className="analysis-toggle"><button className={visibility==="significant"?"active":""} onClick={()=>setVisibility("significant")}>&ge; 1M</button><button className={visibility==="all"?"active":""} onClick={()=>setVisibility("all")}>全部</button></div>
+        <div className="analysis-toggle"><button className={order==="traffic"?"active":""} onClick={()=>setOrder("traffic")}>流量</button><button className={order==="recent"?"active":""} onClick={()=>setOrder("recent")}>最近</button></div>
+      </div>
     </div>
-    <div className="ledger-search"><MagnifyingGlass/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="搜索设备、目标、规则、策略或节点"/></div>
-    <div className="ledger-table-wrap"><div className="ledger-table-head"><span>流量</span><span>时间 / 设备</span><span>访问目标</span><span>命中规则</span><span>策略与出口节点</span><span>调整</span></div>
-      <div className="ledger-event-list">{events.length ? events.map(event=><div className={`ledger-group-block ${expanded===event.id?"is-expanded":""}`} key={event.id}><article className={`ledger-event route-${event.route}`}>
-        <div className="ledger-traffic"><strong>{bytes(event.traffic)}</strong><span>↓ {bytes(event.download)} · ↑ {bytes(event.upload)}</span></div>
-        <div className="ledger-origin"><time>{connectionTime(event.lastSeenAt || event.startedAt)}</time><span><Desktop/>{event.device}</span><small>{event.activeConnections?`${event.activeConnections} 个进行中 · 共 ${event.connectionCount} 次连接`:`${event.connectionCount} 次连接 · 跨度 ${connectionDuration(event.spanSeconds || event.durationSeconds)}`}</small></div>
-        <div className="ledger-target"><strong>{event.host || event.destinationIP}</strong><span>{event.service} · {event.destinationIP}:{event.destinationPort}</span></div>
-        <div className="ledger-rule"><strong>{event.rule}</strong><span>{event.ruleVariants>1?`共 ${event.ruleVariants} 种命中规则`:event.ruleSourceLabel || "规则"}</span></div>
-        <div className="ledger-exit"><span className={`route-badge ${event.route}`}>{event.route==="direct"?"DIRECT":"PROXY"}</span><strong>{event.policy || "未识别策略"}</strong>{event.route==="proxy"&&<><ArrowRight/><span title={event.node}>{event.node || "节点未知"}{event.pathVariants>1?` · 共 ${event.pathVariants} 条路径`:""}</span></>}</div>
-        <div className="ledger-action"><button className="ledger-detail-button" onClick={()=>toggleDetails(event)} title="查看原始连接">{expanded===event.id?<CaretUp/>:<CaretDown/>}<span>明细</span></button>{canManage?<button onClick={()=>onAddRule(event)}><Plus/><span>改规则</span></button>:null}</div>
-      </article>{expanded===event.id&&<div className="ledger-member-list">{groupDetails[event.id]?.loading?<div className="ledger-member-empty">正在加载连接明细</div>:groupDetails[event.id]?.error?<div className="ledger-member-empty">{groupDetails[event.id].error}</div>:(groupDetails[event.id]?.events||[]).length?<><div className="ledger-member-head"><span>发生时间</span><span>流量</span><span>命中规则</span><span>代理路径</span></div>{groupDetails[event.id].events.map(member=><div className="ledger-member" key={member.id}><time>{connectionTime(member.startedAt)}</time><strong>{bytes(member.traffic)}</strong><span>{member.rule}</span><span>{member.policy}{member.route==="proxy"&&member.node?` → ${member.node}`:""}</span></div>)}</>:<div className="ledger-member-empty">没有找到原始连接</div>}</div>}</div>) : <div className="ledger-empty">当前筛选条件下没有可追溯的流量事件</div>}</div>
+    <div className="ledger-search"><MagnifyingGlass/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="搜索设备、域名、规则或出口节点"/>{query && <button type="button" className="ledger-search-clear" aria-label="清除搜索" onClick={()=>setQuery("")}><X /></button>}</div>
+    <div className="ledger-table-wrap">
+      <div className="ledger-table-head"><span>流量</span><span>访问目标</span><span className="ledger-col-origin">设备与时间</span><span>规则与出口</span><span>操作</span></div>
+      <div className="ledger-event-list">{events.length ? events.map(event => {
+        const exitLabel = event.route === "direct" ? "DIRECT" : (event.node || event.policy || "PROXY");
+        const exitTitle = event.route === "direct" ? "DIRECT" : [event.policy, event.node].filter(Boolean).join(" → ");
+        return <div className={`ledger-group-block ${expanded===event.id?"is-expanded":""}`} key={event.id}><article className={`ledger-event route-${event.route}`}>
+          <div className="ledger-traffic">
+            <strong>{bytes(event.traffic)}</strong>
+            <span>↓ {bytes(event.download)} · ↑ {bytes(event.upload)}</span>
+          </div>
+          <div className="ledger-target">
+            <strong title={event.host || event.destinationIP}>{event.host || event.destinationIP}</strong>
+            <span className="ledger-target-sub">{event.service}{event.destinationIP ? ` · ${event.destinationIP}${event.destinationPort ? `:${event.destinationPort}` : ""}` : ""}</span>
+          </div>
+          <div className="ledger-origin">
+            <span className="ledger-device-chip"><Desktop />{event.device}</span>
+            <span className="ledger-origin-sub">{event.connectionCount} 次 · <time>{connectionTime(event.lastSeenAt || event.startedAt)}</time></span>
+          </div>
+          <div className="ledger-route-cell">
+            <strong className={event.ruleSource === "fallback" ? "is-fallback" : ""} title={event.rule}>{event.rule}</strong>
+            <div className="ledger-exit-line" title={exitTitle}>
+              <span className={`route-dot ${event.route}`} />
+              <span>{exitLabel}</span>
+            </div>
+          </div>
+          <div className="ledger-action">
+            <button type="button" className="ledger-detail-button" onClick={()=>toggleDetails(event)} title="查看原始连接" aria-label="查看明细" aria-expanded={expanded===event.id}>{expanded===event.id?<CaretUp/>:<CaretDown/>}</button>
+            {canManage ? <button type="button" className="ledger-rule-button" onClick={()=>onAddRule(event)} title="为此目标创建分流规则"><Plus/><span>规则</span></button> : null}
+          </div>
+        </article>{expanded===event.id&&<div className="ledger-member-list">{groupDetails[event.id]?.loading?<div className="ledger-member-empty">正在加载连接明细</div>:groupDetails[event.id]?.error?<div className="ledger-member-empty">{groupDetails[event.id].error}</div>:(groupDetails[event.id]?.events||[]).length?<><div className="ledger-member-head"><span>发生时间</span><span>流量</span><span>命中规则</span><span>代理路径</span></div>{groupDetails[event.id].events.map(member=><div className="ledger-member" key={member.id}><time>{connectionTime(member.startedAt)}</time><strong>{bytes(member.traffic)}</strong><span>{member.rule}</span><span title={`${member.policy}${member.route==="proxy"&&member.node?` → ${member.node}`:""}`}>{member.policy}{member.route==="proxy"&&member.node?` → ${member.node}`:""}</span></div>)}</>:<div className="ledger-member-empty">没有找到原始连接</div>}</div>}</div>;
+      }) : <div className="ledger-empty">当前筛选条件下没有可追溯的流量事件</div>}</div>
     </div>
   </section>;
 }
 
 const anomalyDecision = decision => ({ block:"阻断", direct:"改走直连", alert:"仅提醒" }[decision] || "仅提醒");
-const anomalyStatus = status => ({ analyzing:"分析中", alerted:"待处理", executed:"已处置", skipped:"已跳过", failed:"失败" }[status] || status);
+const anomalyStatus = status => ({ analyzing:"分析中", alerted:"待处理", executed:"已处置", skipped:"已忽略", failed:"失败" }[status] || status);
 
-function AnomalyGuard({ data, canManage, onEdit }) {
-  const latest = data.actions?.[0];
+function AnomalyGuard({ data, canManage, onEdit, onOpenHistory, onResolve, resolvingId }) {
+  const actions = data.actions || [];
+  const pendingActions = actions.filter(item => item.status === "alerted");
+  const focus = pendingActions[0] || actions[0];
   const settings = data.settings || {};
-  return <section className={`anomaly-guard panel ${settings.autonomous ? "is-armed" : ""}`}>
-    <div className="anomaly-identity"><span className="anomaly-icon"><ShieldCheck weight="fill" /></span><div><h3>异常守卫</h3><strong>{settings.enabled ? settings.autonomous ? "自动处置已启用" : "监测中 · 等待确认" : "已暂停"}</strong></div></div>
-    <div className="anomaly-threshold"><span>{Math.round((settings.windowSeconds || 300) / 60)} 分钟同目标阈值</span><strong>{bytes(settings.thresholdBytes || 0)}</strong></div>
-    <div className="anomaly-policy"><span>处置方式</span><strong>{settings.actionPolicy === "ai" ? `${data.ai?.providerLabel || "AI"} 决策` : anomalyDecision(settings.actionPolicy)}</strong></div>
-    <div className="anomaly-latest">{latest ? <><span className={`anomaly-state ${latest.status}`}>{anomalyStatus(latest.status)}</span><strong>{latest.device} · {latest.host || latest.destinationIP}</strong><small>{bytes(latest.traffic)} · {anomalyDecision(latest.decision)}</small></> : <strong>尚未发现高流量连接</strong>}</div>
-    {canManage && <button className="anomaly-settings-button" onClick={onEdit}><SlidersHorizontal />设置</button>}
+  const modeLabel = !settings.enabled ? "已暂停" : settings.autonomous ? "自动处置" : "仅监测";
+  const modeClass = !settings.enabled ? "is-paused" : settings.autonomous ? "is-armed" : "is-monitor";
+  const policyText = settings.actionPolicy === "ai" ? `${data.ai?.providerLabel || "AI"} 决策` : anomalyDecision(settings.actionPolicy);
+  const busy = focus && resolvingId === focus.id;
+  return <section className={`anomaly-guard panel ${modeClass}`}>
+    <div className="anomaly-identity">
+      <span className="anomaly-icon"><ShieldCheck weight="fill" /></span>
+      <h3>异常守卫</h3>
+      <span className={`anomaly-mode-pill ${modeClass}`}><i />{modeLabel}</span>
+      <span className="anomaly-meta">{Math.round((settings.windowSeconds || 300) / 60)}m ≥ {bytes(settings.thresholdBytes || 0)} · {policyText}</span>
+    </div>
+    <div className="anomaly-latest">
+      {focus ? <>
+        <button type="button" className="anomaly-latest-trigger" onClick={onOpenHistory} title={focus.reason || ""}>
+          <span className={`anomaly-state ${focus.status}`}>{focus.status === "alerted" && pendingActions.length > 1 ? `待处理 ${pendingActions.length}` : anomalyStatus(focus.status)}</span>
+          <strong>{focus.host || focus.destinationIP}</strong>
+          <small>{focus.device} · {bytes(focus.traffic)}{focus.ruleContent ? ` · ${focus.ruleContent.split(",").at(-1)}` : ""}</small>
+        </button>
+        {canManage && focus.status === "alerted" && <div className="anomaly-quick-actions">
+          <button type="button" className="anomaly-act direct" disabled={Boolean(busy)} onClick={() => onResolve(focus, "direct")}>改直连</button>
+          <button type="button" className="anomaly-act block" disabled={Boolean(busy)} onClick={() => onResolve(focus, "block")}>阻断</button>
+          <button type="button" className="anomaly-act dismiss" disabled={Boolean(busy)} onClick={() => onResolve(focus, "dismiss")}>忽略</button>
+        </div>}
+      </> : <span className="anomaly-empty-copy">暂无高流量异常</span>}
+    </div>
+    <div className="anomaly-bar-actions">
+      <button type="button" className="anomaly-settings-button" onClick={onOpenHistory} title="查看异常处置记录"><ListBullets /><span>记录{actions.length ? ` ${actions.length}` : ""}</span></button>
+      {canManage && <button type="button" className="anomaly-settings-button" onClick={onEdit} title="异常守卫设置"><SlidersHorizontal /><span>设置</span></button>}
+    </div>
   </section>;
+}
+
+function AnomalyHistoryModal({ open, onClose, actions, canManage, onResolve, resolvingId }) {
+  if (!open) return null;
+  return <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="user-modal anomaly-history-modal" role="dialog" aria-modal="true" aria-labelledby="anomaly-history-title" onMouseDown={event => event.stopPropagation()}>
+      <div className="modal-heading">
+        <div><span className="eyebrow">异常守卫</span><h3 id="anomaly-history-title">处置记录</h3></div>
+        <button type="button" aria-label="关闭异常记录" onClick={onClose}><X /></button>
+      </div>
+      {actions?.length ? <div className="anomaly-history-list">
+        {actions.map(item => {
+          const busy = resolvingId === item.id;
+          const actionable = canManage && (item.status === "alerted" || item.status === "failed");
+          return <article className="anomaly-history-row" key={item.id}>
+            <div className="anomaly-history-head">
+              <span className={`anomaly-state ${item.status}`}>{anomalyStatus(item.status)}</span>
+              <strong>{item.host || item.destinationIP}</strong>
+              <span className="anomaly-history-traffic">{bytes(item.traffic)}</span>
+              <time>{connectionTime(item.createdAt)}</time>
+            </div>
+            <div className="anomaly-history-meta">
+              <span>{item.device}</span>
+              {item.rule && <span>命中：{item.rule}</span>}
+              {item.ruleContent && <code>{item.ruleContent}</code>}
+            </div>
+            {item.reason && <p className="anomaly-history-reason">{item.reason}</p>}
+            {item.error && <p className="anomaly-history-error">{item.error}</p>}
+            {actionable && <div className="anomaly-history-actions">
+              <button type="button" className="anomaly-act direct" disabled={busy} onClick={() => onResolve(item, "direct")}><CheckCircle />改走直连</button>
+              <button type="button" className="anomaly-act block" disabled={busy} onClick={() => onResolve(item, "block")}><Prohibit />阻断目标</button>
+              <button type="button" className="anomaly-act dismiss" disabled={busy} onClick={() => onResolve(item, "dismiss")}>忽略</button>
+            </div>}
+          </article>;
+        })}
+      </div> : <div className="ledger-empty">暂无异常处置记录</div>}
+    </div>
+  </div>;
 }
 
 function AnomalySettingsModal({ editor, setEditor, onSave }) {
@@ -204,7 +304,7 @@ function AnomalySettingsModal({ editor, setEditor, onSave }) {
     <div className="modal-fields"><label>同目标 5 分钟累计阈值（GiB）<input type="number" min="0.1" max="10240" step="0.1" value={editor.thresholdGiB} onChange={event=>setEditor({...editor,thresholdGiB:Number(event.target.value)})}/></label><label>决策方式<select value={editor.actionPolicy} onChange={event=>setEditor({...editor,actionPolicy:event.target.value})}><option value="ai">由 AI 判断</option><option value="alert">仅提醒</option><option value="direct">改走直连</option><option value="block">阻断目标</option></select></label></div>
     <label>同一目标冷却期（分钟）<input type="number" min="5" max="10080" value={editor.cooldownMinutes} onChange={event=>setEditor({...editor,cooldownMinutes:Number(event.target.value)})}/></label>
     <label>保护目标<input value={editor.protectedText} onChange={event=>setEditor({...editor,protectedText:event.target.value})} placeholder="router.local, example.internal"/><small>内网、回环和链路本地地址始终受到保护；此处可追加域名或 IP。</small></label>
-    {editor.autonomous && <div className="anomaly-warning"><WarningCircle/>AI 只能在阻断、改走直连、仅提醒中选择；执行时终止该设备到同一目标的全部活动连接。</div>}
+    {editor.autonomous && <div className="anomaly-warning"><WarningCircle/>开启自动执行且使用 AI 判断时，达到阈值将自动在「改走直连」与「阻断目标」间决策并终止当前连接；若需人工审核，请关闭自动执行或选「仅提醒」。</div>}
     {editor.error && <div className="inline-message is-error">{editor.error}</div>}
     <button className="primary-button modal-submit" disabled={editor.busy}>{editor.busy?"正在保存":"保存守卫策略"}</button>
   </form></div>;
@@ -230,6 +330,8 @@ export function AuditPage({ data, canManage = false }) {
   const [quickRule, setQuickRule] = useState(null);
   const [anomalies, setAnomalies] = useState(DEMO_MODE ? DEMO_ANOMALIES : { actions:[], settings:{}, ai:{} });
   const [anomalyEditor, setAnomalyEditor] = useState(null);
+  const [anomalyHistoryOpen, setAnomalyHistoryOpen] = useState(false);
+  const [resolvingAnomalyId, setResolvingAnomalyId] = useState(null);
   const load = async () => {
     setLoading(true);
     try {
@@ -287,6 +389,31 @@ export function AuditPage({ data, canManage = false }) {
     try { const result=DEMO_MODE?{settings:payload}:await api.updateTrafficAnomalySettings(payload); setAnomalies(current=>({...current,settings:result.settings}));setAnomalyEditor(null);setMessage("异常守卫设置已更新"); }
     catch(error){setAnomalyEditor({...editor,busy:false,error:error.message});}
   };
+  const resolveAnomaly = async (item, decision) => {
+    setResolvingAnomalyId(item.id); setMessage("");
+    try {
+      const target = item.host || item.destinationIP || "该目标";
+      if (DEMO_MODE) {
+        const updated = {
+          ...item,
+          status: decision === "dismiss" ? "skipped" : "executed",
+          decision: decision === "dismiss" ? item.decision : decision,
+          ruleContent: decision === "direct" ? `DOMAIN,${target},DIRECT` : decision === "block" ? `DOMAIN,${target},REJECT` : "",
+        };
+        setAnomalies(current => ({ ...current, actions: (current.actions || []).map(row => row.id === item.id ? updated : row) }));
+      } else {
+        const result = await api.resolveTrafficAnomaly(item.id, decision);
+        if (result?.action) {
+          setAnomalies(current => ({ ...current, actions: (current.actions || []).map(row => row.id === item.id ? result.action : row) }));
+        }
+      }
+      setMessage(decision === "dismiss" ? `已忽略异常记录：${target}` : `已执行${decision === "direct" ? "改走直连" : "阻断目标"}并应用规则：${target}`);
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setResolvingAnomalyId(null);
+    }
+  };
   const items = analysis.items || [];
   const totals = analysis.totals || ANALYSIS_DEMO.totals;
   const proxyTotal = totals.proxy ?? items.reduce((sum, item) => sum + item.traffic, 0);
@@ -303,19 +430,46 @@ export function AuditPage({ data, canManage = false }) {
   const historySource = historyPeriod === "month" ? (history.months || []).slice(0, 13) : (history.years || []).slice(0, 8);
   const historyChart = [...historySource].reverse().map(item => ({ ...item, time: historyPeriod === "month" ? item.period : item.label }));
   return <div className="page-content traffic-analysis-page">
-    {message && <div className="inline-message is-error"><WarningCircle />{message}</div>}
-    <div className="analysis-toolbar"><div className="range-tabs">{DASHBOARD_RANGES.map(([id,label])=><button className={rangeKey===id?"active":""} key={id} onClick={()=>setRangeKey(id)}>{label}</button>)}</div><select value={device} onChange={event=>setDevice(event.target.value)}><option value="">全部设备</option>{data.devices.map(item=><option key={item.ip} value={item.ip}>{item.name} · {item.ip}</option>)}</select><button className="refresh-analysis" onClick={load}><ClockCounterClockwise />{loading ? "加载中" : "刷新"}</button></div>
-    <section className="traffic-composition panel"><div className="composition-total"><span>总流量</span><strong>{bytes(totalTraffic)}</strong></div><div className="composition-ring" style={{"--proxy-share":`${proxyPercent * 3.6}deg`,"--classified-share":`${(proxyPercent + directPercent) * 3.6}deg`}}><i /></div><div className="composition-metric proxy"><span><i />代理流量</span><strong>{bytes(proxyTotal)}</strong><b>{proxyPercent.toFixed(1)}%</b><em>下载 {bytes(totals.proxyDown ?? 0)} · 上传 {bytes(totals.proxyUp ?? 0)}</em></div><div className="composition-metric direct"><span><i />直连流量</span><strong>{bytes(directTotal)}</strong><b>{directPercent.toFixed(1)}%</b></div><div className="composition-metric unknown"><span><i />未归类</span><strong>{bytes(unknownTotal)}</strong><b>{unknownPercent.toFixed(1)}%</b></div><div className="composition-devices"><span>代理设备</span><strong>{totals.proxyDevices ?? (attributionDevices.length || data.devices.length)} 台</strong></div></section>
-    <AnomalyGuard data={anomalies} canManage={canManage} onEdit={editAnomalies}/>
+    {message && <div className="inline-message"><span>{message}</span><button type="button" className="inline-message-close" aria-label="关闭提示" onClick={() => setMessage("")}><X /></button></div>}
+    <div className="analysis-toolbar">
+      <Tabs value={rangeKey} onValueChange={setRangeKey} variant="segment" className="beui-tabs-host">
+        <TabsList className="max-w-full">
+          {DASHBOARD_RANGES.map(([id, label]) => (
+            <TabsTrigger key={id} value={id} className="px-3 py-1.5 text-xs font-medium whitespace-nowrap">
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+      <select value={device} onChange={event => setDevice(event.target.value)}><option value="">全部设备</option>{data.devices.map(item => <option key={item.ip} value={item.ip}>{item.name} · {item.ip}</option>)}</select>
+      <RefreshButton
+        onRefresh={load}
+        disabled={loading}
+        labels={{ refresh: "刷新", refreshing: "加载中", updated: "已更新" }}
+        className="h-9 shrink-0 rounded-lg px-3 text-xs font-medium"
+      />
+    </div>
+    <section className="traffic-composition panel">
+      <div className="composition-total">
+        <div className="composition-ring" style={{"--proxy-share":`${proxyPercent * 3.6}deg`,"--classified-share":`${(proxyPercent + directPercent) * 3.6}deg`}}><i /></div>
+        <div><span>总流量</span><strong>{bytes(totalTraffic)}</strong></div>
+      </div>
+      <div className="composition-metric proxy"><span><i />代理流量<b>{proxyPercent.toFixed(1)}%</b></span><strong>{bytes(proxyTotal)}</strong><em>↓ {bytes(totals.proxyDown ?? 0)} · ↑ {bytes(totals.proxyUp ?? 0)}</em></div>
+      <div className="composition-metric direct"><span><i />直连流量<b>{directPercent.toFixed(1)}%</b></span><strong>{bytes(directTotal)}</strong></div>
+      <div className="composition-metric unknown"><span><i />未归类<b>{unknownPercent.toFixed(1)}%</b></span><strong>{bytes(unknownTotal)}</strong></div>
+      <div className="composition-devices"><span>代理设备</span><strong>{totals.proxyDevices ?? (attributionDevices.length || data.devices.length)} 台</strong></div>
+    </section>
+    <AnomalyGuard data={anomalies} canManage={canManage} onEdit={editAnomalies} onOpenHistory={() => setAnomalyHistoryOpen(true)} onResolve={resolveAnomaly} resolvingId={resolvingAnomalyId} />
     <div className="traffic-analysis-workspace">
       <TrafficLedger ledger={ledger} range={rangeKey} route={ledgerRoute} routeTotal={ledgerRoute === "proxy" ? proxyTotal : directTotal} setRoute={setLedgerRoute} order={ledgerOrder} setOrder={setLedgerOrder} visibility={ledgerVisibility} setVisibility={setLedgerVisibility} query={ledgerQuery} setQuery={setLedgerQuery} canManage={canManage} onAddRule={openQuickRule}/>
       <div className="analysis-workspace">
-        <section className="service-ranking panel"><div className="compact-panel-head"><h3><span className="wide-card-title">代理服务 / 目标排行</span><span className="tablet-card-title">服务排行</span></h3><div className="analysis-toggle"><button className={groupBy==="service"?"active":""} onClick={()=>setGroupBy("service")}>服务</button><button className={groupBy==="target"?"active":""} onClick={()=>setGroupBy("target")}>目标</button></div></div><div className="ranking-columns"><div className="ranking-list">{items.slice(0,7).map((item,index)=><button className={selectedItem?.id===item.id?"selected":""} key={item.id} onClick={()=>setSelectedService(item.service || item.name)}><b>{index+1}</b><ServiceIcon type={item.icon}/><span><strong>{serviceDisplayName(item.name)}</strong><em>{item.details?.length || 0} 个主机</em></span><span className="ranking-value"><strong>{bytes(item.traffic)}</strong><em>{item.percent}%</em></span></button>)}</div><div className="host-ranking"><h4>{serviceDisplayName(selectedItem?.name || "服务")} 相关主机</h4>{(selectedItem?.details || []).slice(0,6).map(detail=><div key={detail.host}><code>{detail.host}</code><strong>{bytes(detail.up + detail.down)}</strong></div>)}<div className="host-total"><span>合计</span><strong>{bytes(selectedItem?.traffic || 0)}</strong></div></div></div></section>
-        <section className="device-attribution panel"><div className="compact-panel-head"><h3><span className="wide-card-title">{attribution.service || selectedItem?.name || "服务"} · 来源设备用量</span><span className="tablet-card-title">设备用量</span></h3><div className="analysis-toggle">{[["hour","按小时","时"],["day","按天","天"],["month","按月","月"]].map(([id,label,compactLabel])=><button key={id} className={attributionPeriod===id?"active":""} onClick={()=>setAttributionPeriod(id)}><span className="wide-period-label">{label}</span><span className="tablet-period-label">{compactLabel}</span></button>)}</div></div><div className="attribution-body"><div className="attribution-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={attributionChart} margin={{top:12,right:4,left:-10,bottom:0}}><CartesianGrid stroke="var(--grid)" vertical={false}/><XAxis dataKey="time" tickLine={false} axisLine={false} fontSize={11}/><YAxis tickFormatter={bytes} tickLine={false} axisLine={false} fontSize={11} width={58}/><Tooltip content={<UsageTooltip/>}/>{attributionDevices.map((entry,index)=><Bar key={entry.ip} dataKey={entry.ip} name={entry.name} stackId="usage" fill={DEVICE_COLORS[index%DEVICE_COLORS.length]} isAnimationActive={false}/>)}</BarChart></ResponsiveContainer></div><div className="device-usage-table"><div className="device-usage-head"><span>设备</span><span>IP 地址</span><span>累计</span><span>占比</span></div>{attributionDevices.map((entry,index)=><div className="device-usage-row" key={entry.ip}><span><i style={{background:DEVICE_COLORS[index%DEVICE_COLORS.length]}}/>{entry.name}</span><code>{entry.ip}</code><strong>{bytes(entry.traffic)}</strong><b>{entry.percent}%</b></div>)}<div className="device-usage-total"><span>合计</span><strong>{bytes(attributionDevices.reduce((sum,item)=>sum+item.traffic,0))}</strong><b>100%</b></div></div></div></section>
+        <section className="service-ranking panel"><div className="compact-panel-head"><h3><span className="wide-card-title">代理服务 / 目标排行</span><span className="tablet-card-title">服务排行</span></h3><div className="analysis-toggle"><button className={groupBy==="service"?"active":""} onClick={()=>setGroupBy("service")}>服务</button><button className={groupBy==="target"?"active":""} onClick={()=>setGroupBy("target")}>目标</button></div></div><div className="ranking-columns"><div className="ranking-list">{items.slice(0,20).map((item,index)=><button className={selectedItem?.id===item.id?"selected":""} key={item.id} onClick={()=>setSelectedService(item.service || item.name)}><b>{index+1}</b><ServiceIcon type={item.icon}/><span><strong>{serviceDisplayName(item.name)}</strong><em>{item.details?.length || 0} 个主机</em></span><span className="ranking-value"><strong>{bytes(item.traffic)}</strong><em>{item.percent}%</em></span></button>)}</div><div className="host-ranking"><h4>{serviceDisplayName(selectedItem?.name || "服务")} 相关主机</h4>{(selectedItem?.details || []).slice(0,20).map(detail=><div key={detail.host}><code title={detail.host}>{detail.host}</code><strong>{bytes(detail.up + detail.down)}</strong></div>)}<div className="host-total"><span>合计</span><strong>{bytes(selectedItem?.traffic || 0)}</strong></div></div></div></section>
+        <section className="device-attribution panel"><div className="compact-panel-head"><h3><span className="wide-card-title">{attribution.service || selectedItem?.name || "服务"} · 来源设备</span><span className="tablet-card-title">设备用量</span></h3><div className="analysis-toggle">{[["hour","按小时","时"],["day","按天","天"],["month","按月","月"]].map(([id,label,compactLabel])=><button key={id} className={attributionPeriod===id?"active":""} onClick={()=>setAttributionPeriod(id)}><span className="wide-period-label">{label}</span><span className="tablet-period-label">{compactLabel}</span></button>)}</div></div><div className="attribution-body"><div className="attribution-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={attributionChart} margin={{top:10,right:10,left:4,bottom:4}}><CartesianGrid stroke="var(--grid)" vertical={false}/><XAxis dataKey="time" tickLine={false} axisLine={false} fontSize={11} height={24} tickMargin={6}/><YAxis tickFormatter={bytes} tickLine={false} axisLine={false} fontSize={11} width={54} tickMargin={4}/><Tooltip content={<UsageTooltip/>}/>{attributionDevices.map((entry,index)=><Bar key={entry.ip} dataKey={entry.ip} name={entry.name} stackId="usage" fill={DEVICE_COLORS[index%DEVICE_COLORS.length]} isAnimationActive={false}/>)}</BarChart></ResponsiveContainer></div><div className="device-usage-table"><div className="device-usage-head"><span>设备</span><span>累计</span><span>占比</span></div>{attributionDevices.map((entry,index)=><div className="device-usage-row" key={entry.ip}><span className="device-usage-identity"><i style={{background:DEVICE_COLORS[index%DEVICE_COLORS.length]}}/><span><strong title={entry.name}>{entry.name}</strong>{entry.ip && entry.ip !== entry.name && <code>{entry.ip}</code>}</span></span><strong>{bytes(entry.traffic)}</strong><b>{entry.percent}%</b></div>)}<div className="device-usage-total"><span>合计</span><strong>{bytes(attributionDevices.reduce((sum,item)=>sum+item.traffic,0))}</strong><b>100%</b></div></div></div></section>
       </div>
-      <section className="proxy-history panel"><div className="compact-panel-head"><h3><span className="wide-card-title">代理流量历史用量</span><span className="tablet-card-title">历史用量</span></h3><div className="analysis-toggle"><button className={historyPeriod==="month"?"active":""} onClick={()=>setHistoryPeriod("month")}>月度</button><button className={historyPeriod==="year"?"active":""} onClick={()=>setHistoryPeriod("year")}>年度</button></div></div><div className="history-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={historyChart} margin={{top:24,right:12,left:4,bottom:0}}><CartesianGrid stroke="var(--grid)" vertical={false}/><XAxis dataKey="time" tickLine={false} axisLine={false} fontSize={11}/><YAxis tickFormatter={bytes} tickLine={false} axisLine={false} fontSize={11} width={60}/><Tooltip content={<UsageTooltip/>}/><Bar dataKey="down" name="下载" stackId="history" fill="#3f7df0" isAnimationActive={false}/><Bar dataKey="up" name="上传" stackId="history" fill="#a76aeb" radius={[3,3,0,0]} isAnimationActive={false}/></BarChart></ResponsiveContainer></div></section>
+      <section className="proxy-history panel"><div className="compact-panel-head"><h3><span className="wide-card-title">代理流量历史用量</span><span className="tablet-card-title">历史用量</span></h3><div className="history-head-right"><span className="history-legend"><i className="down" />下载<i className="up" />上传</span><div className="analysis-toggle"><button className={historyPeriod==="month"?"active":""} onClick={()=>setHistoryPeriod("month")}>月度</button><button className={historyPeriod==="year"?"active":""} onClick={()=>setHistoryPeriod("year")}>年度</button></div></div></div><div className="history-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={historyChart} margin={{top:10,right:12,left:6,bottom:8}}><CartesianGrid stroke="var(--grid)" vertical={false}/><XAxis dataKey="time" tickLine={false} axisLine={false} fontSize={11} height={26} tickMargin={6}/><YAxis tickFormatter={bytes} tickLine={false} axisLine={false} fontSize={11} width={58} tickMargin={4}/><Tooltip content={<UsageTooltip/>}/><Bar dataKey="down" name="下载" stackId="history" fill="#006FEE" isAnimationActive={false}/><Bar dataKey="up" name="上传" stackId="history" fill="#7828C8" radius={[3,3,0,0]} isAnimationActive={false}/></BarChart></ResponsiveContainer></div></section>
     </div>
     <QuickRuleModal editor={quickRule} setEditor={setQuickRule} onSave={saveQuickRule} contextLabel="流量追踪"/>
+    <AnomalyHistoryModal open={anomalyHistoryOpen} onClose={() => setAnomalyHistoryOpen(false)} actions={anomalies.actions || []} canManage={canManage} onResolve={resolveAnomaly} resolvingId={resolvingAnomalyId} />
     <AnomalySettingsModal editor={anomalyEditor} setEditor={setAnomalyEditor} onSave={saveAnomalies}/>
   </div>;
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 import gzip
 import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,26 @@ COUNTRY_CODES: dict[str, str] = {
     "IE": "爱尔兰",
     "ID": "印度尼西亚",
     "AE": "阿联酋",
+    "PL": "波兰",
+    "CH": "瑞士",
+    "AT": "奥地利",
+    "CZ": "捷克",
+    "SE": "瑞典",
+    "FI": "芬兰",
+    "DK": "丹麦",
+    "NO": "挪威",
+    "BE": "比利时",
+    "PT": "葡萄牙",
+    "RO": "罗马尼亚",
+    "UA": "乌克兰",
+    "MX": "墨西哥",
+    "AR": "阿根廷",
+    "CL": "智利",
+    "ZA": "南非",
+    "IL": "以色列",
+    "QA": "卡塔尔",
+    "BG": "保加利亚",
+    "HU": "匈牙利",
 }
 
 # 中文国家名 → 国旗 emoji，由 ISO 码按区域指示符推导，避免手写 25 份旗面。
@@ -53,7 +74,7 @@ COUNTRY_FLAGS: dict[str, str] = {chinese: _country_flag(iso) for iso, chinese in
 COUNTRY_FLAGS["台湾"] = "🇨🇳"
 
 # 英文全称国家名 → 中文（在线服务可能返回完整英文名；ISO 码走 COUNTRY_CODES）。
-_ENGLISH_COUNTRY: dict[str, str] = {
+ENGLISH_COUNTRY_NAMES: dict[str, str] = {
     "united states": "美国",
     "united kingdom": "英国",
     "hong kong": "香港",
@@ -80,6 +101,27 @@ _ENGLISH_COUNTRY: dict[str, str] = {
     "ireland": "爱尔兰",
     "indonesia": "印度尼西亚",
     "united arab emirates": "阿联酋",
+    "poland": "波兰",
+    "switzerland": "瑞士",
+    "austria": "奥地利",
+    "czech republic": "捷克",
+    "czechia": "捷克",
+    "sweden": "瑞典",
+    "finland": "芬兰",
+    "denmark": "丹麦",
+    "norway": "挪威",
+    "belgium": "比利时",
+    "portugal": "葡萄牙",
+    "romania": "罗马尼亚",
+    "ukraine": "乌克兰",
+    "mexico": "墨西哥",
+    "argentina": "阿根廷",
+    "chile": "智利",
+    "south africa": "南非",
+    "israel": "以色列",
+    "qatar": "卡塔尔",
+    "bulgaria": "保加利亚",
+    "hungary": "匈牙利",
 }
 
 
@@ -94,7 +136,170 @@ def normalize_country(value: str | None) -> str:
         return COUNTRY_CODES[text.upper()]
     if text in COUNTRY_CODES.values():
         return text
-    return _ENGLISH_COUNTRY.get(text.casefold(), text)
+    return ENGLISH_COUNTRY_NAMES.get(text.casefold(), text)
+
+
+CITY_HINTS: dict[str, tuple[str, ...]] = {
+    "香港": ("香港", "hong kong", "hkg"),
+    "东京": ("东京", "tokyo", "nrt"),
+    "大阪": ("大阪", "osaka", "kix"),
+    "首尔": ("首尔", "seoul", "icn"),
+    "新加坡": ("新加坡", "singapore", "sin"),
+    "台北": ("台北", "taipei", "tpe"),
+    "洛杉矶": ("洛杉矶", "los angeles", "lax"),
+    "圣何塞": ("圣何塞", "san jose", "sjc"),
+    "西雅图": ("西雅图", "seattle", "sea"),
+    "旧金山": ("旧金山", "san francisco", "sfo"),
+    "纽约": ("纽约", "new york", "nyc"),
+    "芝加哥": ("芝加哥", "chicago", "ord"),
+    "达拉斯": ("达拉斯", "dallas", "dfw"),
+    "凤凰城": ("凤凰城", "phoenix", "phx"),
+    "法兰克福": ("法兰克福", "frankfurt", "fra"),
+    "巴黎": ("巴黎", "paris", "cdg"),
+    "伦敦": ("伦敦", "london", "city of london", "lhr"),
+    "阿姆斯特丹": ("阿姆斯特丹", "amsterdam", "ams"),
+    "悉尼": ("悉尼", "sydney", "syd"),
+    "墨尔本": ("墨尔本", "melbourne", "mel"),
+    "莫斯科": ("莫斯科", "moscow", "svo"),
+    "迪拜": ("迪拜", "dubai", "dxb"),
+    "曼谷": ("曼谷", "bangkok", "bkk"),
+    "吉隆坡": ("吉隆坡", "kuala lumpur", "kul"),
+    "马尼拉": ("马尼拉", "manila", "mnl"),
+    "孟买": ("孟买", "mumbai", "bom"),
+    "伊斯坦布尔": ("伊斯坦布尔", "istanbul", "ist"),
+    "米兰": ("米兰", "milan", "mxp"),
+    "圣保罗": ("圣保罗", "sao paulo", "gru"),
+    "马德里": ("马德里", "madrid", "mad"),
+    "都柏林": ("都柏林", "dublin", "dub"),
+    "胡志明": ("胡志明", "ho chi minh", "sgn"),
+    "河内": ("河内", "hanoi", "han"),
+    "雅加达": ("雅加达", "jakarta", "cgk"),
+    "柏林": ("柏林", "berlin", "ber"),
+    "阿什本": ("阿什本", "ashburn", "iad"),
+    "圣克拉拉": ("圣克拉拉", "santa clara", "svc"),
+    "丹佛": ("丹佛", "denver", "den"),
+    "亚特兰大": ("亚特兰大", "atlanta", "atl"),
+    "迈阿密": ("迈阿密", "miami", "mia"),
+    "波士顿": ("波士顿", "boston", "bos"),
+    "休斯顿": ("休斯顿", "houston", "iah"),
+    "波特兰": ("波特兰", "portland", "pdx"),
+    "盐湖城": ("盐湖城", "salt lake city", "slc"),
+    "拉斯维加斯": ("拉斯维加斯", "las vegas", "las"),
+    "多伦多": ("多伦多", "toronto", "yyz"),
+    "温哥华": ("温哥华", "vancouver", "yvr"),
+    "蒙特利尔": ("蒙特利尔", "montreal", "yul"),
+    "新德里": ("新德里", "new delhi", "del"),
+    "班加罗尔": ("班加罗尔", "bangalore", "blr"),
+    "釜山": ("釜山", "busan", "pus"),
+    "华沙": ("华沙", "warsaw", "waw"),
+    "苏黎世": ("苏黎世", "zurich", "zrh"),
+    "维也纳": ("维也纳", "vienna", "vie"),
+    "布拉格": ("布拉格", "prague", "prg"),
+    "斯德哥尔摩": ("斯德哥尔摩", "stockholm", "arn"),
+    "赫尔辛基": ("赫尔辛基", "helsinki", "hel"),
+    "哥本哈根": ("哥本哈根", "copenhagen", "cph"),
+    "奥斯陆": ("奥斯陆", "oslo", "osl"),
+    "布鲁塞尔": ("布鲁塞尔", "brussels", "bru"),
+    "里斯本": ("里斯本", "lisbon", "lis"),
+    "布加勒斯特": ("布加勒斯特", "bucharest", "otp"),
+    "基辅": ("基辅", "kyiv", "kbp"),
+    "圣彼得堡": ("圣彼得堡", "saint petersburg", "led"),
+    "墨西哥城": ("墨西哥城", "mexico city", "mex"),
+    "布宜诺斯艾利斯": ("布宜诺斯艾利斯", "buenos aires", "eze"),
+    "圣地亚哥": ("圣地亚哥", "santiago", "scl"),
+    "约翰内斯堡": ("约翰内斯堡", "johannesburg", "jnb"),
+    "特拉维夫": ("特拉维夫", "tel aviv", "tlv"),
+    "多哈": ("多哈", "doha", "doh"),
+}
+
+COUNTRY_CITIES: dict[str, tuple[str, ...]] = {
+    "香港": ("香港",),
+    "日本": ("东京", "大阪"),
+    "韩国": ("首尔", "釜山"),
+    "新加坡": ("新加坡",),
+    "台湾": ("台北",),
+    "美国": ("洛杉矶", "圣何塞", "西雅图", "旧金山", "纽约", "芝加哥", "达拉斯", "凤凰城", "阿什本", "圣克拉拉", "丹佛", "亚特兰大", "迈阿密", "波士顿", "休斯顿", "波特兰", "盐湖城", "拉斯维加斯"),
+    "德国": ("法兰克福", "柏林"),
+    "法国": ("巴黎",),
+    "英国": ("伦敦",),
+    "荷兰": ("阿姆斯特丹",),
+    "澳大利亚": ("悉尼", "墨尔本"),
+    "俄罗斯": ("莫斯科", "圣彼得堡"),
+    "阿联酋": ("迪拜",),
+    "泰国": ("曼谷",),
+    "马来西亚": ("吉隆坡",),
+    "菲律宾": ("马尼拉",),
+    "印度": ("孟买", "新德里", "班加罗尔"),
+    "土耳其": ("伊斯坦布尔",),
+    "意大利": ("米兰",),
+    "巴西": ("圣保罗",),
+    "西班牙": ("马德里",),
+    "爱尔兰": ("都柏林",),
+    "越南": ("胡志明", "河内"),
+    "印度尼西亚": ("雅加达",),
+    "加拿大": ("多伦多", "温哥华", "蒙特利尔"),
+    "波兰": ("华沙",),
+    "瑞士": ("苏黎世",),
+    "奥地利": ("维也纳",),
+    "捷克": ("布拉格",),
+    "瑞典": ("斯德哥尔摩",),
+    "芬兰": ("赫尔辛基",),
+    "丹麦": ("哥本哈根",),
+    "挪威": ("奥斯陆",),
+    "比利时": ("布鲁塞尔",),
+    "葡萄牙": ("里斯本",),
+    "罗马尼亚": ("布加勒斯特",),
+    "乌克兰": ("基辅",),
+    "墨西哥": ("墨西哥城",),
+    "阿根廷": ("布宜诺斯艾利斯",),
+    "智利": ("圣地亚哥",),
+    "南非": ("约翰内斯堡",),
+    "以色列": ("特拉维夫",),
+    "卡塔尔": ("多哈",),
+}
+
+CITY_COUNTRIES: dict[str, str] = {
+    city: country for country, cities in COUNTRY_CITIES.items() for city in cities
+}
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_LATIN_TOKEN_PATTERN = r"(?<![a-z0-9]){token}(?![a-z0-9])"
+_ENGLISH_CITY_INDEX: dict[str, str] = {
+    hint.casefold(): city
+    for city, hints in CITY_HINTS.items()
+    for hint in hints
+    if not _CJK_RE.search(hint)
+}
+
+
+def city_of(name: str) -> str | None:
+    """从节点名启发式识别二级地区（城市）；识别不到返回 None。"""
+    lowered = name.casefold()
+    for city, hints in CITY_HINTS.items():
+        for hint in hints:
+            if _CJK_RE.search(hint):
+                if hint.casefold() in lowered:
+                    return city
+            elif re.search(_LATIN_TOKEN_PATTERN.format(token=re.escape(hint.casefold())), lowered):
+                return city
+    return None
+
+
+def normalize_city(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    for city, hints in CITY_HINTS.items():
+        if any(hint == text or hint.casefold() == text.casefold() for hint in hints):
+            return city
+    return _ENGLISH_CITY_INDEX.get(text.casefold()) or text
+
+
+def country_of_city(city: str | None) -> str | None:
+    """返回城市对应的一级国家；未知城市返回 None。"""
+    return CITY_COUNTRIES.get(normalize_city(city) or "")
 
 
 DEFAULT_ONLINE_SERVICE = "https://ipwho.is/{ip}"

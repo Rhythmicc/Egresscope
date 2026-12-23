@@ -51,9 +51,14 @@ class Settings:
     geoip_online_service: str = _env("EGRESSCOPE_GEOIP_SERVICE_URL", "SSSLAB_GEOIP_SERVICE_URL")
     # 默认离线库下载源：jsDelivr 托管的 wp-statistics/GeoLite2-City（.mmdb.gz，定时更新，无需 key）。
     geoip_mmdb_url: str = _env("EGRESSCOPE_GEOIP_MMDB_URL", "SSSLAB_GEOIP_MMDB_URL", "https://cdn.jsdelivr.net/npm/geolite2-city/GeoLite2-City.mmdb.gz")
-    # 出口探测：mihomo 混合端口与 IP 回显地址（探测结果用于二级地区 GeoIP 判定）。
-    # 0 表示从 mihomo 配置自动读取 mixed-port（部署端口各异，如 7890/9999）。
-    probe_mixed_port: int = int(_env("EGRESSCOPE_PROBE_MIXED_PORT", "SSSLAB_PROBE_MIXED_PORT", "0"))
-    probe_echo_url: str = _env("EGRESSCOPE_PROBE_ECHO_URL", "SSSLAB_PROBE_ECHO_URL", "https://api.ipify.org")
-    # mihomo 内核二进制暂存目录（部署时挂载给 mihomo 容器）。
-    mihomo_bin_dir: str = _env("EGRESSCOPE_MIHOMO_BIN_DIR", "SSSLAB_MIHOMO_BIN_DIR", str(Path("/data") / "mihomo-bin"))
+    # Egresscope Smart Routing sidecar HTTP endpoint exposed by egresscope-mihomo.
+    smart_url: str = _env("EGRESSCOPE_SMART_URL", "SSSLAB_SMART_URL", "http://127.0.0.1:9091").rstrip("/")
+    # 每次显式应用规则/订阅配置时持久化完整渲染结果。mihomo 容器从该文件
+    # 启动，使面板重启只恢复控制面，不再为了重建内存状态强制重载数据面。
+    managed_config_path: Path = Path(
+        _env(
+            "EGRESSCOPE_MANAGED_CONFIG_PATH",
+            "SSSLAB_MANAGED_CONFIG_PATH",
+            str(Path(_env("EGRESSCOPE_DATA_DIR", "SSSLAB_DATA_DIR", "/data")) / "mihomo-managed.yaml"),
+        )
+    )

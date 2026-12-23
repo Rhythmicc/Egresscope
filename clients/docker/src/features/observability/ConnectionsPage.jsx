@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { AnimatedNumber } from "@/components/motion/animated-number";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import {
   ArrowClockwise,
   CirclesFour,
@@ -255,12 +257,23 @@ export function ConnectionsPage({ data, onDevice, canManage }) {
     <div className="page-content list-page connections-page">
       <section className="panel full-height-panel connections-workspace">
         <div className="connection-stat-summary">
-          <div><span>当前活跃</span><strong>{statistics.summary?.active || 0}</strong></div>
-          <div><span>历史连接</span><strong>{statistics.summary?.history || 0}</strong></div>
+          <div><span>当前活跃</span><strong><AnimatedNumber value={statistics.summary?.active || 0} duration={0.65} startOnView={false} /></strong></div>
+          <div><span>历史连接</span><strong><AnimatedNumber value={statistics.summary?.history || 0} duration={0.65} startOnView={false} /></strong></div>
           <div><span>累计流量</span><strong>{bytes(statistics.summary?.traffic || 0)}</strong></div>
-          <div><span>涉及设备</span><strong>{statistics.summary?.devices || 0}</strong></div>
+          <div><span>涉及设备</span><strong><AnimatedNumber value={statistics.summary?.devices || 0} duration={0.65} startOnView={false} /></strong></div>
         </div>
-        <div className="connection-modebar"><div><button className={mode === "active" ? "active" : ""} onClick={() => setMode("active")}>活跃连接</button><button className={mode === "history" ? "active" : ""} onClick={() => setMode("history")}>历史记录</button><button className={mode === "all" ? "active" : ""} onClick={() => setMode("all")}>全部连接</button></div><span><ClockCounterClockwise />数据库保留 {statistics.retentionDays || 30} 天</span></div>
+        <div className="connection-modebar">
+          <Tabs value={mode} onValueChange={setMode} variant="segment" className="beui-tabs-host">
+            <TabsList>
+              {[["active", "活跃连接"], ["history", "历史记录"], ["all", "全部连接"]].map(([id, label]) => (
+                <TabsTrigger key={id} value={id} className="px-3 py-1 text-xs font-medium whitespace-nowrap">
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          <span><ClockCounterClockwise />数据库保留 {statistics.retentionDays || 30} 天</span>
+        </div>
         <div className="list-toolbar">
           <select className="connection-range" value={range} onChange={event => setRange(event.target.value)}><option value="1h">最近 1 小时</option><option value="6h">最近 6 小时</option><option value="24h">最近 24 小时</option><option value="7d">最近 7 天</option><option value="30d">最近 30 天</option></select>
           <select value={deviceFilter} onChange={event => setDeviceFilter(event.target.value)}><option value="">所有设备</option>{devices.map(device => <option key={device.ip} value={device.ip}>{device.name} · {device.ip}</option>)}</select>

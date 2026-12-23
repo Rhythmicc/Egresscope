@@ -6,8 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from server.database import LATEST_SCHEMA_VERSION, connect, migrate
-from server.main import RuleWorkspace, TrafficCollector, _calendar_start, _connection_statistics, _gateway_events, _record_gateway_event, _traffic_ledger, device_sessions, rule_workspace, settings, traffic_analysis
+from server.database import LATEST_SCHEMA_VERSION, MIGRATIONS, connect, migrate
+from server.main import RuleWorkspace, TrafficCollector, _calendar_start, _connection_statistics, _gateway_events, _gateway_runtime, _record_gateway_event, _traffic_ledger, device_sessions, rule_workspace, settings, traffic_analysis
 
 
 class DatabaseMigrationTests(unittest.TestCase):
@@ -23,11 +23,14 @@ class DatabaseMigrationTests(unittest.TestCase):
                 self.assertIn("connection_sessions", tables)
                 self.assertIn("gateway_events", tables)
                 self.assertIn("ai_settings", tables)
+                self.assertIn("runtime_peak_rates", tables)
                 subscription_columns = {row[1] for row in connection.execute("PRAGMA table_info(subscriptions)")}
                 self.assertIn("raw_payload_json", subscription_columns)
                 self.assertIn("filter_json", subscription_columns)
                 indexes = {row[1] for row in connection.execute("PRAGMA index_list(connection_sessions)")}
                 self.assertIn("idx_connection_sessions_seen", indexes)
+                flow_indexes = {row[1] for row in connection.execute("PRAGMA index_list(traffic_flow_samples)")}
+                self.assertIn("idx_traffic_flow_ts", flow_indexes)
                 session_columns = {row[1] for row in connection.execute("PRAGMA table_info(connection_sessions)")}
                 self.assertTrue({"rule_type", "rule_payload", "rule_source", "rule_source_id", "rule_label"} <= session_columns)
 
@@ -408,6 +411,66 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(result["total"], 1)
             self.assertEqual(result["events"][0]["title"], "节点连接失败")
             self.assertEqual(result["retentionDays"], 90)
+
+    def test_migration_17_backfills_runtime_peaks_and_indexes_flow_deletes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            database = data_dir / "egresscope.db"
+            test_settings = replace(settings, data_dir=data_dir, device_aliases_path=data_dir / "devices.json")
+            with connect(database) as connection:
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL DEFAULT (unixepoch()))"
+                )
+                for version, migration in enumerate(MIGRATIONS[:16], start=1):
+                    with connection:
+                        migration(connection)
+                        connection.execute("INSERT INTO schema_migrations(version) VALUES(?)", (version,))
+                        connection.execute(f"PRAGMA user_version={version}")
+                with connection:
+                    connection.executemany(
+                        "INSERT INTO traffic_samples(ts,device,chain,up_bytes,down_bytes,active,interval_seconds) VALUES(?,?,?,?,?,?,?)",
+                        (
+                            (1_786_500_000, "192.168.31.10", "node-a", 1000, 2000, 1, 10),
+                            (1_786_500_010, "192.168.31.10", "node-a", 5000, 10000, 1, 10),
+                            (1_786_500_010, "10.8.0.5", "node-b", 300, 900, 1, 5),
+                        ),
+                    )
+                    connection.executemany(
+                        "INSERT INTO traffic_flow_samples(ts,device,rule,chain,up_bytes,down_bytes) VALUES(?,?,?,?,?,?)",
+                        (
+                            (1_786_500_000, "192.168.31.10", "MATCH", '["🚀 节点选择","🇺🇸 US-01"]', 2000, 4000),
+                            (1_786_500_010, "192.168.31.10", "MATCH", '["🚀 节点选择","🇺🇸 US-01"]', 8000, 16000),
+                        ),
+                    )
+                    connection.execute(
+                        "INSERT INTO traffic_daily_rollups VALUES(?,?,?,?,?,?,?)",
+                        (1_786_464_000, "192.168.31.10", "node-a", 6000, 12000, 1, 2),
+                    )
+                    connection.execute(
+                        "INSERT INTO traffic_flow_daily_rollups VALUES(?,?,?,?,?,?)",
+                        (1_786_464_000, "192.168.31.10", "MATCH", '["🚀 节点选择","🇺🇸 US-01"]', 10000, 20000),
+                    )
+                migrate(connection)
+                delete_plan = " ".join(
+                    str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN DELETE FROM traffic_flow_samples WHERE ts < 100")
+                )
+                self.assertIn("idx_traffic_flow_ts", delete_plan)
+                peaks = {
+                    (row["scope"], row["key"]): (row["peak_up_rate"], row["peak_down_rate"])
+                    for row in connection.execute("SELECT scope, key, peak_up_rate, peak_down_rate FROM runtime_peak_rates")
+                }
+                self.assertEqual(peaks[("device", "192.168.31.10")], (500.0, 1000.0))
+                self.assertEqual(peaks[("device", "10.8.0.5")], (60.0, 180.0))
+                self.assertEqual(peaks[("exit", '["🚀 节点选择","🇺🇸 US-01"]')], (800.0, 1600.0))
+
+            with patch("server.main.settings", test_settings):
+                runtime = _gateway_runtime()
+            access_by_id = {item["id"]: item for item in runtime["access"]}
+            self.assertEqual(access_by_id["gateway"]["peakUpRate"], 500)
+            self.assertEqual(access_by_id["gateway"]["peakDownRate"], 1000)
+            exits_by_name = {item["name"]: item for item in runtime["exits"]}
+            self.assertEqual(exits_by_name["US-01"]["peakUpRate"], 800)
+            self.assertEqual(exits_by_name["US-01"]["peakDownRate"], 1600)
 
 
 if __name__ == "__main__":

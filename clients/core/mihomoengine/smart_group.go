@@ -183,17 +183,17 @@ func (g *SmartGroup) buildCandidates(proxies []C.Proxy) []smart.CandidateInput {
 	return cands
 }
 
-func (g *SmartGroup) selectProxies(metadata *C.Metadata, proto string, touch bool) ([]C.Proxy, string) {
+func (g *SmartGroup) selectProxies(metadata *C.Metadata, proto string, touch bool) ([]C.Proxy, string, smart.ShadowDecision) {
 	if touch {
 		g.Touch()
 	}
 	proxies := g.ProxyGroup.Proxies()
 	if len(proxies) == 0 {
-		return nil, ""
+		return nil, "", smart.ShadowDecision{}
 	}
 	site := extractSiteFromMetadata(metadata)
 	if g.engine == nil {
-		return []C.Proxy{proxies[0]}, site
+		return []C.Proxy{proxies[0]}, site, smart.ShadowDecision{SmartNode: proxies[0].Name()}
 	}
 
 	byName := make(map[string]C.Proxy, len(proxies))
@@ -212,7 +212,7 @@ func (g *SmartGroup) selectProxies(metadata *C.Metadata, proto string, touch boo
 		Proto: proto,
 		Now:   time.Now(),
 	}
-	selections := g.engine.SelectOrdered(g.Name(), cands, req, g.getPinned())
+	selections, shadow := g.engine.SelectWithShadow(g.Name(), cands, req, g.getPinned())
 	out := make([]C.Proxy, 0, len(selections))
 	for _, sel := range selections {
 		if p, ok := byName[sel.Node]; ok {
@@ -222,7 +222,7 @@ func (g *SmartGroup) selectProxies(metadata *C.Metadata, proto string, touch boo
 	if len(out) == 0 {
 		out = append(out, proxies[0])
 	}
-	return out, site
+	return out, site, shadow
 }
 
 // Unwrap implements C.ProxyAdapter.
@@ -242,7 +242,7 @@ func (g *SmartGroup) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
 		}
 		return proxies[0]
 	}
-	selected, _ := g.selectProxies(metadata, "tcp", true)
+	selected, _, _ := g.selectProxies(metadata, "tcp", true)
 	if len(selected) > 0 {
 		return selected[0]
 	}
@@ -251,7 +251,7 @@ func (g *SmartGroup) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
 
 // DialContext implements C.ProxyAdapter with real-traffic telemetry and automatic Fast Failover.
 func (g *SmartGroup) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
-	selected, site := g.selectProxies(metadata, "tcp", true)
+	selected, site, shadow := g.selectProxies(metadata, "tcp", true)
 	if len(selected) == 0 {
 		return g.ProxyGroup.DialContext(ctx, metadata)
 	}
@@ -298,6 +298,8 @@ func (g *SmartGroup) DialContext(ctx context.Context, metadata *C.Metadata) (C.C
 					DialMs:          dialMs,
 					Outcome:         outcome,
 					FailoverAttempt: attempt,
+					URLTestNode:     shadow.URLTestNode,
+					HashNode:        shadow.HashNode,
 					Timestamp:       time.Now(),
 				})
 				if attempt < len(selected)-1 {
@@ -312,14 +314,16 @@ func (g *SmartGroup) DialContext(ctx context.Context, metadata *C.Metadata) (C.C
 			return conn, nil
 		}
 		return &telemetryConn{
-			Conn:       conn,
-			engine:     g.engine,
-			group:      g.Name(),
-			node:       proxy.Name(),
-			site:       site,
-			dialedAt:   time.Now(),
-			dialMs:     dialMs,
-			attemptIdx: attempt,
+			Conn:        conn,
+			engine:      g.engine,
+			group:       g.Name(),
+			node:        proxy.Name(),
+			site:        site,
+			urlTestNode: shadow.URLTestNode,
+			hashNode:    shadow.HashNode,
+			dialedAt:    time.Now(),
+			dialMs:      dialMs,
+			attemptIdx:  attempt,
 		}, nil
 	}
 
@@ -328,7 +332,7 @@ func (g *SmartGroup) DialContext(ctx context.Context, metadata *C.Metadata) (C.C
 
 // ListenPacketContext implements C.ProxyAdapter with UDP-context scoring and first-reply telemetry.
 func (g *SmartGroup) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
-	selected, site := g.selectProxies(metadata, "udp", true)
+	selected, site, shadow := g.selectProxies(metadata, "udp", true)
 	if len(selected) == 0 {
 		return g.ProxyGroup.ListenPacketContext(ctx, metadata)
 	}
@@ -359,6 +363,8 @@ func (g *SmartGroup) ListenPacketContext(ctx context.Context, metadata *C.Metada
 					DialMs:          dialMs,
 					Outcome:         smart.OutcomeUDPError,
 					FailoverAttempt: attempt,
+					URLTestNode:     shadow.URLTestNode,
+					HashNode:        shadow.HashNode,
 					Timestamp:       time.Now(),
 				})
 				if attempt < len(selected)-1 {
@@ -372,14 +378,16 @@ func (g *SmartGroup) ListenPacketContext(ctx context.Context, metadata *C.Metada
 			return pc, nil
 		}
 		return &telemetryPacketConn{
-			PacketConn: pc,
-			engine:     g.engine,
-			group:      g.Name(),
-			node:       proxy.Name(),
-			site:       site,
-			openedAt:   time.Now(),
-			dialMs:     dialMs,
-			attemptIdx: attempt,
+			PacketConn:  pc,
+			engine:      g.engine,
+			group:       g.Name(),
+			node:        proxy.Name(),
+			site:        site,
+			urlTestNode: shadow.URLTestNode,
+			hashNode:    shadow.HashNode,
+			openedAt:    time.Now(),
+			dialMs:      dialMs,
+			attemptIdx:  attempt,
 		}, nil
 	}
 	return nil, lastErr
@@ -430,13 +438,15 @@ func isTimeoutErr(err error) bool {
 // while unlocking zero-copy splice once the first write and first read have been observed.
 type telemetryConn struct {
 	C.Conn
-	engine     *smart.Engine
-	group      string
-	node       string
-	site       string
-	dialedAt   time.Time
-	dialMs     float64
-	attemptIdx int
+	engine      *smart.Engine
+	group       string
+	node        string
+	site        string
+	urlTestNode string
+	hashNode    string
+	dialedAt    time.Time
+	dialMs      float64
+	attemptIdx  int
 
 	mu             sync.Mutex
 	firstWriteAt   time.Time
@@ -535,6 +545,8 @@ func (c *telemetryConn) onWriteResult(n int, err error) {
 			DialMs:          c.dialMs,
 			Outcome:         outcome,
 			FailoverAttempt: c.attemptIdx,
+			URLTestNode:     c.urlTestNode,
+			HashNode:        c.hashNode,
 			Timestamp:       time.Now(),
 		})
 	}
@@ -576,6 +588,8 @@ func (c *telemetryConn) onReadResult(n int, err error) {
 				BytesRead:       int64(n),
 				Outcome:         smart.OutcomeSuccess,
 				FailoverAttempt: c.attemptIdx,
+				URLTestNode:     c.urlTestNode,
+				HashNode:        c.hashNode,
 				Timestamp:       now,
 			})
 		}
@@ -603,6 +617,8 @@ func (c *telemetryConn) onReadResult(n int, err error) {
 				DialMs:          c.dialMs,
 				Outcome:         outcome,
 				FailoverAttempt: c.attemptIdx,
+				URLTestNode:     c.urlTestNode,
+				HashNode:        c.hashNode,
 				Timestamp:       time.Now(),
 			})
 		}
@@ -628,15 +644,16 @@ func (c *telemetryConn) Close() error {
 		if hadRead && bytesRead >= 64*1024 {
 			durMs := float64(time.Since(c.dialedAt).Microseconds()) / 1000.0
 			c.engine.RecordOutcome(smart.Observation{
-				Group:        c.group,
-				Node:         c.node,
-				Site:         c.site,
-				Proto:        "tcp",
-				BytesRead:    bytesRead,
-				BytesWritten: bytesWritten,
-				DurationMs:   durMs,
-				Outcome:      smart.OutcomeSuccess,
-				Timestamp:    time.Now(),
+				Group:          c.group,
+				Node:           c.node,
+				Site:           c.site,
+				Proto:          "tcp",
+				BytesRead:      bytesRead,
+				BytesWritten:   bytesWritten,
+				DurationMs:     durMs,
+				Outcome:        smart.OutcomeSuccess,
+				ThroughputOnly: true,
+				Timestamp:      time.Now(),
 			})
 		} else if !outcomeSent && hadWrite && !hadRead {
 			// Closed after sending payload without ever receiving a reply byte (silent stall).
@@ -648,6 +665,8 @@ func (c *telemetryConn) Close() error {
 				DialMs:          c.dialMs,
 				Outcome:         smart.OutcomeEarlyError,
 				FailoverAttempt: c.attemptIdx,
+				URLTestNode:     c.urlTestNode,
+				HashNode:        c.hashNode,
 				Timestamp:       time.Now(),
 			})
 		}
@@ -658,13 +677,15 @@ func (c *telemetryConn) Close() error {
 // telemetryPacketConn wraps C.PacketConn to measure UDP first-reply latency and failures.
 type telemetryPacketConn struct {
 	C.PacketConn
-	engine     *smart.Engine
-	group      string
-	node       string
-	site       string
-	openedAt   time.Time
-	dialMs     float64
-	attemptIdx int
+	engine      *smart.Engine
+	group       string
+	node        string
+	site        string
+	urlTestNode string
+	hashNode    string
+	openedAt    time.Time
+	dialMs      float64
+	attemptIdx  int
 
 	mu          sync.Mutex
 	firstWrite  time.Time
@@ -717,6 +738,8 @@ func (pc *telemetryPacketConn) recordRead(n int, err error) {
 			BytesRead:       int64(n),
 			Outcome:         smart.OutcomeSuccess,
 			FailoverAttempt: pc.attemptIdx,
+			URLTestNode:     pc.urlTestNode,
+			HashNode:        pc.hashNode,
 			Timestamp:       time.Now(),
 		})
 		return
@@ -732,6 +755,8 @@ func (pc *telemetryPacketConn) recordRead(n int, err error) {
 			DialMs:          pc.dialMs,
 			Outcome:         smart.OutcomeUDPError,
 			FailoverAttempt: pc.attemptIdx,
+			URLTestNode:     pc.urlTestNode,
+			HashNode:        pc.hashNode,
 			Timestamp:       time.Now(),
 		})
 		return

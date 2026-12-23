@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   CaretDown,
   ChartDonut,
@@ -6,6 +6,8 @@ import {
   CloudArrowDown,
   HardDrives,
   Pulse,
+  WarningCircle,
+  XCircle,
 } from "@phosphor-icons/react";
 import {
   Area,
@@ -19,17 +21,41 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AnimatedNumber } from "@/components/motion/animated-number";
+import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
 import { api } from "../../api";
+import { GatewayHealthPopover } from "../../components/GatewayHealthPopover";
 import { connectionExitNode } from "../../lib/connections";
 import { bytes, rate } from "../../lib/formatters";
 
-function StatCard({ icon: Icon, label, value, tone }) {
+function StatCard({ icon: Icon, label, value, meta, tone, onClick, cardRef, ariaExpanded, title }) {
+  if (onClick) {
+    return (
+      <button
+        ref={cardRef}
+        type="button"
+        className="stat-card is-interactive"
+        onClick={onClick}
+        aria-expanded={ariaExpanded}
+        aria-haspopup="dialog"
+        title={title}
+      >
+        <span className={`stat-icon ${tone}`}><Icon weight="fill" /></span>
+        <div className="stat-card-copy">
+          <p>{label}</p>
+          <strong>{value}</strong>
+          {meta && <small className="stat-card-meta">{meta}</small>}
+        </div>
+      </button>
+    );
+  }
   return (
     <article className="stat-card">
       <span className={`stat-icon ${tone}`}><Icon weight="fill" /></span>
       <div className="stat-card-copy">
         <p>{label}</p>
         <strong>{value}</strong>
+        {meta && <small className="stat-card-meta">{meta}</small>}
       </div>
     </article>
   );
@@ -80,9 +106,15 @@ export const DASHBOARD_RANGES = [
 function DashboardFilters({ range, setRange, loading }) {
   return (
     <div className="filters">
-      <div className="segmented">
-        {DASHBOARD_RANGES.map(([key, label]) => <button key={key} disabled={loading} className={range === key ? "active" : ""} onClick={() => setRange(key)}>{label}</button>)}
-      </div>
+      <Tabs value={range} onValueChange={setRange} variant="segment" className="beui-tabs-host">
+        <TabsList className="max-w-full">
+          {DASHBOARD_RANGES.map(([key, label]) => (
+            <TabsTrigger key={key} value={key} disabled={loading} className="px-2.5 py-1 text-xs whitespace-nowrap">
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
     </div>
   );
 }
@@ -311,10 +343,12 @@ function StrategySummary({ strategies, onOpen }) {
   );
 }
 
-export function Dashboard({ data, strategies, onDevice, onNavigate, canManage }) {
+export function Dashboard({ data, strategies, onDevice, onNavigate, canManage, onCheckHealth, checkingHealth }) {
   const [range, setRange] = useState("24h");
   const [rangeData, setRangeData] = useState(null);
   const [rangeLoading, setRangeLoading] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const healthCardRef = useRef(null);
   useEffect(() => {
     // The live range is already refreshed by the parent's 1s live subscription;
     // polling the same endpoint here would only add a second stale request.
@@ -339,14 +373,60 @@ export function Dashboard({ data, strategies, onDevice, onNavigate, canManage })
   const chartTimeline = chartSource?.timeline || [];
   const rangeLabel = DASHBOARD_RANGES.find(([key]) => key === range)?.[1] || "实时";
   const trafficSummary = chartSource?.timelineSummary || { up: 0, down: 0, traffic: 0 };
+  const health = data.status?.health;
+  const healthLevel = health?.level || (data.status.online ? "healthy" : "offline");
+  const proxyCheck = health?.checks?.proxy;
+  const coreOk = health?.checks?.core?.ok ?? data.status.online;
+  const statusCard = healthLevel === "healthy"
+    ? {
+      icon: CheckCircle,
+      tone: "green",
+      value: health?.label || "运行正常",
+      meta: proxyCheck?.ok && proxyCheck?.delayMs != null
+        ? `${proxyCheck.delayMs} ms`
+        : health?.probing ? "探测中" : "",
+    }
+    : healthLevel === "degraded"
+      ? {
+        icon: WarningCircle,
+        tone: "orange",
+        value: health?.label || "出口异常",
+        meta: proxyCheck?.ok && proxyCheck?.delayMs != null ? `${proxyCheck.delayMs} ms` : "代理超时",
+      }
+      : {
+        icon: XCircle,
+        tone: "red",
+        value: health?.label || "连接中断",
+        meta: coreOk ? "链路中断" : "核心离线",
+      };
   return (
     <div className="dashboard page-content">
       <div className="stats-grid">
-        <StatCard icon={CheckCircle} label="状态" value={data.status.online ? "运行正常" : "连接中断"} tone="green" />
-        <StatCard icon={Pulse} label="连接" value={data.totals.active.toLocaleString()} tone="blue" />
+        <StatCard
+          cardRef={healthCardRef}
+          icon={statusCard.icon}
+          label="状态"
+          value={statusCard.value}
+          meta={statusCard.meta}
+          tone={statusCard.tone}
+          ariaExpanded={healthOpen}
+          title={health?.summary || statusCard.value}
+          onClick={() => setHealthOpen((current) => !current)}
+        />
+        <StatCard icon={Pulse} label="连接" value={<AnimatedNumber value={data.totals.active} duration={0.65} startOnView={false} />} tone="blue" />
         <StatCard icon={CloudArrowDown} label="速率" value={`↓ ${rate(data.totals.downRate)}`} tone="violet" />
         <StatCard icon={ChartDonut} label="流量" value={bytes(data.totals.month ?? data.totals.today)} tone="orange" />
       </div>
+      {healthOpen && (
+        <GatewayHealthPopover
+          anchor={healthCardRef.current}
+          health={health}
+          online={data.status.online}
+          checking={checkingHealth}
+          onCheck={onCheckHealth}
+          onClose={() => setHealthOpen(false)}
+        />
+      )}
       <div className="dashboard-charts">
         <section className="panel throughput-panel">
           <div className="panel-heading throughput-heading"><h2>流量</h2><DashboardFilters range={range} setRange={setRange} loading={rangeLoading} /></div>

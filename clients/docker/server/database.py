@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 
-LATEST_SCHEMA_VERSION = 15
+LATEST_SCHEMA_VERSION = 17
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -447,7 +448,101 @@ def _migration_15(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE subscriptions ADD COLUMN consumed_at INTEGER")
 
 
-MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6, _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13, _migration_14, _migration_15)
+def _migration_16(connection: sqlite3.Connection) -> None:
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS g94_settings (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            enabled INTEGER NOT NULL DEFAULT 0,
+            tunnel_enabled INTEGER NOT NULL DEFAULT 1,
+            api_base_url TEXT NOT NULL DEFAULT 'https://www.g94cloud.com',
+            gateway_url TEXT NOT NULL DEFAULT 'wss://frp.g94cloud.com/tunnel',
+            nexus_uuid TEXT NOT NULL DEFAULT '',
+            nexus_secret TEXT NOT NULL DEFAULT '',
+            subscription_url TEXT NOT NULL DEFAULT '',
+            subscription_id TEXT NOT NULL DEFAULT '',
+            mantle_nodes_json TEXT NOT NULL DEFAULT '[]',
+            last_sync_at INTEGER,
+            last_error TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+
+
+def _migration_17(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_traffic_flow_ts ON traffic_flow_samples(ts)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS runtime_peak_rates (
+            scope TEXT NOT NULL CHECK(scope IN ('device', 'exit')),
+            key TEXT NOT NULL,
+            peak_up_rate REAL NOT NULL DEFAULT 0,
+            peak_down_rate REAL NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope, key)
+        )
+        """
+    )
+
+    device_peaks: dict[str, list[float]] = {}
+    for row in connection.execute(
+        "SELECT device, up_bytes, down_bytes, interval_seconds FROM traffic_samples"
+    ):
+        key = str(row[0])
+        interval = max(int(row[3] or 1), 1)
+        up_rate = float(row[1] or 0) / interval
+        down_rate = float(row[2] or 0) / interval
+        current = device_peaks.get(key)
+        if current is None:
+            device_peaks[key] = [up_rate, down_rate]
+        else:
+            if up_rate > current[0]:
+                current[0] = up_rate
+            if down_rate > current[1]:
+                current[1] = down_rate
+
+    exit_peaks: dict[str, list[float]] = {}
+    for row in connection.execute(
+        "SELECT chain, up_bytes, down_bytes FROM traffic_flow_samples"
+    ):
+        key = str(row[0])
+        up_rate = float(row[1] or 0) / 10.0
+        down_rate = float(row[2] or 0) / 10.0
+        current = exit_peaks.get(key)
+        if current is None:
+            exit_peaks[key] = [up_rate, down_rate]
+        else:
+            if up_rate > current[0]:
+                current[0] = up_rate
+            if down_rate > current[1]:
+                current[1] = down_rate
+
+    now = int(time.time())
+    peak_rows = [
+        ("device", key, values[0], values[1], now)
+        for key, values in device_peaks.items()
+    ] + [
+        ("exit", key, values[0], values[1], now)
+        for key, values in exit_peaks.items()
+    ]
+    if peak_rows:
+        connection.executemany(
+            """
+            INSERT INTO runtime_peak_rates(scope, key, peak_up_rate, peak_down_rate, updated_at)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(scope, key) DO UPDATE SET
+                peak_up_rate = MAX(peak_up_rate, excluded.peak_up_rate),
+                peak_down_rate = MAX(peak_down_rate, excluded.peak_down_rate),
+                updated_at = excluded.updated_at
+            """,
+            peak_rows,
+        )
+
+
+MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6, _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13, _migration_14, _migration_15, _migration_16, _migration_17)
 
 
 def migrate(connection: sqlite3.Connection) -> None:

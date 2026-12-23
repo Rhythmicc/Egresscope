@@ -39,7 +39,39 @@ const connections = Array.from({ length: 5 }, (_, batch) => connectionSeeds.map(
 )).flat();
 
 export const demoDashboard = {
-  status: { online: true, version: "mihomo v1.19.29", uptime: "7 天 3 小时" },
+  status: {
+    online: true,
+    version: "mihomo v1.19.29",
+    uptime: "7 天 3 小时",
+    health: {
+      level: "healthy",
+      label: "网关正常",
+      summary: "直连 14 ms · 代理 184 ms",
+      checkedAt: Math.floor(now / 1000) - 18,
+      probing: false,
+      checks: {
+        core: { ok: true, version: "mihomo v1.19.29", error: null },
+        direct: { ok: true, delayMs: 14, error: null },
+        proxy: {
+          ok: true,
+          delayMs: 184,
+          entryGroup: "🚀 节点选择",
+          exitNode: "us-lax-03",
+          chain: ["🚀 节点选择", "美国", "美国最佳", "us-lax-03"],
+          error: null,
+        },
+        database: { ok: true, error: null },
+      },
+      activeSource: {
+        name: "Example Provider",
+        kind: "subscription",
+        aliveNodes: 14,
+        testedNodes: 14,
+        totalNodes: 14,
+        medianDelayMs: 184,
+      },
+    },
+  },
   totals: { active: 326, upRate: 18_400_000, downRate: 142_700_000, today: 286 * 1024 ** 3, dayChange: 8.2, month: 2.84 * 1024 ** 4, previousMonth: 2.55 * 1024 ** 4, monthChange: 11.6 },
   timeline,
   timelineRange: "live",

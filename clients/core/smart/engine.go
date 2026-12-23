@@ -1,10 +1,12 @@
 package smart
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"hash/fnv"
 	"math"
 	mrand "math/rand"
 	"net"
@@ -43,7 +45,8 @@ const (
 	persistFlushInterval   = 60 * time.Second
 	ewmaAlphaFast          = 0.28
 	ewmaAlphaSlow          = 0.20
-	persistedSchemaVersion = 1
+	maxEvalTTFBWindow      = 512
+	persistedSchemaVersion = 2
 )
 
 // CandidateInput is supplied by the caller (e.g., SmartGroup) for each member node.
@@ -63,6 +66,14 @@ type Selection struct {
 	CircuitOpen bool
 }
 
+// ShadowDecision captures what the baseline strategies (URLTest "最佳" and ConsistentHash "均衡")
+// would have picked for the exact same request, without diverting any traffic off Smart.
+type ShadowDecision struct {
+	SmartNode   string
+	URLTestNode string
+	HashNode    string
+}
+
 // Observation records real-traffic feedback for one connection or packet session.
 type Observation struct {
 	Group           string
@@ -76,21 +87,49 @@ type Observation struct {
 	DurationMs      float64
 	Outcome         Outcome
 	FailoverAttempt int
+	URLTestNode     string
+	HashNode        string
+	ThroughputOnly  bool
 	Timestamp       time.Time
 }
 
 // TelemetryRecord is a desensitized event stored in a bounded ring buffer for offline evaluation/training.
 type TelemetryRecord struct {
-	Timestamp time.Time `json:"timestamp"`
-	Group     string    `json:"group"`
-	Node      string    `json:"node"`
-	SiteHash  string    `json:"siteHash"`
-	Proto     string    `json:"proto"`
-	DialMs    float64   `json:"dialMs"`
-	TTFBMs    float64   `json:"ttfbMs"`
-	Bytes     int64     `json:"bytes"`
-	Outcome   Outcome   `json:"outcome"`
-	Failover  int       `json:"failover"`
+	Timestamp    time.Time `json:"timestamp"`
+	Group        string    `json:"group"`
+	Node         string    `json:"node"`
+	SiteHash     string    `json:"siteHash"`
+	Proto        string    `json:"proto"`
+	DialMs       float64   `json:"dialMs"`
+	TTFBMs       float64   `json:"ttfbMs"`
+	Bytes        int64     `json:"bytes"`
+	Outcome      Outcome   `json:"outcome"`
+	Failover     int       `json:"failover"`
+	URLTestNode  string    `json:"urlTestNode,omitempty"`
+	HashNode     string    `json:"hashNode,omitempty"`
+	EstURLTestMs float64   `json:"estUrlTestMs,omitempty"`
+	EstHashMs    float64   `json:"estHashMs,omitempty"`
+}
+
+// EvalSnapshot summarizes counterfactual shadow-baseline comparison metrics (100% traffic on Smart).
+type EvalSnapshot struct {
+	Samples                  int64   `json:"samples"`
+	SmartSuccessRate         float64 `json:"smartSuccessRate"`
+	SmartAvgTTFBMs           float64 `json:"smartAvgTtfbMs"`
+	SmartP50TTFBMs           float64 `json:"smartP50TtfbMs"`
+	SmartP95TTFBMs           float64 `json:"smartP95TtfbMs"`
+	FailoversRescued         int64   `json:"failoversRescued"`
+	URLTestDisagreeRate      float64 `json:"urlTestDisagreeRate"`
+	URLTestEstSuccessRate    float64 `json:"urlTestEstSuccessRate"`
+	URLTestEstAvgTTFBMs      float64 `json:"urlTestEstAvgTtfbMs"`
+	SavedVsURLTestMs         float64 `json:"savedVsUrlTestMs"`
+	FailuresAvoidedVsURLTest float64 `json:"failuresAvoidedVsUrlTest"`
+	HashDisagreeRate         float64 `json:"hashDisagreeRate"`
+	HashEstSuccessRate       float64 `json:"hashEstSuccessRate"`
+	HashEstAvgTTFBMs         float64 `json:"hashEstAvgTtfbMs"`
+	SavedVsHashMs            float64 `json:"savedVsHashMs"`
+	FailuresAvoidedVsHash    float64 `json:"failuresAvoidedVsHash"`
+	BaselineCoverage         float64 `json:"baselineCoverage"`
 }
 
 // NodeSnapshot is the JSON-serializable telemetry summary for one node inside a smart group.
@@ -128,6 +167,7 @@ type GroupSnapshot struct {
 	Decisions   int64          `json:"decisions"`
 	Failovers   int64          `json:"failovers"`
 	SiteCount   int            `json:"siteCount"`
+	Evaluation  EvalSnapshot   `json:"evaluation"`
 	Nodes       []NodeSnapshot `json:"nodes"`
 	Sites       []SiteSnapshot `json:"sites"`
 }
@@ -140,6 +180,7 @@ type StatusSnapshot struct {
 	TrackedSites   int             `json:"trackedSites"`
 	TelemetryCount int             `json:"telemetryCount"`
 	PersistedAt    *time.Time      `json:"persistedAt,omitempty"`
+	Evaluation     EvalSnapshot    `json:"evaluation"`
 	Groups         []GroupSnapshot `json:"groups"`
 }
 
@@ -188,6 +229,33 @@ type siteEntry struct {
 	LastUsedAt    time.Time                 `json:"lastUsedAt"`
 }
 
+type evalState struct {
+	Samples                  int64     `json:"samples"`
+	SmartSuccesses           int64     `json:"smartSuccesses"`
+	SmartTTFBSum             float64   `json:"smartTtfbSum"`
+	SmartTTFBCount           int64     `json:"smartTtfbCount"`
+	SmartTTFBWindow          []float64 `json:"-"`
+	FailoversRescued         int64     `json:"failoversRescued"`
+	URLTestSamples           int64     `json:"urlTestSamples"`
+	URLTestDisagreements     int64     `json:"urlTestDisagreements"`
+	URLTestEstSuccessSum     float64   `json:"urlTestEstSuccessSum"`
+	URLTestEstTTFBSum        float64   `json:"urlTestEstTtfbSum"`
+	URLTestEstTTFBCount      int64     `json:"urlTestEstTtfbCount"`
+	URLTestSavedTTFBSum      float64   `json:"urlTestSavedTtfbSum"`
+	URLTestSavedTTFBCount    int64     `json:"urlTestSavedTtfbCount"`
+	URLTestFailuresAvoided   float64   `json:"urlTestFailuresAvoided"`
+	HashSamples              int64     `json:"hashSamples"`
+	HashDisagreements        int64     `json:"hashDisagreements"`
+	HashEstSuccessSum        float64   `json:"hashEstSuccessSum"`
+	HashEstTTFBSum           float64   `json:"hashEstTtfbSum"`
+	HashEstTTFBCount         int64     `json:"hashEstTtfbCount"`
+	HashSavedTTFBSum         float64   `json:"hashSavedTtfbSum"`
+	HashSavedTTFBCount       int64     `json:"hashSavedTtfbCount"`
+	HashFailuresAvoided      float64   `json:"hashFailuresAvoided"`
+	BaselineChecks           int64     `json:"baselineChecks"`
+	BaselineObservedChecks   int64     `json:"baselineObservedChecks"`
+}
+
 type groupState struct {
 	Members   []string              `json:"members"`
 	Pinned    string                `json:"pinned,omitempty"`
@@ -195,6 +263,7 @@ type groupState struct {
 	Failovers int64                 `json:"failovers"`
 	Nodes     map[string]*nodeStats `json:"nodes"`
 	Sites     map[string]*siteEntry `json:"sites"`
+	Eval      *evalState            `json:"eval,omitempty"`
 }
 
 type persistedState struct {
@@ -317,8 +386,15 @@ func (e *Engine) SetPinned(groupName, node string) {
 
 // SelectOrdered ranks candidate nodes for a request and returns up to 3 choices (primary + backups for Fast Failover).
 func (e *Engine) SelectOrdered(groupName string, candidates []CandidateInput, req RequestContext, pinned string) []Selection {
+	sels, _ := e.SelectWithShadow(groupName, candidates, req, pinned)
+	return sels
+}
+
+// SelectWithShadow ranks candidate nodes for Smart routing while simultaneously computing
+// counterfactual shadow baseline picks (URLTest "最佳" and ConsistentHash "均衡") without diverting traffic.
+func (e *Engine) SelectWithShadow(groupName string, candidates []CandidateInput, req RequestContext, pinned string) ([]Selection, ShadowDecision) {
 	if len(candidates) == 0 {
-		return nil
+		return nil, ShadowDecision{}
 	}
 
 	e.mu.Lock()
@@ -426,9 +502,21 @@ func (e *Engine) SelectOrdered(groupName string, candidates []CandidateInput, re
 		}
 	}
 
+	hashKey := req.Site
+	if hashKey == "" {
+		hashKey = req.Proto
+	}
+	shadow := ShadowDecision{
+		URLTestNode: pickURLTestBaseline(candidates),
+		HashNode:    pickHashBaseline(candidates, hashKey),
+	}
+	if len(ordered) > 0 {
+		shadow.SmartNode = ordered[0].Node
+	}
+
 	g.Decisions++
 	e.totalDecisions++
-	return ordered
+	return ordered, shadow
 }
 
 // BestNode returns the deterministic highest-quality node name without counting a decision or adding exploration noise.
@@ -517,6 +605,23 @@ func (e *Engine) RecordOutcome(obs Observation) {
 	g := e.ensureGroupLocked(obs.Group)
 	ns := e.ensureNodeLocked(g, obs.Node, now)
 	decayNodeLocked(ns, now)
+
+	// Secondary post-close throughput-only updates refine sustained bandwidth without double-counting decisions.
+	if obs.ThroughputOnly {
+		if obs.Outcome == OutcomeSuccess && obs.BytesRead >= 32*1024 && obs.DurationMs >= 50 {
+			kbps := (float64(obs.BytesRead) / 1024.0) / (obs.DurationMs / 1000.0)
+			if kbps > 0 && kbps < 1024*1024 {
+				ns.EWMAThroughputKBps = updateEWMA(ns.EWMAThroughputKBps, kbps, ewmaAlphaSlow)
+				ns.LastUpdatedAt = now
+				e.dirty = true
+			}
+		}
+		return
+	}
+
+	// Compute counterfactual shadow-baseline evaluation BEFORE mutating node posteriors with obs.
+	estURLTestMs, estHashMs := recordShadowEvalLocked(g, obs, now)
+
 	ns.Samples++
 	ns.LastUpdatedAt = now
 	ns.HalfOpenInFlight = false
@@ -612,16 +717,20 @@ func (e *Engine) RecordOutcome(obs Observation) {
 
 	// Append desensitized telemetry record to ring buffer.
 	rec := TelemetryRecord{
-		Timestamp: now.UTC(),
-		Group:     obs.Group,
-		Node:      obs.Node,
-		SiteHash:  e.hashSiteLocked(obs.Site),
-		Proto:     obs.Proto,
-		DialMs:    math.Round(obs.DialMs*10) / 10,
-		TTFBMs:    math.Round(obs.TTFBMs*10) / 10,
-		Bytes:     obs.BytesRead + obs.BytesWritten,
-		Outcome:   obs.Outcome,
-		Failover:  obs.FailoverAttempt,
+		Timestamp:    now.UTC(),
+		Group:        obs.Group,
+		Node:         obs.Node,
+		SiteHash:     e.hashSiteLocked(obs.Site),
+		Proto:        obs.Proto,
+		DialMs:       math.Round(obs.DialMs*10) / 10,
+		TTFBMs:       math.Round(obs.TTFBMs*10) / 10,
+		Bytes:        obs.BytesRead + obs.BytesWritten,
+		Outcome:      obs.Outcome,
+		Failover:     obs.FailoverAttempt,
+		URLTestNode:  obs.URLTestNode,
+		HashNode:     obs.HashNode,
+		EstURLTestMs: math.Round(estURLTestMs*10) / 10,
+		EstHashMs:    math.Round(estHashMs*10) / 10,
 	}
 	if len(e.telemetry) >= maxTelemetryRecords {
 		copy(e.telemetry, e.telemetry[1:])
@@ -646,10 +755,12 @@ func (e *Engine) Snapshot() StatusSnapshot {
 	sort.Strings(groupNames)
 
 	totalSites := 0
+	globalEval := &evalState{}
 	groups := make([]GroupSnapshot, 0, len(groupNames))
 	for _, name := range groupNames {
 		g := e.groups[name]
 		totalSites += len(g.Sites)
+		mergeEvalState(globalEval, g.Eval)
 
 		memberList := g.Members
 		if len(memberList) == 0 {
@@ -750,6 +861,7 @@ func (e *Engine) Snapshot() StatusSnapshot {
 			Decisions:   g.Decisions,
 			Failovers:   g.Failovers,
 			SiteCount:   len(g.Sites),
+			Evaluation:  buildEvalSnapshot(g.Eval),
 			Nodes:       nodeSnaps,
 			Sites:       siteSnaps,
 		})
@@ -768,6 +880,7 @@ func (e *Engine) Snapshot() StatusSnapshot {
 		TrackedSites:   totalSites,
 		TelemetryCount: len(e.telemetry),
 		PersistedAt:    persistedCopy,
+		Evaluation:     buildEvalSnapshot(globalEval),
 		Groups:         groups,
 	}
 }
@@ -799,6 +912,18 @@ func (e *Engine) ExportTelemetry() []TelemetryRecord {
 	out := make([]TelemetryRecord, len(e.telemetry))
 	copy(out, e.telemetry)
 	return out
+}
+
+// ExportTelemetryJSONL serializes all buffered desensitized telemetry records as newline-delimited JSON (JSONL).
+func (e *Engine) ExportTelemetryJSONL() []byte {
+	records := e.ExportTelemetry()
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	for _, rec := range records {
+		_ = enc.Encode(rec)
+	}
+	return buf.Bytes()
 }
 
 // SaveNow atomically flushes learned state to disk when StatePath is configured.
@@ -915,7 +1040,7 @@ func (e *Engine) loadFromDisk() {
 		return
 	}
 	var loaded persistedState
-	if err := json.Unmarshal(raw, &loaded); err != nil || loaded.Version != persistedSchemaVersion {
+	if err := json.Unmarshal(raw, &loaded); err != nil || (loaded.Version != 1 && loaded.Version != persistedSchemaVersion) {
 		return
 	}
 	if loaded.Salt != "" {
@@ -978,6 +1103,7 @@ func resetGroupLocked(g *groupState, now time.Time) {
 	g.Decisions = 0
 	g.Failovers = 0
 	g.Pinned = ""
+	g.Eval = nil
 	g.Sites = make(map[string]*siteEntry)
 	freshNodes := make(map[string]*nodeStats, len(g.Members))
 	for _, m := range g.Members {
@@ -1137,4 +1263,302 @@ func randomSalt() string {
 		return "egresscope"
 	}
 	return hex.EncodeToString(b)
+}
+
+func pickURLTestBaseline(candidates []CandidateInput) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	bestAlive := ""
+	bestAliveDelay := uint16(0xffff)
+	firstAlive := ""
+	bestAny := ""
+	bestAnyDelay := uint16(0xffff)
+
+	for _, c := range candidates {
+		delayValid := c.URLTestDelayMs > 0 && c.URLTestDelayMs < 0xffff
+		if c.Alive {
+			if firstAlive == "" {
+				firstAlive = c.Name
+			}
+			if delayValid && c.URLTestDelayMs < bestAliveDelay {
+				bestAliveDelay = c.URLTestDelayMs
+				bestAlive = c.Name
+			}
+		}
+		if delayValid && c.URLTestDelayMs < bestAnyDelay {
+			bestAnyDelay = c.URLTestDelayMs
+			bestAny = c.Name
+		}
+	}
+	switch {
+	case bestAlive != "":
+		return bestAlive
+	case firstAlive != "":
+		return firstAlive
+	case bestAny != "":
+		return bestAny
+	default:
+		return candidates[0].Name
+	}
+}
+
+func pickHashBaseline(candidates []CandidateInput, key string) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	pool := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if c.Alive {
+			pool = append(pool, c.Name)
+		}
+	}
+	if len(pool) == 0 {
+		for _, c := range candidates {
+			pool = append(pool, c.Name)
+		}
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	idx := int(h.Sum64() % uint64(len(pool)))
+	return pool[idx]
+}
+
+func estimateBaselineLocked(g *groupState, baseNode, site string, now time.Time) (estSuccess float64, estTTFB float64, observed bool) {
+	ns := g.Nodes[baseNode]
+	if ns == nil {
+		return defaultPriorAlpha / (defaultPriorAlpha + defaultPriorBeta), 420.0, false
+	}
+	decayNodeLocked(ns, now)
+	gAlpha := math.Max(1.0, ns.Alpha)
+	gBeta := math.Max(0.5, ns.Beta)
+	estSuccess = gAlpha / (gAlpha + gBeta)
+
+	var globalLatency float64
+	urlDelay := 0.0
+	if ns.LastURLTestMs > 0 && ns.LastURLTestMs < 0xffff {
+		urlDelay = float64(ns.LastURLTestMs)
+	}
+	switch {
+	case ns.EWMATTFBMs > 0 && urlDelay > 0:
+		pw := 1.0 / (1.0 + float64(ns.Samples)/3.0)
+		globalLatency = pw*urlDelay + (1.0-pw)*ns.EWMATTFBMs
+	case ns.EWMATTFBMs > 0:
+		globalLatency = ns.EWMATTFBMs
+	case urlDelay > 0:
+		globalLatency = urlDelay * 1.15
+	default:
+		globalLatency = 420.0
+	}
+	estTTFB = globalLatency
+	observed = ns.Samples > 0
+
+	if site != "" {
+		if se := g.Sites[site]; se != nil {
+			if sn := se.Nodes[baseNode]; sn != nil && sn.Samples > 0 {
+				decaySiteNodeLocked(sn, now)
+				sAlpha := math.Max(1.0, sn.Alpha)
+				sBeta := math.Max(0.5, sn.Beta)
+				sw := float64(sn.Samples) / (float64(sn.Samples) + 3.0)
+				estSuccess = (1.0-sw)*estSuccess + sw*(sAlpha/(sAlpha+sBeta))
+				if sn.EWMATTFBMs > 0 {
+					lw := float64(sn.Samples) / (float64(sn.Samples) + 2.5)
+					estTTFB = (1.0-lw)*estTTFB + lw*sn.EWMATTFBMs
+				}
+				observed = true
+			}
+		}
+	}
+
+	if !ns.CircuitUntil.IsZero() && now.Before(ns.CircuitUntil) {
+		estSuccess *= 0.35
+	}
+	return clamp(estSuccess, 0.05, 0.999), estTTFB, observed
+}
+
+func recordShadowEvalLocked(g *groupState, obs Observation, now time.Time) (estURLTestMs float64, estHashMs float64) {
+	if g.Eval == nil {
+		g.Eval = &evalState{}
+	}
+	ev := g.Eval
+	ev.Samples++
+	actualSuccess := 0.0
+	if obs.Outcome == OutcomeSuccess {
+		actualSuccess = 1.0
+		ev.SmartSuccesses++
+		if obs.FailoverAttempt > 0 {
+			ev.FailoversRescued++
+		}
+		if obs.TTFBMs > 0 {
+			ev.SmartTTFBSum += obs.TTFBMs
+			ev.SmartTTFBCount++
+			if len(ev.SmartTTFBWindow) >= maxEvalTTFBWindow {
+				copy(ev.SmartTTFBWindow, ev.SmartTTFBWindow[1:])
+				ev.SmartTTFBWindow[len(ev.SmartTTFBWindow)-1] = obs.TTFBMs
+			} else {
+				ev.SmartTTFBWindow = append(ev.SmartTTFBWindow, obs.TTFBMs)
+			}
+		}
+	}
+
+	if obs.URLTestNode != "" {
+		ev.URLTestSamples++
+		if obs.URLTestNode == obs.Node {
+			ev.URLTestEstSuccessSum += actualSuccess
+			if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
+				ev.URLTestEstTTFBSum += obs.TTFBMs
+				ev.URLTestEstTTFBCount++
+				ev.URLTestSavedTTFBCount++
+				estURLTestMs = obs.TTFBMs
+			}
+		} else {
+			ev.URLTestDisagreements++
+			ev.BaselineChecks++
+			estSucc, estLat, observed := estimateBaselineLocked(g, obs.URLTestNode, obs.Site, now)
+			if observed {
+				ev.BaselineObservedChecks++
+			}
+			ev.URLTestEstSuccessSum += estSucc
+			ev.URLTestFailuresAvoided += actualSuccess - estSucc
+			if estLat > 0 {
+				ev.URLTestEstTTFBSum += estLat
+				ev.URLTestEstTTFBCount++
+				estURLTestMs = estLat
+				if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
+					ev.URLTestSavedTTFBSum += estLat - obs.TTFBMs
+					ev.URLTestSavedTTFBCount++
+				}
+			}
+		}
+	}
+
+	if obs.HashNode != "" {
+		ev.HashSamples++
+		if obs.HashNode == obs.Node {
+			ev.HashEstSuccessSum += actualSuccess
+			if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
+				ev.HashEstTTFBSum += obs.TTFBMs
+				ev.HashEstTTFBCount++
+				ev.HashSavedTTFBCount++
+				estHashMs = obs.TTFBMs
+			}
+		} else {
+			ev.HashDisagreements++
+			ev.BaselineChecks++
+			estSucc, estLat, observed := estimateBaselineLocked(g, obs.HashNode, obs.Site, now)
+			if observed {
+				ev.BaselineObservedChecks++
+			}
+			ev.HashEstSuccessSum += estSucc
+			ev.HashFailuresAvoided += actualSuccess - estSucc
+			if estLat > 0 {
+				ev.HashEstTTFBSum += estLat
+				ev.HashEstTTFBCount++
+				estHashMs = estLat
+				if obs.Outcome == OutcomeSuccess && obs.TTFBMs > 0 {
+					ev.HashSavedTTFBSum += estLat - obs.TTFBMs
+					ev.HashSavedTTFBCount++
+				}
+			}
+		}
+	}
+
+	return estURLTestMs, estHashMs
+}
+
+func mergeEvalState(dst, src *evalState) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.Samples += src.Samples
+	dst.SmartSuccesses += src.SmartSuccesses
+	dst.SmartTTFBSum += src.SmartTTFBSum
+	dst.SmartTTFBCount += src.SmartTTFBCount
+	dst.SmartTTFBWindow = append(dst.SmartTTFBWindow, src.SmartTTFBWindow...)
+	dst.FailoversRescued += src.FailoversRescued
+	dst.URLTestSamples += src.URLTestSamples
+	dst.URLTestDisagreements += src.URLTestDisagreements
+	dst.URLTestEstSuccessSum += src.URLTestEstSuccessSum
+	dst.URLTestEstTTFBSum += src.URLTestEstTTFBSum
+	dst.URLTestEstTTFBCount += src.URLTestEstTTFBCount
+	dst.URLTestSavedTTFBSum += src.URLTestSavedTTFBSum
+	dst.URLTestSavedTTFBCount += src.URLTestSavedTTFBCount
+	dst.URLTestFailuresAvoided += src.URLTestFailuresAvoided
+	dst.HashSamples += src.HashSamples
+	dst.HashDisagreements += src.HashDisagreements
+	dst.HashEstSuccessSum += src.HashEstSuccessSum
+	dst.HashEstTTFBSum += src.HashEstTTFBSum
+	dst.HashEstTTFBCount += src.HashEstTTFBCount
+	dst.HashSavedTTFBSum += src.HashSavedTTFBSum
+	dst.HashSavedTTFBCount += src.HashSavedTTFBCount
+	dst.HashFailuresAvoided += src.HashFailuresAvoided
+	dst.BaselineChecks += src.BaselineChecks
+	dst.BaselineObservedChecks += src.BaselineObservedChecks
+}
+
+func buildEvalSnapshot(ev *evalState) EvalSnapshot {
+	if ev == nil || ev.Samples == 0 {
+		return EvalSnapshot{}
+	}
+	round1 := func(v float64) float64 { return math.Round(v*10) / 10 }
+	snap := EvalSnapshot{
+		Samples:                  ev.Samples,
+		SmartSuccessRate:         round1(float64(ev.SmartSuccesses) * 100.0 / float64(ev.Samples)),
+		FailoversRescued:         ev.FailoversRescued,
+		FailuresAvoidedVsURLTest: round1(ev.URLTestFailuresAvoided),
+		FailuresAvoidedVsHash:    round1(ev.HashFailuresAvoided),
+	}
+	if ev.SmartTTFBCount > 0 {
+		snap.SmartAvgTTFBMs = round1(ev.SmartTTFBSum / float64(ev.SmartTTFBCount))
+	}
+	if len(ev.SmartTTFBWindow) > 0 {
+		sorted := make([]float64, len(ev.SmartTTFBWindow))
+		copy(sorted, ev.SmartTTFBWindow)
+		sort.Float64s(sorted)
+		snap.SmartP50TTFBMs = round1(percentileSorted(sorted, 0.50))
+		snap.SmartP95TTFBMs = round1(percentileSorted(sorted, 0.95))
+	}
+	if ev.URLTestSamples > 0 {
+		snap.URLTestDisagreeRate = round1(float64(ev.URLTestDisagreements) * 100.0 / float64(ev.URLTestSamples))
+		snap.URLTestEstSuccessRate = round1(ev.URLTestEstSuccessSum * 100.0 / float64(ev.URLTestSamples))
+	}
+	if ev.URLTestEstTTFBCount > 0 {
+		snap.URLTestEstAvgTTFBMs = round1(ev.URLTestEstTTFBSum / float64(ev.URLTestEstTTFBCount))
+	}
+	if ev.URLTestSavedTTFBCount > 0 {
+		snap.SavedVsURLTestMs = round1(ev.URLTestSavedTTFBSum / float64(ev.URLTestSavedTTFBCount))
+	}
+	if ev.HashSamples > 0 {
+		snap.HashDisagreeRate = round1(float64(ev.HashDisagreements) * 100.0 / float64(ev.HashSamples))
+		snap.HashEstSuccessRate = round1(ev.HashEstSuccessSum * 100.0 / float64(ev.HashSamples))
+	}
+	if ev.HashEstTTFBCount > 0 {
+		snap.HashEstAvgTTFBMs = round1(ev.HashEstTTFBSum / float64(ev.HashEstTTFBCount))
+	}
+	if ev.HashSavedTTFBCount > 0 {
+		snap.SavedVsHashMs = round1(ev.HashSavedTTFBSum / float64(ev.HashSavedTTFBCount))
+	}
+	if ev.BaselineChecks > 0 {
+		snap.BaselineCoverage = round1(float64(ev.BaselineObservedChecks) * 100.0 / float64(ev.BaselineChecks))
+	} else {
+		snap.BaselineCoverage = 100.0
+	}
+	return snap
+}
+
+func percentileSorted(sorted []float64, p float64) float64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	if len(sorted) == 1 {
+		return sorted[0]
+	}
+	idx := p * float64(len(sorted)-1)
+	lo := int(math.Floor(idx))
+	hi := int(math.Ceil(idx))
+	if lo == hi {
+		return sorted[lo]
+	}
+	frac := idx - float64(lo)
+	return sorted[lo]*(1.0-frac) + sorted[hi]*frac
 }

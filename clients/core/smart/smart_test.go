@@ -1,6 +1,8 @@
 package smart
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	mrand "math/rand"
 	"path/filepath"
@@ -334,5 +336,105 @@ func BenchmarkSelectOrdered(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = eng.SelectOrdered(group, cands, req, "")
+	}
+}
+
+func TestShadowEvaluationCounterfactualAndJSONL(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 42,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"NodePingFast", "NodeRealFast"})
+
+	// Seed real observations: NodePingFast has low synthetic ping (40ms) but awful real TTFB (900ms) and 50% failure;
+	// NodeRealFast has 110ms ping but snappy 120ms real TTFB and 100% success.
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodePingFast", Site: "openai.com", Proto: "tcp",
+			DialMs: 45, TTFBMs: 900, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodePingFast", Site: "openai.com", Proto: "tcp",
+			DialMs: 45, Outcome: OutcomeTimeout, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeRealFast", Site: "openai.com", Proto: "tcp",
+			DialMs: 95, TTFBMs: 120, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+	// Reset evaluation counters cleanly via Reset? No, keep node stats and measure new shadow decisions directly:
+	cands := []CandidateInput{
+		{Name: "NodePingFast", Alive: true, URLTestDelayMs: 40},
+		{Name: "NodeRealFast", Alive: true, URLTestDelayMs: 110},
+	}
+
+	var shadow ShadowDecision
+	for i := 0; i < 10; i++ {
+		var sels []Selection
+		sels, shadow = eng.SelectWithShadow(group, cands, RequestContext{Site: "openai.com", Proto: "tcp", Now: now}, "")
+		if len(sels) == 0 || sels[0].Node != "NodeRealFast" {
+			t.Fatalf("expected Smart to pick NodeRealFast, got %+v", sels)
+		}
+		if shadow.URLTestNode != "NodePingFast" {
+			t.Fatalf("expected shadow URLTest baseline to pick NodePingFast (40ms ping), got %q", shadow.URLTestNode)
+		}
+		if shadow.HashNode == "" {
+			t.Fatalf("expected non-empty shadow HashNode")
+		}
+		eng.RecordOutcome(Observation{
+			Group: group, Node: sels[0].Node, Site: "openai.com", Proto: "tcp",
+			DialMs: 90, TTFBMs: 115, Outcome: OutcomeSuccess,
+			FailoverAttempt: 0, URLTestNode: shadow.URLTestNode, HashNode: shadow.HashNode,
+			Timestamp: now,
+		})
+		// Secondary throughput-only post-close update must NOT double-count samples!
+		eng.RecordOutcome(Observation{
+			Group: group, Node: sels[0].Node, Site: "openai.com", Proto: "tcp",
+			BytesRead: 256 * 1024, DurationMs: 500, Outcome: OutcomeSuccess,
+			ThroughputOnly: true, Timestamp: now,
+		})
+	}
+
+	snap := eng.Snapshot()
+	ev := snap.Evaluation
+	// 18 seed outcomes + 10 evaluated outcomes = 28 (the 10 ThroughputOnly updates must NOT be counted!)
+	if ev.Samples != 28 {
+		t.Fatalf("expected 28 total eval samples (excluding ThroughputOnly), got %d", ev.Samples)
+	}
+	if ev.URLTestDisagreeRate < 99.0 {
+		t.Fatalf("expected ~100%% disagreement with URLTest on the 10 shadow requests, got %.1f%%", ev.URLTestDisagreeRate)
+	}
+	if ev.SavedVsURLTestMs < 500.0 {
+		t.Fatalf("expected Smart to save >500ms vs URLTest counterfactual, got %.1fms", ev.SavedVsURLTestMs)
+	}
+	if ev.FailuresAvoidedVsURLTest <= 0 {
+		t.Fatalf("expected positive failures avoided vs URLTest, got %.2f", ev.FailuresAvoidedVsURLTest)
+	}
+	if ev.SmartP50TTFBMs <= 0 || ev.SmartP95TTFBMs < ev.SmartP50TTFBMs {
+		t.Fatalf("expected valid P50/P95 TTFB, got p50=%.1f p95=%.1f", ev.SmartP50TTFBMs, ev.SmartP95TTFBMs)
+	}
+	if ev.BaselineCoverage < 99.0 {
+		t.Fatalf("expected ~100%% baseline observation coverage, got %.1f%%", ev.BaselineCoverage)
+	}
+
+	// Verify desensitized JSONL export parses line-by-line and includes shadow baseline fields.
+	jsonl := eng.ExportTelemetryJSONL()
+	lines := bytes.Split(bytes.TrimSpace(jsonl), []byte("\n"))
+	if len(lines) != 28 {
+		t.Fatalf("expected 28 JSONL lines (excluding ThroughputOnly), got %d", len(lines))
+	}
+	var last TelemetryRecord
+	if err := json.Unmarshal(lines[len(lines)-1], &last); err != nil {
+		t.Fatalf("unmarshal last JSONL line failed: %v", err)
+	}
+	if last.URLTestNode != "NodePingFast" || last.HashNode == "" || last.EstURLTestMs < 500 {
+		t.Fatalf("unexpected shadow fields in JSONL record: %+v", last)
+	}
+	if last.SiteHash == "" || last.SiteHash == "openai.com" {
+		t.Fatalf("expected hashed site in JSONL record, got %q", last.SiteHash)
 	}
 }

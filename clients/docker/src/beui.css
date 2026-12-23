@@ -1,0 +1,197 @@
+@layer theme, base, legacy, components, utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
+@import "tailwindcss/theme.css" layer(theme);
+@import "./styles.css" layer(legacy);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Minimal Preflight-free base so Tailwind border-* utilities work without zeroing legacy margins */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-style: solid;
+    border-width: 0;
+    border-color: var(--border);
+  }
+
+  button {
+    background-color: transparent;
+    background-image: none;
+    padding: 0;
+  }
+
+  ol,
+  ul,
+  menu {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+/* Official beUI theme.json tokens (light / dark) */
+@layer legacy {
+  :root {
+    --border-strong: oklch(15% 0 0 / 0.14);
+    --neon: oklch(80% 0.22 145);
+    --glass-bg: oklch(99% 0 0 / 0.82);
+    --glass-border: oklch(15% 0 0 / 0.09);
+    --glass-strong-bg: rgb(255 255 255 / 0.9);
+    --glass-thin-bg: rgb(255 255 255 / 0.65);
+  }
+
+  :root[data-theme="dark"] {
+    --border-strong: rgb(255 255 255 / 0.14);
+    --neon: oklch(80% 0.22 145);
+    --glass-bg: rgb(28 28 32 / 0.86);
+    --glass-border: rgb(255 255 255 / 0.1);
+    --glass-strong-bg: rgb(28 28 32 / 0.92);
+    --glass-thin-bg: rgb(21 21 24 / 0.72);
+  }
+}
+
+/* Collision-free Tailwind v4 / beUI semantic token bridge to HeroUI v3 variables.
+   Note: in styles.css, --muted is a text color and --accent is bright primary blue,
+   whereas beUI/shadcn expect bg-muted (surface) and bg-accent (subtle hover surface). */
+@theme inline {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--overlay);
+  --color-popover-foreground: var(--overlay-foreground);
+
+  --color-primary: var(--primary);
+  --color-primary-foreground: #ffffff;
+  --color-secondary: var(--surface-secondary);
+  --color-secondary-foreground: var(--foreground);
+
+  --color-muted: var(--surface-secondary);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--surface-hover);
+  --color-accent-foreground: var(--foreground);
+
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: #ffffff;
+
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--border);
+  --color-ring: var(--focus);
+
+  --color-neon: var(--neon);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+}
+
+@layer components {
+  /* Sidebar Command Palette trigger (⌘K) */
+  .sidebar-cmd-btn {
+    height: 36px;
+    margin: 0 2px 10px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface-secondary);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .sidebar-cmd-btn:hover {
+    background: var(--surface-hover);
+    color: var(--foreground);
+    border-color: var(--border-strong);
+  }
+
+  .sidebar-cmd-btn svg {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+  }
+
+  .sidebar-cmd-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sidebar-cmd-kbd {
+    margin-left: auto;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .sidebar.is-collapsed .sidebar-cmd-btn {
+    width: 44px;
+    height: 36px;
+    margin-inline: auto;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .sidebar.is-collapsed .sidebar-cmd-label,
+  .sidebar.is-collapsed .sidebar-cmd-kbd {
+    display: none;
+  }
+
+  @media (max-width: 1024px) and (min-width: 721px) {
+    .sidebar .sidebar-cmd-btn {
+      width: 44px;
+      height: 36px;
+      margin-inline: auto;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .sidebar .sidebar-cmd-label,
+    .sidebar .sidebar-cmd-kbd {
+      display: none;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .sidebar .sidebar-cmd-btn {
+      display: none;
+    }
+  }
+
+  /* Prevent legacy container wrappers from doubling borders around beUI Tabs */
+  .connection-modebar > .beui-tabs-host {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    border-radius: 0;
+  }
+
+  .beui-tabs-host {
+    max-width: 100%;
+  }
+
+  /* Ensure legacy .connection-modebar button height/color doesn't distort beUI TabsTrigger */
+  .connection-modebar .beui-tabs-host button {
+    height: auto;
+    padding: 0.3125rem 0.75rem;
+    font-size: 13px;
+  }
+}

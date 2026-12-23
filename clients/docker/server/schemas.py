@@ -93,6 +93,10 @@ class TrafficAnomalySettingsRequest(BaseModel):
     protectedTargets: list[str] = Field(default_factory=list, max_length=128)
 
 
+class TrafficAnomalyResolveRequest(BaseModel):
+    decision: str = Field(pattern="^(direct|block|dismiss)$")
+
+
 class RuleSetRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     url: str = Field(min_length=8, max_length=2048)
@@ -137,36 +141,22 @@ class GitHubSyncRequest(BaseModel):
     token: str | None = Field(default=None, min_length=1, max_length=512)
 
 
-class RotationComboRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
-    subscriptionIds: list[str] = Field(min_length=1, max_length=24)
-    strategy: str = Field(default="smart", pattern="^(region_sticky|latency_first|region_round_robin|round_robin|smart)$")
-    rotateIntervalSeconds: int = Field(default=1800, ge=300, le=604800)
-    crossRegionIntervalSeconds: int = Field(default=259200, ge=3600, le=2_592_000)
+class SmartResetRequest(BaseModel):
+    group: str = Field(default="", max_length=300)
+
+
+class G94BootstrapRequest(BaseModel):
+    installScriptUrl: str = Field(min_length=8, max_length=4096)
+    name: str = Field(default="G94 Cloud", min_length=1, max_length=120)
+    tunnelEnabled: bool = True
+    activateGateway: bool = True
+
+
+class G94SettingsRequest(BaseModel):
     enabled: bool = True
-    # 轮换偏好：启用因素的有序优先级列表（高优先级在前）。空/缺省用默认顺序。
-    rotationPrefs: list[str] = Field(default_factory=list, max_length=6)
-
-
-class RotationComboUpdateRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=60)
-    subscriptionIds: list[str] | None = Field(default=None, max_length=24)
-    strategy: str | None = Field(default=None, pattern="^(region_sticky|latency_first|region_round_robin|round_robin|smart)$")
-    rotateIntervalSeconds: int | None = Field(default=None, ge=300, le=604800)
-    crossRegionIntervalSeconds: int | None = Field(default=None, ge=3600, le=2_592_000)
-    enabled: bool | None = None
-    rotationPrefs: list[str] | None = Field(default=None, max_length=6)
-
-
-class NodeRegionSeedRequest(BaseModel):
-    subscriptionIds: list[str] = Field(default_factory=list, max_length=24)
-
-
-class NodeRegionRequest(BaseModel):
-    country: str = Field(default="", max_length=60)
-    region: str = Field(default="", max_length=120)
-
-
-class KernelDownloadRequest(BaseModel):
-    version: str = Field(min_length=1, max_length=40)
-    confirmUnverified: bool = False
+    tunnelEnabled: bool = True
+    apiBaseUrl: str = Field(default="https://www.g94cloud.com", min_length=8, max_length=512)
+    gatewayUrl: str = Field(default="wss://frp.g94cloud.com/tunnel", min_length=6, max_length=512)
+    nexusUuid: str = Field(default="", max_length=128)
+    nexusSecret: str | None = Field(default=None, max_length=512)
+    subscriptionUrl: str | None = Field(default=None, max_length=4096)

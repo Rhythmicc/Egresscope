@@ -9,18 +9,24 @@ import httpx
 class MihomoClient:
     """Small controller adapter; domain services should not depend on httpx directly."""
 
-    def __init__(self, controller_url: str, controller_secret: str) -> None:
+    def __init__(self, controller_url: str, controller_secret: str, smart_url: str = "") -> None:
         self.controller_url = controller_url
         self.controller_secret = controller_secret
+        self.smart_url = smart_url.rstrip("/") if smart_url else ""
         self.client: httpx.AsyncClient | None = None
+        self.smart_client: httpx.AsyncClient | None = None
 
     async def start(self) -> None:
         headers = {"Authorization": f"Bearer {self.controller_secret}"} if self.controller_secret else {}
         self.client = httpx.AsyncClient(base_url=self.controller_url, headers=headers, timeout=8)
+        if self.smart_url:
+            self.smart_client = httpx.AsyncClient(base_url=self.smart_url, headers=headers, timeout=8)
 
     async def close(self) -> None:
         if self.client:
             await self.client.aclose()
+        if self.smart_client:
+            await self.smart_client.aclose()
 
     async def get(self, path: str) -> dict:
         if not self.client:
@@ -52,8 +58,37 @@ class MihomoClient:
     async def reload_config(self, payload: str) -> None:
         if not self.client:
             raise RuntimeError("mihomo client is not started")
+        if self.smart_client is not None:
+            try:
+                response = await self.smart_client.put("/reload", json={"payload": payload})
+                if response.status_code != 404:
+                    response.raise_for_status()
+                    return
+            except httpx.ConnectError:
+                pass
         response = await self.client.put("/configs?force=true", json={"payload": payload})
         response.raise_for_status()
+
+    async def smart_status(self) -> dict:
+        if not self.smart_client:
+            raise RuntimeError("smart sidecar client is not configured")
+        response = await self.smart_client.get("/smart")
+        response.raise_for_status()
+        return response.json()
+
+    async def smart_reset(self, group: str = "") -> dict:
+        if not self.smart_client:
+            raise RuntimeError("smart sidecar client is not configured")
+        response = await self.smart_client.post("/smart/reset", json={"group": group})
+        response.raise_for_status()
+        return response.json()
+
+    async def smart_telemetry(self, fmt: str = "jsonl") -> tuple[bytes, str]:
+        if not self.smart_client:
+            raise RuntimeError("smart sidecar client is not configured")
+        response = await self.smart_client.get("/smart/telemetry", params={"format": fmt})
+        response.raise_for_status()
+        return response.content, response.headers.get("content-type", "application/x-ndjson; charset=utf-8")
 
     async def refresh_rule_provider(self, provider: str) -> None:
         if not self.client:

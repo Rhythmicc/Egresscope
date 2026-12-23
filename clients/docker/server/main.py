@@ -33,11 +33,32 @@ from .auth import LoginRateLimiter
 from .config import Settings
 from .database import connect as connect_database
 from .database import migrate as migrate_database
+from .health import HealthMonitor, evaluate_subscription_health
 from .mihomo import MihomoClient
 from .proxy_access import proxy_access, proxy_credentials
-from .geoip import COUNTRY_FLAGS, GeoIPResolver, install_mmdb_from_url, normalize_country
-from .kernel import KernelManager
-from .rotation import choose_rotation, city_of, normalize_city, pool_profiles
+from .g94 import (
+    G94_SUBSCRIPTION_USER_AGENT,
+    G94Store,
+    G94Supervisor,
+    extract_install_script_url,
+    inject_g94_direct_rules,
+    is_g94_subscription_url,
+    mantle_nodes_url_for,
+    merge_g94_mantle_nodes,
+    parse_install_script,
+    parse_mantle_nodes_response,
+    subscription_user_agent,
+)
+from .geoip import (
+    COUNTRY_CODES,
+    COUNTRY_FLAGS,
+    ENGLISH_COUNTRY_NAMES,
+    GeoIPResolver,
+    city_of,
+    country_of_city,
+    install_mmdb_from_url,
+    normalize_country,
+)
 from .schemas import (
     AISettingsRequest,
     ChangePasswordRequest,
@@ -45,21 +66,20 @@ from .schemas import (
     CustomRuleRequest,
     CustomRuleUpdateRequest,
     DeviceAliasesRequest,
+    G94BootstrapRequest,
+    G94SettingsRequest,
     GitHubSyncRequest,
-    KernelDownloadRequest,
     LoginRequest,
-    NodeRegionRequest,
-    NodeRegionSeedRequest,
     RuleMoveRequest,
     RuleSetRequest,
     RuleSetUpdateRequest,
-    RotationComboRequest,
-    RotationComboUpdateRequest,
+    SmartResetRequest,
     StrategySelectRequest,
     SubscriptionRequest,
     SubscriptionAIAnalyzeRequest,
     SubscriptionFilterRequest,
     SubscriptionUpdateRequest,
+    TrafficAnomalyResolveRequest,
     TrafficAnomalySettingsRequest,
     UpdateUserRequest,
 )
@@ -75,6 +95,7 @@ from .traffic_anomaly import (
     TargetTrafficWindow,
     TrafficAnomalyAnalyzer,
     TrafficAnomalyStore,
+    fallback_autonomous_decision,
     is_protected_target,
     normalized_target,
     target_rule,
@@ -87,7 +108,6 @@ logger = logging.getLogger("egresscope")
 settings = Settings()
 _mmdb_managed_path = settings.geoip_mmdb_path or str(Path(settings.data_dir) / "geoip" / "GeoLite2-City.mmdb")
 geoip_resolver = GeoIPResolver(_mmdb_managed_path, settings.geoip_online_service)
-kernel_manager = KernelManager(settings.mihomo_bin_dir)
 DISPLAY_TIMEZONE = ZoneInfo(settings.timezone)
 INFRASTRUCTURE_SOURCE_IPS = frozenset(
     address.strip() for address in settings.infrastructure_source_ips.split(",") if address.strip()
@@ -123,6 +143,10 @@ TRAFFIC_LEDGER_RANGES = {
 }
 TRAFFIC_LEDGER_SIGNIFICANT_BYTES = 1024**2
 CONNECTION_SESSION_RETENTION_DAYS = 32
+TRAFFIC_LEDGER_QUERY_SEMAPHORE = asyncio.Semaphore(1)
+TRAFFIC_LEDGER_CACHE_TTL_SECONDS = 2.0
+TRAFFIC_LEDGER_CACHE_MAX_ENTRIES = 64
+_traffic_ledger_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 
 
 def _is_infrastructure_source(address: str) -> bool:
@@ -319,7 +343,7 @@ login_limiter = LoginRateLimiter()
 password_change_limiter = LoginRateLimiter(attempts=5, window_seconds=300)
 
 
-mihomo = MihomoClient(settings.controller_url, settings.controller_secret)
+mihomo = MihomoClient(settings.controller_url, settings.controller_secret, settings.smart_url)
 
 
 RULE_OPTIONS = {"no-resolve"}
@@ -433,7 +457,39 @@ REGION_HINTS: dict[str, tuple[str, ...]] = {
 
 def _subscription_region(name: str) -> str | None:
     lowered = name.casefold()
-    return next((region for region, hints in REGION_HINTS.items() if any(hint.casefold() in lowered for hint in hints)), None)
+    # 国旗是供应商节点名中最稳定的国家信号；按 Unicode 区域指示符还原 ISO，
+    # 因而无需为每个国家手写 emoji。项目沿用既有约定：🇨🇳 节点表示台湾出口。
+    for index in range(len(name) - 1):
+        first, second = ord(name[index]), ord(name[index + 1])
+        if 0x1F1E6 <= first <= 0x1F1FF and 0x1F1E6 <= second <= 0x1F1FF:
+            iso = chr(ord("A") + first - 0x1F1E6) + chr(ord("A") + second - 0x1F1E6)
+            country = COUNTRY_CODES.get(iso) or ("台湾" if iso == "CN" else None)
+            if country:
+                return country
+
+    # 兼容既有常见国家关键词；拉丁文本使用 token 边界，避免诸如 “research”
+    # 误命中短代码或英文片段。
+    for region, hints in REGION_HINTS.items():
+        for hint in hints:
+            folded = hint.casefold()
+            if any("a" <= character <= "z" for character in folded):
+                if re.search(rf"(?<![a-z0-9]){re.escape(folded)}(?![a-z0-9])", lowered):
+                    return region
+            elif folded in lowered:
+                return region
+
+    # 节点名只有城市/IATA 机房码时，用已验证的城市词表反推国家。
+    city_country = country_of_city(city_of(name))
+    if city_country:
+        return city_country
+
+    for country in COUNTRY_CODES.values():
+        if country in name:
+            return country
+    for english, country in ENGLISH_COUNTRY_NAMES.items():
+        if re.search(rf"(?<![a-z0-9]){re.escape(english)}(?![a-z0-9])", lowered):
+            return country
+    return None
 
 
 def _surge_bool(value: str) -> bool:
@@ -610,16 +666,7 @@ def _overlay_subscription_nodes(config: dict[str, Any], nodes: list[dict[str, An
 
 DELIVERY_TEST_URL = "https://www.gstatic.com/generate_204"
 SURGE_DELIVERY_TEST_URL = "http://www.gstatic.com/generate_204"
-REGION_EMOJIS = {
-    "香港": "🇭🇰",
-    "日本": "🇯🇵",
-    "美国": "🇺🇸",
-    "新加坡": "🇸🇬",
-    "英国": "🇬🇧",
-    "台湾": "🇨🇳",
-    "德国": "🇩🇪",
-    "其他": "🌐",
-}
+REGION_EMOJIS = {**COUNTRY_FLAGS, "其他": "🌐"}
 DELIVERY_MAIN_POLICY = "🚀 节点选择"
 DELIVERY_MANUAL_POLICY = "🔧 手动切换"
 DELIVERY_DIRECT_POLICY = "🎯 全球直连"
@@ -627,57 +674,21 @@ DELIVERY_REJECT_POLICY = "🛑 全球拦截"
 DELIVERY_CLEAN_POLICY = "🍃 应用净化"
 DELIVERY_FINAL_POLICY = "🐟 漏网之鱼"
 DELIVERY_SERVICE_POLICIES = (
-    "💬 Ai平台",
-    "🐙 GitHub",
-    "🔍 谷歌服务",
-    "🎵 TikTok",
-    "📹 油管视频",
-    "🎥 奈飞视频",
-    "🎬 Disney+",
-    "🎞️ HBO",
-    "📺 巴哈姆特",
     "🌍 国外媒体",
     "📲 电报信息",
-    "🎓 学术资源",
-    "🪙 加密货币",
-    "🎮 游戏平台",
-    "📺 哔哩哔哩",
-    "🌏 国内媒体",
     "🍎 苹果服务",
-    "Ⓜ️ 微软服务",
+    "💬 Ai平台",
     "📢 谷歌FCM",
+    "📹 油管视频",
+    "📺 哔哩哔哩",
+    "Ⓜ️ 微软云盘",
+    "🎮 游戏平台",
+    "🌏 国内媒体",
+    "🎥 奈飞视频",
+    "Ⓜ️ 微软服务",
+    "📺 巴哈姆特",
+    "Ⓜ️ 微软Bing",
 )
-DELIVERY_DIRECT_FIRST_POLICIES = frozenset(
-    {
-        "🌏 国内媒体",
-        "📺 哔哩哔哩",
-        "🍎 苹果服务",
-        "Ⓜ️ 微软服务",
-        "📢 谷歌FCM",
-    }
-)
-METACUBEX_MRS_RE = re.compile(
-    r"^(https://raw\.githubusercontent\.com/MetaCubeX/meta-rules-dat/meta/geo/(?:geosite|geoip))/([^/]+)\.mrs$"
-)
-
-
-def _rule_provider_ext(fmt: str | None) -> str:
-    value = str(fmt or "text").strip().lower()
-    if value == "mrs":
-        return ".mrs"
-    if value == "yaml":
-        return ".yaml"
-    return ".txt"
-
-
-def _surge_rule_set_url(url: str, fmt: str | None) -> str | None:
-    value = str(fmt or "text").strip().lower()
-    if value != "mrs":
-        return url
-    match = METACUBEX_MRS_RE.match(url.strip())
-    if not match:
-        return None
-    return f"{match.group(1)}/classical/{match.group(2)}.list"
 
 
 def _delivery_region_policy(region: str) -> str:
@@ -717,29 +728,29 @@ def _delivery_regions(nodes: list[dict[str, Any]]) -> list[tuple[str, list[str]]
         name = str(node.get("name") or "")
         region = _subscription_region(name)
         (grouped[region] if region else other).append(name)
-    result = [(region, grouped[region]) for region in REGION_HINTS if grouped.get(region)]
+    # COUNTRY_FLAGS follows the canonical ISO mapping order and includes every
+    # country understood by the name/city classifier. Iterating REGION_HINTS
+    # here used to silently drop newer countries such as Korea or France.
+    result = [(region, grouped.pop(region)) for region in COUNTRY_FLAGS if grouped.get(region)]
+    result.extend((region, names) for region, names in sorted(grouped.items()) if names)
     if other:
         result.append(("其他", other))
     return result
+
+
+def _rule_provider_ext(fmt: str) -> str:
+    return {"mrs": ".mrs", "yaml": ".yaml"}.get(str(fmt or "text").lower(), ".txt")
 
 
 def _clash_delivery(name: str, nodes: list[dict[str, Any]]) -> str:
     regions = _delivery_regions(nodes)
     regional_groups = [_delivery_region_policy(region) for region, _ in regions]
     policy_choices = [DELIVERY_MAIN_POLICY, DELIVERY_DIRECT_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
-    direct_first_choices = [DELIVERY_DIRECT_POLICY, DELIVERY_MAIN_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
     proxy_groups: list[dict[str, Any]] = [
         {"name": DELIVERY_MAIN_POLICY, "type": "select", "proxies": [*regional_groups, DELIVERY_MANUAL_POLICY, "DIRECT"]},
         {"name": DELIVERY_MANUAL_POLICY, "type": "select", "proxies": [*[str(node["name"]) for node in nodes], "DIRECT"]},
     ]
-    proxy_groups.extend(
-        {
-            "name": policy,
-            "type": "select",
-            "proxies": list(direct_first_choices if policy in DELIVERY_DIRECT_FIRST_POLICIES else policy_choices),
-        }
-        for policy in DELIVERY_SERVICE_POLICIES
-    )
+    proxy_groups.extend({"name": policy, "type": "select", "proxies": policy_choices} for policy in DELIVERY_SERVICE_POLICIES)
     proxy_groups.extend(
         [
             {"name": DELIVERY_DIRECT_POLICY, "type": "select", "proxies": ["DIRECT", DELIVERY_MAIN_POLICY]},
@@ -750,11 +761,23 @@ def _clash_delivery(name: str, nodes: list[dict[str, Any]]) -> str:
     )
     for region, members in regions:
         policy = _delivery_region_policy(region)
+        smart_group = f"{policy}智能"
         best = f"{policy}最佳"
-        sticky = f"{policy}智能"
+        balanced = f"{policy}均衡"
         proxy_groups.extend(
             [
-                {"name": policy, "type": "select", "proxies": [best, sticky, DELIVERY_MANUAL_POLICY]},
+                {"name": policy, "type": "select", "proxies": [smart_group, best, balanced, DELIVERY_MANUAL_POLICY]},
+                {
+                    "name": smart_group,
+                    "type": "url-test",
+                    "proxies": members,
+                    "url": DELIVERY_TEST_URL,
+                    "expected-status": 204,
+                    "interval": 300,
+                    "timeout": 5000,
+                    "tolerance": 80,
+                    "lazy": True,
+                },
                 {
                     "name": best,
                     "type": "url-test",
@@ -767,7 +790,7 @@ def _clash_delivery(name: str, nodes: list[dict[str, Any]]) -> str:
                     "lazy": True,
                 },
                 {
-                    "name": sticky,
+                    "name": balanced,
                     "type": "load-balance",
                     "proxies": members,
                     "url": DELIVERY_TEST_URL,
@@ -890,16 +913,12 @@ def _surge_delivery(name: str, nodes: list[dict[str, Any]], managed_url: str | N
     regions = _delivery_regions(supported_nodes)
     regional_groups = [_delivery_region_policy(region) for region, _ in regions]
     policy_choices = [DELIVERY_MAIN_POLICY, DELIVERY_DIRECT_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
-    direct_first_choices = [DELIVERY_DIRECT_POLICY, DELIVERY_MAIN_POLICY, DELIVERY_MANUAL_POLICY, *regional_groups]
     node_names = [_surge_scalar(node["name"]) for node in supported_nodes]
     group_lines = [
         f"{DELIVERY_MAIN_POLICY} = select, {', '.join([*regional_groups, DELIVERY_MANUAL_POLICY, 'DIRECT'])}",
         f"{DELIVERY_MANUAL_POLICY} = select, {', '.join([*node_names, 'DIRECT'])}",
     ]
-    group_lines.extend(
-        f"{policy} = select, {', '.join(direct_first_choices if policy in DELIVERY_DIRECT_FIRST_POLICIES else policy_choices)}"
-        for policy in DELIVERY_SERVICE_POLICIES
-    )
+    group_lines.extend(f"{policy} = select, {', '.join(policy_choices)}" for policy in DELIVERY_SERVICE_POLICIES)
     group_lines.extend(
         [
             f"{DELIVERY_DIRECT_POLICY} = select, DIRECT, {DELIVERY_MAIN_POLICY}",
@@ -920,15 +939,10 @@ def _surge_delivery(name: str, nodes: list[dict[str, Any]], managed_url: str | N
                 f"{sticky} = load-balance, {', '.join(escaped_members)}, url={SURGE_DELIVERY_TEST_URL}, interval=300, timeout=5, persistent=true",
             ]
         )
-    rule_lines: list[str] = []
-    for item in _delivery_rule_sets():
-        surge_url = _surge_rule_set_url(str(item["url"]), item.get("format"))
-        if not surge_url:
-            continue
-        target_policy = _delivery_policy(str(item["policy"]), regions)
-        interval = max(300, int(item.get("interval") or 86400))
-        suffix = f",update-interval={interval},no-resolve" if item.get("noResolve") else f",update-interval={interval}"
-        rule_lines.append(f"RULE-SET,{surge_url},{target_policy}{suffix}")
+    rule_lines = [
+        f"RULE-SET,{item['url']},{_delivery_policy(str(item['policy']), regions)},update-interval={max(300, int(item.get('interval') or 86400))}"
+        for item in _delivery_rule_sets()
+    ]
     preamble = [f"#!MANAGED-CONFIG {managed_url} interval=86400 strict=true", ""] if managed_url else []
     return "\n".join(
         [
@@ -1076,12 +1090,13 @@ class _PinnedHTTPTransport(httpx.AsyncHTTPTransport):
         )
 
 
-async def _download_subscription(value: str) -> tuple[bytes, dict[str, int]]:
+async def _download_subscription(value: str, user_agent: str | None = None) -> tuple[bytes, dict[str, int]]:
     current = value.strip()
     pins: dict[str, tuple[str, ...]] = {}
     transport = _PinnedHTTPTransport(pins)
     timeout = httpx.Timeout(30, connect=10)
-    async with httpx.AsyncClient(transport=transport, timeout=timeout, follow_redirects=False, headers={"User-Agent": "Egresscope/1.0"}) as client:
+    ua = user_agent or subscription_user_agent(current)
+    async with httpx.AsyncClient(transport=transport, timeout=timeout, follow_redirects=False, headers={"User-Agent": ua}) as client:
         for _ in range(6):
             current, addresses = await _resolve_subscription_target(current)
             hostname = urlparse(current).hostname
@@ -1111,6 +1126,18 @@ async def _download_subscription(value: str) -> tuple[bytes, dict[str, int]]:
                         raise ValueError("订阅内容超过 8 MiB 限制")
                 return bytes(content), _subscription_usage(response.headers.get("subscription-userinfo"))
     raise ValueError("订阅重定向次数过多")
+
+
+async def _download_g94_mantle_nodes(subscription_url: str) -> list[dict[str, Any]]:
+    mantle_url = mantle_nodes_url_for(subscription_url)
+    if not mantle_url:
+        return []
+    try:
+        content, _ = await _download_subscription(mantle_url, user_agent=G94_SUBSCRIPTION_USER_AGENT)
+        return parse_mantle_nodes_response(content)
+    except Exception:
+        logger.warning("failed to fetch G94 mantle nodes for subscription", exc_info=True)
+        return []
 
 
 class SubscriptionStore:
@@ -1163,10 +1190,6 @@ class SubscriptionStore:
                 rows = connection.execute("SELECT subscriptions.*, users.username owner_name FROM subscriptions JOIN users ON users.id = subscriptions.owner_id WHERE owner_id = ? ORDER BY created_at", (user["id"],)).fetchall()
         items = [self._public(row) for row in rows]
         gateway_name = next((item["name"] for item in items if item["gatewayEnabled"]), None)
-        if gateway_name is None and user["role"] == "admin":
-            combo = combos.gateway_combo()
-            if combo is not None:
-                gateway_name = f"组合·{combo['name']}"
         return {"subscriptions": items, "summary": {"count": len(items), "nodes": sum(item["nodeCount"] for item in items), "healthy": sum(not item["lastError"] and bool(item["fetchedAt"]) for item in items), "gateway": gateway_name}}
 
     def get(self, subscription_id: str, user: dict[str, Any]) -> dict[str, Any]:
@@ -1233,7 +1256,6 @@ class SubscriptionStore:
             raise ValueError("请先成功刷新订阅，再设为网关节点源")
         with _db() as connection:
             connection.execute("UPDATE subscriptions SET gateway_enabled = 0")
-            connection.execute("UPDATE rotation_combos SET gateway_enabled = 0")
             connection.execute("UPDATE subscriptions SET gateway_enabled = 1, enabled = 1, updated_at = ? WHERE id = ?", (int(time.time()), subscription_id))
 
     def gateway_id(self) -> str | None:
@@ -1255,8 +1277,17 @@ class SubscriptionStore:
             raise KeyError(subscription_id)
         try:
             async with SUBSCRIPTION_REFRESH_SEMAPHORE:
-                content, usage = await _download_subscription(str(row["url"]))
+                sub_url = str(row["url"])
+                g94_raw = await asyncio.to_thread(g94_store.get_raw)
+                is_g94 = is_g94_subscription_url(sub_url, g94_raw["apiBaseUrl"])
+                ua = G94_SUBSCRIPTION_USER_AGENT if is_g94 else subscription_user_agent(sub_url, g94_raw["apiBaseUrl"])
+                content, usage = await _download_subscription(sub_url, user_agent=ua)
                 source_format, raw_nodes = _parse_subscription(content)
+                resolved_mantle: list[dict[str, Any]] = []
+                if is_g94:
+                    mantle_nodes = await _download_g94_mantle_nodes(sub_url)
+                    if mantle_nodes:
+                        raw_nodes, resolved_mantle = merge_g94_mantle_nodes(raw_nodes, mantle_nodes)
                 filter_config = normalize_filter(json.loads(row["filter_json"] or "{}"))
                 nodes, _ = apply_node_filter(raw_nodes, filter_config)
                 now = int(time.time())
@@ -1276,6 +1307,18 @@ class SubscriptionStore:
                             subscription_id,
                         ),
                     )
+                if resolved_mantle:
+                    await asyncio.to_thread(
+                        g94_store.save,
+                        subscription_id=subscription_id,
+                        subscription_url=sub_url,
+                        mantle_nodes=resolved_mantle,
+                        last_sync_at=now,
+                    )
+                    try:
+                        await g94_supervisor.sync()
+                    except Exception:
+                        logger.warning("g94 supervisor sync after subscription refresh failed", exc_info=True)
             _record_gateway_event(
                 "info", "subscription", f"订阅「{row['name']}」已刷新",
                 f"解析到 {len(nodes)} 个节点",
@@ -1395,23 +1438,31 @@ class SubscriptionStore:
         raise KeyError(client)
 
     def overlay_config(self, config: dict[str, Any]) -> dict[str, Any]:
-        combo = combos.gateway_combo()
-        if combo is not None:
-            pool_nodes = combos.pool(combo["id"])
-            if not pool_nodes:
-                return config
-            canon = combos.canonical_names(pool_nodes)
-            overlay_nodes = [{**node, "name": canon[str(node["nodeKey"])]} for node in pool_nodes]
-            config = _overlay_subscription_nodes(config, overlay_nodes)
-            return combos.inject_groups(config, combo, pool_nodes)
+        g94_raw = g94_store.get_raw()
+        has_g94 = bool(g94_raw["enabled"] or g94_raw["mantleNodes"])
         with _db() as connection:
             row = connection.execute("SELECT payload_json,name FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1").fetchone()
         if not row or not row["payload_json"]:
             return config
-        return _overlay_subscription_nodes(config, json.loads(row["payload_json"]))
+        config = _overlay_subscription_nodes(config, json.loads(row["payload_json"]))
+        if has_g94:
+            config = inject_g94_direct_rules(
+                config,
+                api_base_url=g94_raw["apiBaseUrl"],
+                gateway_url=g94_raw["gatewayUrl"],
+                mantle_nodes=g94_raw["mantleNodes"],
+            )
+        return config
 
 
 subscriptions = SubscriptionStore()
+g94_store = G94Store(_db)
+g94_supervisor = G94Supervisor(
+    g94_store,
+    settings.data_dir,
+    settings.controller_url,
+    settings.controller_secret,
+)
 ai_settings = AISettingsStore(_db)
 subscription_ai = SubscriptionAIAnalyzer(ai_settings)
 traffic_anomalies = TrafficAnomalyStore(_db)
@@ -1502,6 +1553,20 @@ class RuleWorkspace:
         temporary.write_text(json.dumps(workspace, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         os.chmod(temporary, 0o600)
         os.replace(temporary, self.path)
+
+    def _save_rendered_config(self, payload: str) -> None:
+        """Atomically persist the last explicitly applied mihomo config.
+
+        The mihomo container starts from this file. A panel restart can then
+        remain a control-plane-only event instead of forcing a live TUN/config
+        reload that interrupts unrelated gateway traffic.
+        """
+        path = settings.managed_config_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(payload, encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
 
     @staticmethod
     def _touch(workspace: dict[str, Any]) -> None:
@@ -1758,7 +1823,7 @@ class RuleWorkspace:
             provider_id = self.provider_id(str(item.get("id")))
             if item.get("format") == "mrs" and item.get("behavior") == "classical":
                 raise ValueError(f"规则集 {item.get('name') or '未命名'}：MRS 不支持 classical 内容")
-            fmt = item.get("format") or "text"
+            fmt = str(item.get("format") or "text")
             provider = {
                 "type": "http",
                 "url": url,
@@ -1770,7 +1835,8 @@ class RuleWorkspace:
             if download_proxy:
                 provider["proxy"] = download_proxy
             providers[provider_id] = provider
-            enabled.append(f"RULE-SET,{provider_id},{resolved_policy},no-resolve" if item.get("noResolve") else f"RULE-SET,{provider_id},{resolved_policy}")
+            rule_line = f"RULE-SET,{provider_id},{resolved_policy},no-resolve" if item.get("noResolve") else f"RULE-SET,{provider_id},{resolved_policy}"
+            enabled.append(rule_line)
         enabled.extend(str(item.get("content") or "").strip() for item in after)
         enabled.extend(str(item) for item in workspace.get("fallbackRules") or [])
         errors: list[str] = []
@@ -1794,12 +1860,29 @@ class RuleWorkspace:
         config["rules"] = enabled
         return workspace, config, enabled
 
+    @staticmethod
+    def _inject_g94_if_active(config: dict[str, Any]) -> dict[str, Any]:
+        if not g94_store.is_gateway_active():
+            return config
+        g94_raw = g94_store.get_raw()
+        return inject_g94_direct_rules(
+            config,
+            api_base_url=g94_raw["apiBaseUrl"],
+            gateway_url=g94_raw["gatewayUrl"],
+            mantle_nodes=g94_raw["mantleNodes"],
+        )
+
     async def apply(self, restoring: bool = False) -> dict[str, Any]:
         async with self.lock:
             try:
                 workspace, config, enabled = await asyncio.to_thread(self.compile)
-                config = await asyncio.to_thread(combos.inject_probe, config)
+                config = await asyncio.to_thread(self._inject_g94_if_active, config)
+                try:
+                    await g94_supervisor.sync()
+                except Exception:
+                    logger.warning("g94 supervisor sync during rule apply failed", exc_info=True)
                 payload = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
+                await asyncio.to_thread(self._save_rendered_config, payload)
                 await mihomo.reload_config(payload)
                 workspace["appliedRevision"] = workspace.get("revision", 1)
                 workspace["appliedAt"] = int(time.time())
@@ -1810,10 +1893,17 @@ class RuleWorkspace:
                 self.last_error = str(exc)
                 raise
 
-    async def restore_if_applied(self) -> None:
+    async def prepare_managed_config(self) -> None:
+        """Prepare the durable startup config without mutating the live core."""
         workspace = await asyncio.to_thread(self._load, False)
         if workspace and workspace.get("appliedRevision"):
-            await self.apply(restoring=True)
+            try:
+                _, config, _ = await asyncio.to_thread(self.compile)
+                config = await asyncio.to_thread(self._inject_g94_if_active, config)
+                payload = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
+                await asyncio.to_thread(self._save_rendered_config, payload)
+            except Exception:
+                logger.exception("failed to prepare durable mihomo config")
 
 
 rule_workspace = RuleWorkspace()
@@ -2055,939 +2145,6 @@ class GitHubSyncStore:
 github_sync = GitHubSyncStore(_db)
 
 
-class NodeRegionStore:
-    """节点二级地区索引：名称启发式预填 → 出口 GeoIP 探测覆盖 → 管理员手动纠正。
-
-    节点身份 = (subscription_id, node_name)，键为 "订阅id::节点名"。
-    """
-
-    def __init__(self, database: DatabaseFactory) -> None:
-        self._database = database
-
-    @staticmethod
-    def node_key(subscription_id: str, node_name: str) -> str:
-        return f"{subscription_id}::{node_name}"
-
-    def _row(self, key: str) -> sqlite3.Row | None:
-        with self._database() as connection:
-            return connection.execute("SELECT * FROM node_regions WHERE node_key = ?", (key,)).fetchone()
-
-    def country_of(self, node_name: str) -> str | None:
-        return _subscription_region(node_name)
-
-    def region_of(self, subscription_id: str, node_name: str) -> str:
-        """轮换决策用的地区解析器：索引（geoip/manual）优先，退回名称启发式。"""
-        row = self._row(self.node_key(subscription_id, node_name))
-        if row and row["region"]:
-            return str(row["region"])
-        return city_of(node_name) or "默认"
-
-    def profile_of(self, subscription_id: str, node_name: str) -> tuple[str, str]:
-        """(国家, 城市) 用于节点重命名：索引（geoip/manual）优先，退回名称启发式。"""
-        row = self._row(self.node_key(subscription_id, node_name))
-        country = str(row["country"]) if row and row["country"] else ""
-        region = str(row["region"]) if row and row["region"] else ""
-        if not region:
-            region = city_of(node_name) or ""
-        if not country:
-            country = _subscription_region(node_name) or ""
-        return normalize_country(country) or (_subscription_region(node_name) or ""), normalize_city(region) or ""
-
-    def set_geoip(self, subscription_id: str, node_name: str, country: str, region: str, probed_ip: str) -> None:
-        # 城邦的出口城市即城邦本身；离线库给出的区划（如 Kowloon/葵涌）归一化为城邦，
-        # 避免“香港-九龙”“香港-葵涌”这类过度细分把轮换地区和节点名拆散。
-        if country in {"香港", "新加坡"}:
-            region = country
-        key = self.node_key(subscription_id, node_name)
-        now = int(time.time())
-        with self._database() as connection:
-            connection.execute(
-                """
-                INSERT INTO node_regions(node_key,subscription_id,node_name,country,region,source,probed_ip,updated_at)
-                VALUES(?,?,?,?,?,'geoip',?,?)
-                ON CONFLICT(node_key) DO UPDATE SET
-                    country=excluded.country,region=excluded.region,source='geoip',
-                    probed_ip=excluded.probed_ip,updated_at=excluded.updated_at
-                """,
-                (key, subscription_id, node_name, country, region, probed_ip, now),
-            )
-
-    def assign_manual(self, key: str, country: str, region: str) -> None:
-        try:
-            subscription_id, node_name = key.split("::", 1)
-        except ValueError:
-            raise ValueError("节点标识格式不正确，应为 订阅id::节点名") from None
-        now = int(time.time())
-        with self._database() as connection:
-            connection.execute(
-                """
-                INSERT INTO node_regions(node_key,subscription_id,node_name,country,region,source,probed_ip,updated_at)
-                VALUES(?,?,?,?,?,'manual','',?)
-                ON CONFLICT(node_key) DO UPDATE SET
-                    country=excluded.country,region=excluded.region,source='manual',updated_at=excluded.updated_at
-                """,
-                (key, subscription_id, node_name, country.strip() or "", region.strip(), now),
-            )
-
-    def seed_pool(self, pool_nodes: list[dict[str, Any]]) -> int:
-        """为组合节点池批量预填地区（名称启发式），已存在的条目保留。"""
-        seeded = 0
-        now = int(time.time())
-        with self._database() as connection:
-            for node in pool_nodes:
-                key = self.node_key(str(node["subscriptionId"]), str(node["name"]))
-                row = connection.execute("SELECT region FROM node_regions WHERE node_key = ?", (key,)).fetchone()
-                if row and row["region"]:
-                    continue
-                region = city_of(str(node["name"])) or "默认"
-                country = _subscription_region(str(node["name"])) or ""
-                connection.execute(
-                    """
-                    INSERT OR IGNORE INTO node_regions(node_key,subscription_id,node_name,country,region,source,probed_ip,updated_at)
-                    VALUES(?,?,?,?,?,'name','',?)
-                    """,
-                    (key, str(node["subscriptionId"]), str(node["name"]), country, region, now),
-                )
-                seeded += 1
-        return seeded
-
-    def list(self, subscription_id: str | None = None) -> list[dict[str, Any]]:
-        with self._database() as connection:
-            if subscription_id:
-                rows = connection.execute(
-                    "SELECT * FROM node_regions WHERE subscription_id = ? ORDER BY node_name", (subscription_id,)
-                ).fetchall()
-            else:
-                rows = connection.execute("SELECT * FROM node_regions ORDER BY node_name").fetchall()
-        return [dict(row) for row in rows]
-
-
-node_regions_store = NodeRegionStore(_db)
-
-class ComboStore:
-    """组合配置表：合并多个订阅为一个节点池，并调度每国家“智能”组的地区感知出口轮换。"""
-
-    def __init__(self, database: DatabaseFactory, regions: Any | None = None) -> None:
-        self._database = database
-        self._regions = regions if regions is not None else node_regions_store
-
-    def _public(self, row: sqlite3.Row) -> dict[str, Any]:
-        state = json.loads(row["state_json"] or "{}")
-        delivery_token = str(row["delivery_token"] or "")
-        return {
-            "id": row["id"],
-            "name": row["name"],
-            "ownerId": row["owner_id"],
-            "subscriptionIds": json.loads(row["subscription_ids"] or "[]"),
-            # 轮换策略字段已弃用：轮换行为固定为“智能”（同国家同地区→跨地区，不跨国家）。
-            "strategy": "smart",
-            "strategyLabel": "智能",
-            "rotateIntervalSeconds": row["rotate_interval_seconds"],
-            "crossRegionIntervalSeconds": row["cross_region_interval_seconds"],
-            "enabled": bool(row["enabled"]),
-            "gatewayEnabled": bool(row["gateway_enabled"]),
-            "rotationPrefs": json.loads(row["rotation_prefs"] or "[]"),
-            "state": state,
-            "lastError": row["last_error"],
-            "createdAt": row["created_at"],
-            "updatedAt": row["updated_at"],
-            "deliveryPaths": (
-                {"clash": f"/sub/combo/{delivery_token}/clash.yaml", "surge": f"/sub/combo/{delivery_token}/surge.conf"}
-                if delivery_token
-                else None
-            ),
-        }
-
-    @staticmethod
-    def _authorize(row: sqlite3.Row | None, user: dict[str, Any]) -> sqlite3.Row:
-        if row is None or (user["role"] != "admin" and int(row["owner_id"]) != int(user["id"])):
-            raise KeyError("combo")
-        return row
-
-    def list(self, user: dict[str, Any]) -> list[dict[str, Any]]:
-        with self._database() as connection:
-            if user["role"] == "admin":
-                rows = connection.execute("SELECT * FROM rotation_combos ORDER BY gateway_enabled DESC, created_at").fetchall()
-            else:
-                rows = connection.execute("SELECT * FROM rotation_combos WHERE owner_id = ? ORDER BY created_at", (user["id"],)).fetchall()
-        return [self._public(row) for row in rows]
-
-    def get(self, combo_id: str) -> dict[str, Any]:
-        with self._database() as connection:
-            row = connection.execute("SELECT * FROM rotation_combos WHERE id = ?", (combo_id,)).fetchone()
-        if row is None:
-            raise KeyError(combo_id)
-        return self._public(row)
-
-    def get_authorized(self, combo_id: str, user: dict[str, Any]) -> dict[str, Any]:
-        return self._public(self._authorize(self._row(combo_id), user))
-
-    def _row(self, combo_id: str) -> sqlite3.Row | None:
-        with self._database() as connection:
-            return connection.execute("SELECT * FROM rotation_combos WHERE id = ?", (combo_id,)).fetchone()
-
-    def _validate_subscriptions(self, subscription_ids: list[str], user: dict[str, Any]) -> list[str]:
-        unique = list(dict.fromkeys(str(item) for item in subscription_ids if item))
-        with self._database() as connection:
-            for subscription_id in unique:
-                if user["role"] == "admin":
-                    row = connection.execute("SELECT id FROM subscriptions WHERE id = ?", (subscription_id,)).fetchone()
-                else:
-                    row = connection.execute("SELECT id FROM subscriptions WHERE id = ? AND owner_id = ?", (subscription_id, user["id"])).fetchone()
-                if row is None:
-                    raise ValueError("组合只能包含你有权访问的订阅")
-        return unique
-
-    def create(self, user: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-        subscription_ids = self._validate_subscriptions(payload["subscriptionIds"], user)
-        if not subscription_ids:
-            raise ValueError("组合至少需要一个订阅")
-        combo_id = secrets.token_hex(8)
-        owner_id = 0 if user["role"] == "admin" else int(user["id"])
-        now = int(time.time())
-        with self._database() as connection:
-            connection.execute(
-                """
-                INSERT INTO rotation_combos(id,name,subscription_ids,strategy,rotate_interval_seconds,cross_region_interval_seconds,enabled,gateway_enabled,rotation_prefs,state_json,last_error,owner_id,delivery_token,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,0,?, '{}','',?,?,?,?)
-                """,
-                (combo_id, payload["name"].strip(), json.dumps(subscription_ids, separators=(",", ":")), payload["strategy"],
-                 payload["rotateIntervalSeconds"], payload["crossRegionIntervalSeconds"], int(payload["enabled"]),
-                 json.dumps(payload.get("rotationPrefs") or [], separators=(",", ":")),
-                 owner_id, secrets.token_urlsafe(24), now, now),
-            )
-        return self.get(combo_id)
-
-    def update(self, combo_id: str, user: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
-        row = self._authorize(self._row(combo_id), user)
-        mapping = {
-            "name": "name",
-            "subscriptionIds": "subscription_ids",
-            "strategy": "strategy",
-            "rotateIntervalSeconds": "rotate_interval_seconds",
-            "crossRegionIntervalSeconds": "cross_region_interval_seconds",
-            "enabled": "enabled",
-            "rotationPrefs": "rotation_prefs",
-        }
-        assignments: list[str] = []
-        values: list[Any] = []
-        for key, column in mapping.items():
-            if key not in updates:
-                continue
-            value = updates[key]
-            if key == "subscriptionIds":
-                value = json.dumps(self._validate_subscriptions(list(value), user), separators=(",", ":"))
-            elif key == "enabled":
-                value = int(value)
-            elif key == "rotationPrefs":
-                value = json.dumps(list(value), separators=(",", ":"))
-            assignments.append(f"{column} = ?")
-            values.append(value)
-        if assignments:
-            if updates.get("enabled") is False and bool(row["gateway_enabled"]):
-                assignments.append("gateway_enabled = 0")
-            assignments.append("updated_at = ?")
-            values.extend((int(time.time()), combo_id))
-            with self._database() as connection:
-                connection.execute(f"UPDATE rotation_combos SET {', '.join(assignments)} WHERE id = ?", values)
-        return self.get(combo_id)
-
-    def delete(self, combo_id: str, user: dict[str, Any]) -> bool:
-        row = self._authorize(self._row(combo_id), user)
-        with self._database() as connection:
-            connection.execute("DELETE FROM rotation_combos WHERE id = ?", (combo_id,))
-        return bool(row["gateway_enabled"])
-
-    def rotate_delivery_token(self, combo_id: str, user: dict[str, Any]) -> dict[str, Any]:
-        self._authorize(self._row(combo_id), user)
-        with self._database() as connection:
-            connection.execute(
-                "UPDATE rotation_combos SET delivery_token = ?, updated_at = ? WHERE id = ?",
-                (secrets.token_urlsafe(24), int(time.time()), combo_id),
-            )
-        return self.get(combo_id)
-
-    def delivery(self, token: str, client: str, managed_url: str | None = None) -> str:
-        with self._database() as connection:
-            row = connection.execute(
-                # ``enabled`` controls automatic gateway rotation.  A combo is
-                # still a valid merged client profile when rotation is off;
-                # its delivery URL is revoked by rotating the token or deleting
-                # the combo, not by pausing the scheduler.
-                "SELECT id,name,subscription_ids,owner_id FROM rotation_combos WHERE delivery_token = ?",
-                (token,),
-            ).fetchone()
-        if row is None:
-            raise KeyError(token)
-        pool_nodes = self.pool(str(row["id"]))
-        if not pool_nodes:
-            raise ValueError("组合节点池为空")
-        canon = self.canonical_names(pool_nodes)
-        nodes = [{**node, "name": canon[str(node["nodeKey"])]} for node in pool_nodes]
-        if client == "clash":
-            return _clash_delivery(str(row["name"]), nodes)
-        if client == "surge":
-            return _surge_delivery(str(row["name"]), nodes, managed_url)
-        raise KeyError(client)
-
-    def pool(self, combo_id: str) -> list[dict[str, Any]]:
-        row = self._row(combo_id)
-        if row is None:
-            raise KeyError(combo_id)
-        owner_id = int(row["owner_id"])
-        merged: dict[str, dict[str, Any]] = {}
-        with self._database() as connection:
-            for subscription_id in json.loads(row["subscription_ids"] or "[]"):
-                if owner_id == 0:
-                    sub = connection.execute("SELECT payload_json FROM subscriptions WHERE id = ?", (subscription_id,)).fetchone()
-                else:
-                    sub = connection.execute("SELECT payload_json FROM subscriptions WHERE id = ? AND owner_id = ?", (subscription_id, owner_id)).fetchone()
-                if not sub or not sub["payload_json"]:
-                    continue
-                for node in json.loads(sub["payload_json"]):
-                    name = str(node.get("name") or "")
-                    if not name:
-                        continue
-                    key = f"{subscription_id}::{name}"
-                    merged.setdefault(key, {**node, "subscriptionId": subscription_id, "nodeKey": key})
-        return list(merged.values())
-
-    def _provider_labels(self, pool_nodes: list[dict[str, Any]]) -> dict[str, str]:
-        """订阅 id → 展示用 provider 标签（订阅名；组合内重名订阅追加短 id 区分）。"""
-        sub_ids = list(dict.fromkeys(str(node.get("subscriptionId") or "") for node in pool_nodes if node.get("subscriptionId")))
-        names: dict[str, str] = {}
-        counts: dict[str, int] = defaultdict(int)
-        with self._database() as connection:
-            for sub_id in sub_ids:
-                row = connection.execute("SELECT name FROM subscriptions WHERE id = ?", (sub_id,)).fetchone()
-                name = str(row["name"]) if row else sub_id[:6]
-                names[sub_id] = name
-                counts[name] += 1
-        return {
-            sub_id: (names[sub_id] if counts[names[sub_id]] == 1 else f"{names[sub_id]}·{sub_id[:6]}")
-            for sub_id in sub_ids
-        }
-
-    @staticmethod
-    def _node_flag(name: str, country: str | None) -> str:
-        """节点名自带的国旗（前缀 emoji）优先，否则按国家推断，未知用 🌐。"""
-        stripped = name.lstrip()
-        flag_match = re.match(r"[\U0001F1E6-\U0001F1FF]{2}", stripped)
-        if flag_match:
-            return flag_match.group(0)
-        if country and country in REGION_EMOJIS:
-            return REGION_EMOJIS[country]
-        return "🌐"
-
-    def canonical_names(self, pool_nodes: list[dict[str, Any]]) -> dict[str, str]:
-        """nodeKey → mihomo 代理名，统一重命名为 “<emoji> <Provider> <Country>-<City>[-id]”。
-
-        - emoji：出口国家的国旗；
-        - Provider：订阅名（组合内重名订阅追加短 id 区分）；
-        - Country-City：出口国家与城市（geoip/manual 索引优先，退回名称启发式）；
-        - [-id]：同 provider+国家+城市 出现多次时按原始节点名排序追加 -1/-2/… 去重。
-        """
-        providers = self._provider_labels(pool_nodes)
-        # 解析每个节点的出口国家/城市，再按 (订阅, 国家, 城市) 分组稳定去重。
-        grouped: dict[tuple[str, str, str], list[str]] = defaultdict(list)
-        profiles: dict[str, tuple[str, str, str]] = {}
-        for node in pool_nodes:
-            key = str(node.get("nodeKey") or "")
-            sub_id = str(node.get("subscriptionId") or "")
-            name = str(node.get("name") or "")
-            country, city = self._regions.profile_of(sub_id, name)
-            country = country or "未知"
-            profiles[key] = (sub_id, country, city)
-        for key in sorted(profiles, key=lambda item: (profiles[item][0], profiles[item][2], item)):
-            sub_id, country, city = profiles[key]
-            grouped[(sub_id, country, city)].append(key)
-        result: dict[str, str] = {}
-        for (sub_id, country, city), keys in grouped.items():
-            provider = providers.get(sub_id, sub_id[:6])
-            flag = COUNTRY_FLAGS.get(country, "🌐")
-            # 城市占位符“默认”（离线库对部分机房 IP 只有国家级数据）与城市==国家
-            # 的城邦（如香港/新加坡）都不写入城市段，避免“香港-默认”“新加坡-新加坡”。
-            base = country if (not city or city == "默认" or city == country) else f"{country}-{city}"
-            for index, key in enumerate(keys):
-                suffix = f"-{index + 1}" if len(keys) > 1 else ""
-                result[key] = f"{flag} {provider} {base}{suffix}"
-        return result
-
-    def pool_profiles(self, combo_id: str) -> tuple[list[dict[str, str | None]], dict[str, str]]:
-        """组合节点池的分类画像 + 规范名映射（地区来自 NodeRegionStore，按 订阅id::节点名 索引）。
-
-        国家与城市都取出口判定结果（geoip/manual 优先，退回名称启发式），
-        与节点重命名口径一致，确保“绝不跨国家”按真实出口国家约束。
-        """
-        pool_nodes = self.pool(combo_id)
-        canon = self.canonical_names(pool_nodes)
-        providers = self._provider_labels(pool_nodes)
-        profiles: list[dict[str, str | None]] = []
-        for node in pool_nodes:
-            sub_id = str(node["subscriptionId"])
-            country, region = self._regions.profile_of(sub_id, str(node["name"]))
-            profiles.append(
-                {
-                    "name": canon[str(node["nodeKey"])],
-                    "provider": providers.get(sub_id, sub_id[:6]),
-                    "country": country or "未知",
-                    "region": region or "默认",
-                }
-            )
-        return profiles, canon
-
-    def pool_summary(self, combo_id: str) -> dict[str, Any]:
-        nodes = self.pool(combo_id)
-        by_country: dict[str, int] = defaultdict(int)
-        flags: dict[str, str] = {}
-        for node in nodes:
-            country, _ = self._regions.profile_of(str(node["subscriptionId"]), str(node["name"]))
-            country = country or "其他"
-            by_country[country] += 1
-            flags.setdefault(country, COUNTRY_FLAGS.get(country, "🌐"))
-        return {
-            "nodeCount": len(nodes),
-            "countries": [
-                {"country": name, "count": count, "flag": flags.get(name, "🌐")}
-                for name, count in sorted(by_country.items())
-            ],
-        }
-
-    def nodes_detail(self, combo_id: str) -> list[dict[str, Any]]:
-        """组合池每个节点的出口地区明细：地区、来源（出口探测/名称/手动）、出口 IP、是否当前选中。"""
-        pool_nodes = self.pool(combo_id)
-        canon = self.canonical_names(pool_nodes)
-        state = self.get(combo_id)["state"]
-        countries_state = {str(key): dict(value) for key, value in (state.get("countries") or {}).items()}
-        rows: list[dict[str, Any]] = []
-        with self._database() as connection:
-            for node in pool_nodes:
-                key = node_regions_store.node_key(str(node["subscriptionId"]), str(node["name"]))
-                row = connection.execute("SELECT region, source, probed_ip FROM node_regions WHERE node_key = ?", (key,)).fetchone()
-                country, _ = self._regions.profile_of(str(node["subscriptionId"]), str(node["name"]))
-                country = country or "其他"
-                canonical = canon[str(node["nodeKey"])]
-                region_value = str(row["region"]) if row and row["region"] else ""
-                known = bool(region_value and region_value != "默认")
-                rows.append(
-                    {
-                        "country": country,
-                        "flag": COUNTRY_FLAGS.get(country, "🌐"),
-                        "name": canonical,
-                        "region": region_value if known else "未识别",
-                        "known": known,
-                        "source": str(row["source"]) if row else "name",
-                        "probedIp": str(row["probed_ip"] or "") if row else "",
-                        "isCurrent": countries_state.get(country, {}).get("node") == canonical,
-                    }
-                )
-        return sorted(rows, key=lambda item: (item["country"], item["name"]))
-
-    def gateway_combo(self) -> dict[str, Any] | None:
-        with self._database() as connection:
-            row = connection.execute("SELECT * FROM rotation_combos WHERE gateway_enabled = 1 LIMIT 1").fetchone()
-        return self._public(row) if row else None
-
-    def activate(self, combo_id: str) -> None:
-        row = self._row(combo_id)
-        if row is None:
-            raise KeyError(combo_id)
-        if not self.pool(combo_id):
-            raise ValueError("组合节点池为空，请先添加包含节点的订阅")
-        self._regions.seed_pool(self.pool(combo_id))
-        with self._database() as connection:
-            connection.execute("UPDATE rotation_combos SET gateway_enabled = 0")
-            connection.execute("UPDATE subscriptions SET gateway_enabled = 0")
-            connection.execute(
-                "UPDATE rotation_combos SET gateway_enabled = 1, enabled = 1, updated_at = ? WHERE id = ?",
-                (int(time.time()), combo_id),
-            )
-
-    def deactivate(self, combo_id: str) -> None:
-        result = 0
-        with self._database() as connection:
-            result = connection.execute("UPDATE rotation_combos SET gateway_enabled = 0, updated_at = ? WHERE id = ?", (int(time.time()), combo_id)).rowcount
-        if result != 1:
-            raise KeyError(combo_id)
-
-    def inject_groups(self, config: dict[str, Any], combo: dict[str, Any], pool_nodes: list[dict[str, Any]]) -> dict[str, Any]:
-        """为组合池升级每国家的 {父名}最佳/{父名}均衡/{父名}智能 组，并接入入口。
-
-        - 复用基座里已有的地区父组（如 “🇺🇸 美国”），不再新建并行家族；
-        - 把基座中误标的 LoadBalance “{父名}智能” 改名为 “{父名}均衡”（名如其意）；
-        - {父名}最佳：URLTest；{父名}均衡：LoadBalance；{父名}智能：Selector，面板按
-          “同国家同地区→跨地区（3 天/手动），不跨国家”轮换；
-        - 父组成员确保 [最佳, 均衡, 智能]（保留手动切换/DIRECT 等既有成员）；
-        - 入口（节点选择/手动选择等）成员指向各国父组。
-        """
-        groups = config.setdefault("proxy-groups", [])
-        existing = {str(item.get("name")) for item in groups if item.get("name")}
-        canon = self.canonical_names(pool_nodes)
-        by_country: dict[str, list[str]] = defaultdict(list)
-        for node in pool_nodes:
-            country = self._regions.country_of(str(node.get("name") or "")) or "其他"
-            by_country[country].append(canon[str(node["nodeKey"])])
-        if not by_country:
-            return config
-        country_groups: list[str] = []
-        for country in sorted(by_country):
-            members = sorted(by_country[country])
-            parent = next(
-                (
-                    item for item in groups
-                    if country in str(item.get("name") or "")
-                    and str(item.get("type")) == "select"
-                    and not any(suffix in str(item.get("name")) for suffix in ("最佳", "均衡", "智能", "手动"))
-                ),
-                None,
-            )
-            base_name = str(parent.get("name")) if parent is not None else country
-            # 1. 误标的 LoadBalance “{base}智能” → “{base}均衡”（改引用）。
-            legacy_smart = next((item for item in groups if str(item.get("name")) == f"{base_name}智能"), None)
-            if legacy_smart is not None and str(legacy_smart.get("type")) == "load-balance":
-                legacy_smart["name"] = f"{base_name}均衡"
-                for other in groups:
-                    proxies = other.get("proxies")
-                    if isinstance(proxies, list):
-                        other["proxies"] = [
-                            f"{base_name}均衡" if str(item) == f"{base_name}智能" else item
-                            for item in proxies
-                        ]
-                existing.discard(f"{base_name}智能")
-                existing.add(f"{base_name}均衡")
-            # 2. 确保三件套存在（缺则创建；具体地区组不含 DIRECT）。
-            definitions = {
-                "最佳": ("url-test", {"url": DELIVERY_TEST_URL, "interval": 300}),
-                "均衡": ("load-balance", {"strategy": "round-robin"}),
-                "智能": ("select", {}),
-            }
-            for suffix, (group_type, extra) in definitions.items():
-                group_name = f"{base_name}{suffix}"
-                if group_name in existing:
-                    continue
-                entry: dict[str, Any] = {"name": group_name, "type": group_type, "proxies": [*members], **extra}
-                groups.append(entry)
-                existing.add(group_name)
-            # 3. 父组确保按 [最佳, 均衡, 智能] 排列三件套在前，其余成员（手动切换等）保持在后。
-            trio = [f"{base_name}最佳", f"{base_name}均衡", f"{base_name}智能"]
-            if parent is None:
-                groups.append({"name": country, "type": "select", "proxies": [*trio]})
-                parent = groups[-1]
-            else:
-                proxies = [str(item) for item in (parent.get("proxies") or [])]
-                # 三件套（最佳/均衡/智能）全部置前且保持该顺序，缺失的补上；其余成员（手动切换等）在后。
-                ordered = [*trio, *[item for item in proxies if item not in trio]]
-                if ordered != proxies:
-                    parent["proxies"] = ordered
-            # 4. 具体地区（国家）组绝不包含 DIRECT：误切 DIRECT 会让该国家流量直接出网。
-            family_names = {f"{base_name}最佳", f"{base_name}均衡", f"{base_name}智能", str(parent["name"])}
-            for group in groups:
-                if str(group.get("name")) in family_names:
-                    group["proxies"] = [item for item in (group.get("proxies") or []) if str(item) != "DIRECT"]
-            country_groups.append(str(parent["name"]))
-        for group in groups:
-            name = str(group.get("name") or "")
-            # 入口只接 节点选择/手动选择/GLOBAL；绝不能把国家父组写进“手动切换”——
-            # 地区父组自身已包含手动切换，再反向写入会形成代理组环（mihomo 拒绝）。
-            if name in ("节点选择", "🚀 节点选择", "手动选择", "GLOBAL"):
-                proxies = [str(item) for item in (group.get("proxies") or [])]
-                added = [item for item in country_groups if item not in proxies]
-                if added:
-                    group["proxies"] = [*proxies, *added]
-        return config
-
-    def inject_probe(self, config: dict[str, Any]) -> dict[str, Any]:
-        """网关组合激活时注入出口探测组与规则：探测域名强制走“🔍 出口探测”Selector。
-
-        面板随后把该组 select 到目标节点，再经 mihomo 混合端口请求 IP 回显地址，
-        拿到的是该节点的真实出口 IP（而非入口 server 地址）。
-        """
-        combo = self.gateway_combo()
-        if combo is None:
-            return config
-        pool_nodes = self.pool(combo["id"])
-        if not pool_nodes:
-            return config
-        canon = self.canonical_names(pool_nodes)
-        group_name = "🔍 出口探测"
-        existing = {str(item.get("name")) for item in (config.get("proxy-groups") or []) if item.get("name")}
-        if group_name not in existing:
-            config.setdefault("proxy-groups", []).append(
-                {"name": group_name, "type": "select", "proxies": [*sorted({canon[str(node["nodeKey"])] for node in pool_nodes}), "DIRECT"]}
-            )
-        host = urlparse(settings.probe_echo_url).hostname
-        if host:
-            rule = f"DOMAIN-SUFFIX,{host},🔍 出口探测"
-            rules = [str(item) for item in (config.get("rules") or [])]
-            if rule not in rules:
-                config["rules"] = [rule, *rules]
-        return config
-
-    def probe_candidates(self, combo_id: str, force: bool = False) -> list[dict[str, Any]]:
-        """选择需要出口探测的节点：manual 跳过；geoip 且新鲜（7 天内）且非 force 跳过。"""
-        combo = self.get(combo_id)
-        if not combo["gatewayEnabled"]:
-            raise ValueError("只有作为网关节点源的组合可以探测出口地区")
-        pool_nodes = self.pool(combo_id)
-        now = int(time.time())
-        candidates: list[dict[str, Any]] = []
-        with self._database() as connection:
-            for node in pool_nodes:
-                key = node_regions_store.node_key(str(node["subscriptionId"]), str(node["name"]))
-                row = connection.execute("SELECT source, updated_at FROM node_regions WHERE node_key = ?", (key,)).fetchone()
-                source = str(row["source"]) if row else "name"
-                updated_at = int(row["updated_at"] or 0) if row else 0
-                if source == "manual":
-                    continue
-                if not force and source == "geoip" and now - updated_at < 7 * 86400:
-                    continue
-                candidates.append(node)
-        return candidates
-
-    async def probe_pool(self, combo_id: str, force: bool = False) -> dict[str, Any]:
-        pool_nodes = await asyncio.to_thread(self.pool, combo_id)
-        old_canon = await asyncio.to_thread(self.canonical_names, pool_nodes)
-        candidates = await asyncio.to_thread(self.probe_candidates, combo_id, force)
-        if not candidates:
-            return {"probed": 0, "failed": 0, "skipped": len(pool_nodes), "reason": "没有需要探测的节点"}
-        canon = self.canonical_names(pool_nodes)
-        proxy_url = f"http://127.0.0.1:{self._probe_mixed_port()}"
-        # 出口探测只有一个共享的 "🔍 出口探测" Selector：切换选择器与发出探测请求必须
-        # 串行，否则并发任务会互相覆盖选择器，导致出口 IP 被记录到错误的节点上。
-        semaphore = asyncio.Semaphore(1)
-        results = {"probed": 0, "failed": 0, "skipped": 0}
-
-        async def probe_one(node: dict[str, Any]) -> None:
-            async with semaphore:
-                canonical = canon[str(node["nodeKey"])]
-                try:
-                    await mihomo.select("🔍 出口探测", canonical)
-                    # 给 mihomo 一点时间让选择器生效，避免探测请求仍走上一个节点。
-                    await asyncio.sleep(0.2)
-                except httpx.HTTPError:
-                    results["failed"] += 1
-                    return
-                try:
-                    async with httpx.AsyncClient(
-                        proxy=proxy_url,
-                        timeout=httpx.Timeout(12, connect=5),
-                        trust_env=False,
-                        headers={"User-Agent": "Egresscope/0.2"},
-                    ) as client:
-                        response = await client.get(settings.probe_echo_url)
-                        response.raise_for_status()
-                        text = response.text.strip()
-                    ip = str(ipaddress.ip_address(text))
-                    geo = geoip_resolver.resolve(ip)
-                    if not geo:
-                        results["failed"] += 1
-                        return
-                    node_regions_store.set_geoip(
-                        str(node["subscriptionId"]), str(node["name"]),
-                        geo["country"], normalize_city(geo["city"]) or "默认", ip,
-                    )
-                    results["probed"] += 1
-                except (ValueError, httpx.HTTPError, OSError):
-                    results["failed"] += 1
-
-        await asyncio.gather(*(probe_one(node) for node in candidates))
-        results["skipped"] = max(0, len(candidates) - results["probed"] - results["failed"])
-        # 探测更新了出口国家/城市：若节点重命名随之变化，热重载网关配置并清空轮换旧节点引用。
-        if results["probed"] > 0:
-            new_canon = await asyncio.to_thread(self.canonical_names, pool_nodes)
-            if new_canon != old_canon:
-                await self._refresh_names(combo_id)
-        # 记录探测结果到事件日志（有失败时提升为 warning，便于专业用户追踪供应健康）。
-        await asyncio.to_thread(
-            _record_gateway_event,
-            "warning" if results["failed"] > 0 else "info",
-            "subscription",
-            "出口地区探测完成",
-            f"探测 {results['probed']} 成功、{results['failed']} 失败、跳过 {results['skipped']}",
-            {"comboId": combo_id, "probed": results["probed"], "failed": results["failed"], "skipped": results["skipped"]},
-            event_key=f"probe:{combo_id}:{int(time.time()) // 3600}",
-        )
-        return results
-
-    async def _refresh_names(self, combo_id: str) -> None:
-        """重命名后热重载网关配置；成功后清空轮换状态，让下一轮按新节点名重选。"""
-        try:
-            await rule_workspace.apply()
-        except Exception as exc:
-            self._record_error(combo_id, f"地区探测后重载配置失败：{str(exc)[:200]}")
-            return
-        with self._database() as connection:
-            connection.execute(
-                "UPDATE rotation_combos SET state_json='{}', updated_at=? WHERE id=?",
-                (int(time.time()), combo_id),
-            )
-
-    def _save_state(self, combo_id: str, state: dict[str, Any]) -> None:
-        with self._database() as connection:
-            connection.execute(
-                "UPDATE rotation_combos SET state_json = ?, last_error = '', updated_at = ? WHERE id = ?",
-                (json.dumps(state, ensure_ascii=False, separators=(",", ":")), int(time.time()), combo_id),
-            )
-
-    def _record_error(self, combo_id: str, message: str) -> None:
-        with self._database() as connection:
-            connection.execute(
-                "UPDATE rotation_combos SET last_error = ?, updated_at = ? WHERE id = ?",
-                (str(message)[:300], int(time.time()), combo_id),
-            )
-
-    def _health(self, payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        health: dict[str, dict[str, Any]] = {}
-        for name, data in (payload.get("proxies") or {}).items():
-            if not isinstance(data, dict) or isinstance(data.get("all"), list):
-                continue
-            history = data.get("history") or []
-            delay = next((int(item["delay"]) for item in reversed(history) if item.get("delay")), None)
-            health[str(name)] = {"alive": data.get("alive") is not False, "delay": delay}
-        return health
-
-    @staticmethod
-    def _probe_mixed_port() -> int:
-        """探测用的 mihomo 混合端口：显式 env 优先，否则从 mihomo 配置自动读取，再退回 7890。"""
-        if settings.probe_mixed_port > 0:
-            return settings.probe_mixed_port
-        try:
-            config = yaml.safe_load(settings.config_path.read_text(encoding="utf-8")) or {}
-            port = int(config.get("mixed-port") or 0)
-            if port:
-                return port
-        except Exception:
-            pass
-        return 7890
-
-    @staticmethod
-    def _family_groups(payload: dict[str, Any], country: str) -> tuple[str, str]:
-        """解析该国家当前实际使用的（智能组, 父组）名称，兼容基座国旗前缀家族与裸名家族。"""
-        proxies = payload.get("proxies") or {}
-        smart = None
-        parent = None
-        for name, data in proxies.items():
-            if country not in name or not isinstance(data.get("all"), list):
-                continue
-            name_str = str(name)
-            if name_str.endswith("智能") and str(data.get("type")) == "Selector":
-                if smart is None or name_str == f"{country}智能":
-                    smart = name_str
-            elif name_str.endswith(("最佳", "均衡")):
-                continue
-            elif str(data.get("type")) == "Selector" and not any(token in name_str for token in ("手动", "轮换", "探测")):
-                if parent is None or name_str == f"{country}":
-                    parent = name_str
-        return smart or f"{country}智能", parent or f"{country}"
-
-    async def _apply_country_decision(
-        self,
-        combo: dict[str, Any],
-        country: str,
-        decision: dict[str, Any],
-        smart_group: str,
-        parent_group: str,
-        controller_payload: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        node = str(decision.get("node") or "")
-        if not node:
-            return {"changed": False}
-
-        # mihomo keeps established connections on the node chosen when they
-        # were created.  Switching a Selector without closing those sessions
-        # therefore makes old and new exits coexist for the same device and
-        # destination.  Snapshot the affected sessions before changing the
-        # selectors, then close them after the new route is installed.
-        state = dict(self.get(combo["id"])["state"])
-        countries = dict(state.get("countries") or {})
-        entry = dict(countries.get(country) or {})
-        previous_node = str(entry.get("node") or "")
-        proxies = (controller_payload or {}).get("proxies") or {}
-        smart_state = proxies.get(smart_group) if isinstance(proxies.get(smart_group), dict) else {}
-        parent_state = proxies.get(parent_group) if isinstance(proxies.get(parent_group), dict) else {}
-        actual_smart = str(smart_state.get("now") or "")
-        actual_parent = str(parent_state.get("now") or "")
-        route_changed = (
-            (actual_smart != node if actual_smart else previous_node != node)
-            or (bool(actual_parent) and actual_parent != smart_group)
-        )
-        affected_ids: list[str] = []
-        snapshot_available = True
-        if route_changed:
-            try:
-                affected_ids = _affected_connection_ids_for_groups(
-                    await mihomo.get("/connections"),
-                    {smart_group, parent_group},
-                )
-            except httpx.HTTPError:
-                snapshot_available = False
-
-        await mihomo.select(smart_group, node)
-        await mihomo.select(parent_group, smart_group)
-        if route_changed and not snapshot_available:
-            # A transient read failure before the switch must not leave the
-            # old route alive forever: retry once after the selector update.
-            # New connections created in this tiny window are intentionally
-            # reconnected as well so the country exits from one clean state.
-            try:
-                affected_ids = _affected_connection_ids_for_groups(
-                    await mihomo.get("/connections"),
-                    {smart_group, parent_group},
-                )
-                snapshot_available = True
-            except httpx.HTTPError:
-                pass
-        closed = failed = 0
-        if affected_ids:
-            closed, failed = await mihomo.close_connections(affected_ids)
-
-        # 循环内每国都从 DB 重读最新 state：轮换是按国家逐个处理的，若沿用循环外
-        # 的快照，后写会覆盖前一个国家刚写入的条目（表现为只剩字母序最后一国）。
-        state_changed = node != previous_node
-        changed = state_changed or route_changed
-        now = int(time.time())
-        entry.update({"region": decision.get("region"), "node": node})
-        # Re-selecting every cycle restores the selector after a mihomo config
-        # reload, but it must not postpone the next scheduled rotation.
-        if state_changed or not entry.get("lastRotationAt"):
-            entry["lastRotationAt"] = now
-        if decision.get("crossed"):
-            entry["lastCrossAt"] = now
-        countries[country] = entry
-        state["countries"] = countries
-        self._save_state(combo["id"], state)
-        return {
-            "changed": changed,
-            "selectionChanged": route_changed,
-            "reason": decision.get("reason"),
-            "affectedConnections": len(affected_ids),
-            "closedConnections": closed,
-            "closeFailures": failed,
-            "snapshotAvailable": snapshot_available,
-        }
-
-    def _countries_state(self, combo: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        return {str(key): dict(value) for key, value in (dict(combo["state"]).get("countries") or {}).items()}
-
-    def monthly_provider_usage(self, combo_id: str) -> dict[str, int]:
-        """本月（Asia/Shanghai 自然月）按提供商聚合的出站流量，供“用量均衡”轮换因素使用。
-
-        从 flow 滚存的 chain（出站节点为末项）解析出 provider，与当前组合的提供商
-        标签（订阅名）按最长前缀匹配，兼容改名前后的新旧节点名。
-        """
-        pool_nodes = self.pool(combo_id)
-        if not pool_nodes:
-            return {}
-        providers = set(self._provider_labels(pool_nodes).values())
-        month_start = _calendar_start("month", int(time.time()))
-        with self._database() as connection:
-            rows = connection.execute(
-                "SELECT chain, SUM(up_bytes + down_bytes) total FROM traffic_flow_daily_rollups WHERE day_start >= ? GROUP BY chain",
-                (month_start,),
-            ).fetchall()
-        usage: dict[str, int] = defaultdict(int)
-        for row in rows:
-            provider = _provider_from_chain(str(row["chain"] or ""), providers)
-            if provider:
-                usage[provider] += int(row["total"] or 0)
-        return usage
-
-    async def rotate_combo(self, combo_id: str, force_cross: bool = False) -> dict[str, Any]:
-        combo = self.get(combo_id)
-        profiles, _ = self.pool_profiles(combo_id)
-        if not profiles:
-            raise ValueError("组合节点池为空")
-        try:
-            payload = await mihomo.get("/proxies")
-        except httpx.HTTPError as exc:
-            raise ValueError("mihomo 策略接口当前不可用") from exc
-        health = self._health(payload)
-        countries_state = self._countries_state(combo)
-        now = int(time.time())
-        prefs = combo.get("rotationPrefs") or None
-        usage = await asyncio.to_thread(self.monthly_provider_usage, combo_id)
-        results: list[dict[str, Any]] = []
-        for country in sorted({profile["country"] for profile in profiles if profile.get("country")}):
-            country_pool = [profile for profile in profiles if profile["country"] == country]
-            entry = countries_state.get(country) or {}
-            current = {"country": country, "region": entry.get("region"), "node": entry.get("node")} if entry.get("node") else None
-            decision = choose_rotation(
-                country_pool,
-                current,
-                health,
-                rotate_due=not force_cross,
-                cross_due=force_cross or now - int(entry.get("lastCrossAt") or 0) >= combo["crossRegionIntervalSeconds"],
-                prefs=prefs,
-                usage=usage,
-            )
-            if not decision.get("node"):
-                continue
-            smart_group, parent_group = self._family_groups(payload, country)
-            applied = await self._apply_country_decision(
-                combo, country, decision, smart_group, parent_group, payload,
-            )
-            results.append({"country": country, "smartGroup": smart_group, **decision, **applied})
-        for item in results:
-            if not item.get("changed"):
-                continue
-            await asyncio.to_thread(
-                _record_gateway_event,
-                "info",
-                "rotation",
-                f"轮换「{combo['name']}」的 {item.get('country')} 出口",
-                f"{item.get('country')} → {item.get('node')}（{item.get('reason')}）"
-                + (f"，已重连 {item.get('closedConnections')} 条连接" if item.get("closedConnections") else ""),
-                {"comboId": combo_id, "country": item.get("country"), "node": item.get("node"), "reason": item.get("reason"), "closedConnections": item.get("closedConnections", 0), "closeFailures": item.get("closeFailures", 0)},
-                event_key=f"rotation:{combo_id}:{item.get('country')}:{int(time.time()) // 60}",
-            )
-        return {"ok": True, "strategy": "smart", "strategyLabel": "智能", "results": results}
-
-    async def rotate_due(self) -> list[dict[str, Any]]:
-        applied: list[dict[str, Any]] = []
-        with self._database() as connection:
-            rows = connection.execute("SELECT * FROM rotation_combos WHERE enabled = 1 AND gateway_enabled = 1").fetchall()
-        if not rows:
-            return applied
-        try:
-            payload = await mihomo.get("/proxies")
-        except httpx.HTTPError:
-            return applied
-        health = self._health(payload)
-        now = int(time.time())
-        for row in rows:
-            combo = self._public(row)
-            profiles, _ = self.pool_profiles(combo["id"])
-            countries_state = self._countries_state(combo)
-            prefs = combo.get("rotationPrefs") or None
-            usage = await asyncio.to_thread(self.monthly_provider_usage, combo["id"])
-            for country in sorted({profile["country"] for profile in profiles if profile.get("country")}):
-                country_pool = [profile for profile in profiles if profile["country"] == country]
-                entry = countries_state.get(country) or {}
-                current = {"country": country, "region": entry.get("region"), "node": entry.get("node")} if entry.get("node") else None
-                decision = choose_rotation(
-                    country_pool,
-                    current,
-                    health,
-                    rotate_due=now - int(entry.get("lastRotationAt") or 0) >= combo["rotateIntervalSeconds"],
-                    cross_due=now - int(entry.get("lastCrossAt") or 0) >= combo["crossRegionIntervalSeconds"],
-                    prefs=prefs,
-                    usage=usage,
-                )
-                if not decision.get("node"):
-                    continue
-                try:
-                    smart_group, parent_group = self._family_groups(payload, country)
-                    result = await self._apply_country_decision(
-                        combo, country, decision, smart_group, parent_group, payload,
-                    )
-                    if result["changed"]:
-                        applied.append({"id": combo["id"], "name": combo["name"], "country": country, "node": decision.get("node"), "reason": decision.get("reason"), "closedConnections": result.get("closedConnections", 0), "closeFailures": result.get("closeFailures", 0)})
-                except httpx.HTTPError:
-                    self._record_error(combo["id"], "轮换组暂时不可用")
-        return applied
-
-
-combos = ComboStore(_db)
 
 
 
@@ -3001,17 +2158,24 @@ async def _handle_traffic_anomaly(
     traffic = int(connection.get("windowTraffic") or 0)
     window_seconds = int(connection.get("windowSeconds") or DEFAULT_WINDOW_SECONDS)
     window_minutes = max(1, round(window_seconds / 60))
-    decision = str(anomaly_settings.get("actionPolicy") or "ai")
+    autonomous = bool(anomaly_settings.get("autonomous"))
+    policy = str(anomaly_settings.get("actionPolicy") or "ai")
+    decision = policy
     reason = f"同一设备访问同一目标在 {window_minutes} 分钟内达到管理员设置的流量阈值"
     try:
-        if decision == "ai":
-            result = await traffic_anomaly_ai.decide(connection)
+        if policy == "ai":
+            result = await traffic_anomaly_ai.decide(connection, autonomous=autonomous)
             decision = result["decision"]
             reason = result["reason"]
     except Exception as exc:
         logger.warning("traffic anomaly AI decision failed", exc_info=True)
         decision = "alert"
-        reason = f"AI 分析失败，已降级为仅提醒：{type(exc).__name__}"
+        reason = f"AI 分析失败：{type(exc).__name__}"
+
+    if autonomous and policy == "ai" and decision == "alert":
+        fallback_decision, fallback_reason = fallback_autonomous_decision(connection)
+        decision = fallback_decision
+        reason = f"{reason}；{fallback_reason}" if reason else fallback_reason
 
     host = str(connection.get("host") or "")
     destination_ip = str(connection.get("destinationIP") or "")
@@ -3033,7 +2197,6 @@ async def _handle_traffic_anomaly(
         "policy": connection.get("policy"),
         "node": connection.get("node"),
     }
-    autonomous = bool(anomaly_settings.get("autonomous"))
     if not autonomous or decision == "alert":
         await asyncio.to_thread(
             traffic_anomalies.complete,
@@ -3155,28 +2318,6 @@ def _anomaly_decision_label(decision: str) -> str:
 def _clean_name(name: str) -> str:
     cleaned = re.sub(r"^[^A-Za-z0-9\u3400-\u9fff\[]+", "", name or "").strip()
     return cleaned or name
-
-
-def _provider_from_chain(raw_chain: str, providers: set[str]) -> str:
-    """从 flow 滚存的 chain JSON 解析出站节点所属 provider（末项为出口节点名）。
-
-    去掉国旗 emoji 前缀后，按已知提供商标签（订阅名）做最长前缀匹配，兼容
-    改名前后两种命名（“<Provider> <Country>-<City>” 与 “<Provider>-<原名>”）。
-    """
-    if not raw_chain:
-        return ""
-    try:
-        parsed = json.loads(raw_chain)
-        chain = [str(item) for item in parsed] if isinstance(parsed, list) else [raw_chain]
-    except (json.JSONDecodeError, TypeError):
-        chain = [raw_chain]
-    if not chain:
-        return ""
-    cleaned = re.sub(r"^\s*[\U0001F1E6-\U0001F1FF]{2}\s*", "", chain[-1])
-    for provider in sorted(providers, key=len, reverse=True):
-        if cleaned.startswith(provider):
-            return provider
-    return ""
 
 
 REGION_FLAGS = (
@@ -3726,6 +2867,47 @@ class TrafficCollector:
                 """,
                 daily_class_rows,
             )
+            peak_updates: dict[tuple[str, str], list[float]] = {}
+            for row in rows:
+                interval = max(int(row[6] or 1), 1)
+                up_rate = float(row[3] or 0) / interval
+                down_rate = float(row[4] or 0) / interval
+                pk = ("device", str(row[1]))
+                cur = peak_updates.get(pk)
+                if cur is None:
+                    peak_updates[pk] = [up_rate, down_rate]
+                else:
+                    if up_rate > cur[0]:
+                        cur[0] = up_rate
+                    if down_rate > cur[1]:
+                        cur[1] = down_rate
+            for row in flow_rows:
+                up_rate = float(row[4] or 0) / 10.0
+                down_rate = float(row[5] or 0) / 10.0
+                pk = ("exit", str(row[3]))
+                cur = peak_updates.get(pk)
+                if cur is None:
+                    peak_updates[pk] = [up_rate, down_rate]
+                else:
+                    if up_rate > cur[0]:
+                        cur[0] = up_rate
+                    if down_rate > cur[1]:
+                        cur[1] = down_rate
+            if peak_updates:
+                connection.executemany(
+                    """
+                    INSERT INTO runtime_peak_rates(scope,key,peak_up_rate,peak_down_rate,updated_at)
+                    VALUES(?,?,?,?,?)
+                    ON CONFLICT(scope,key) DO UPDATE SET
+                        peak_up_rate=MAX(peak_up_rate,excluded.peak_up_rate),
+                        peak_down_rate=MAX(peak_down_rate,excluded.peak_down_rate),
+                        updated_at=excluded.updated_at
+                    """,
+                    [
+                        (scope, key, values[0], values[1], ts)
+                        for (scope, key), values in peak_updates.items()
+                    ],
+                )
             connection.executemany(
                 """
                 INSERT INTO connection_sessions(
@@ -3893,7 +3075,12 @@ class TrafficCollector:
         day_change = round((int(today_total) / int(yesterday_total) - 1) * 100, 1) if yesterday_total else 0
         uptime = int(time.monotonic() - self.started)
         return {
-            "status": {"online": self.online, "version": self.version, "uptime": f"{uptime // 86400} 天 {uptime % 86400 // 3600} 小时"},
+            "status": {
+                "online": self.online,
+                "version": self.version,
+                "uptime": f"{uptime // 86400} 天 {uptime % 86400 // 3600} 小时",
+                "health": health_monitor.gateway_snapshot(),
+            },
             "totals": {"active": len(connections), "upRate": round(sum(row["upRate"] for row in connections)), "downRate": round(sum(row["downRate"] for row in connections)), "month": int(current_total), "previousMonth": int(previous_total), "monthChange": month_change, "today": int(today_total), "dayChange": day_change},
             "timeline": timeline,
             "timelineRange": timeline_range,
@@ -4025,15 +3212,14 @@ def _gateway_runtime() -> dict[str, Any]:
         ).fetchall()
         peak_access_rows = connection.execute(
             """
-            SELECT device,MAX(up_bytes * 1.0 / MAX(interval_seconds,1)) up_rate,
-                   MAX(down_bytes * 1.0 / MAX(interval_seconds,1)) down_rate
-            FROM traffic_samples GROUP BY device
+            SELECT key AS device, peak_up_rate AS up_rate, peak_down_rate AS down_rate
+            FROM runtime_peak_rates WHERE scope = 'device'
             """
         ).fetchall()
         peak_exit_rows = connection.execute(
             """
-            SELECT chain,MAX(up_bytes / 10.0) up_rate,MAX(down_bytes / 10.0) down_rate
-            FROM traffic_flow_samples GROUP BY chain
+            SELECT key AS chain, peak_up_rate AS up_rate, peak_down_rate AS down_rate
+            FROM runtime_peak_rates WHERE scope = 'exit'
             """
         ).fetchall()
 
@@ -4056,7 +3242,8 @@ def _gateway_runtime() -> dict[str, Any]:
         access[source_type]["currentUpRate"] += round(float(device.get("up") or 0))
         access[source_type]["currentDownRate"] += round(float(device.get("down") or 0))
     for row in peak_access_rows:
-        source_type = _device_access_type(str(row["device"]))
+        device = str(row["device"])
+        source_type = "unknown" if device == "unknown" or _is_infrastructure_source(device) else _device_access_type(device)
         access[source_type]["peakUpRate"] = max(access[source_type]["peakUpRate"], round(float(row["up_rate"] or 0)))
         access[source_type]["peakDownRate"] = max(access[source_type]["peakDownRate"], round(float(row["down_rate"] or 0)))
 
@@ -4092,6 +3279,7 @@ def _gateway_runtime() -> dict[str, Any]:
         "uptimeSeconds": uptime,
         "online": collector.online,
         "version": collector.version,
+        "health": health_monitor.gateway_snapshot(),
         "total": sum(item["total"] for item in access_items),
         "access": access_items,
         "exits": exit_items[:100],
@@ -4221,12 +3409,13 @@ async def strategy_payload() -> dict[str, Any]:
         selectable = group_type == "Selector"
         mode_label = {
             "Selector": "手动选择",
+            "Smart": "智能选路",
             "URLTest": "自动测速",
             "LoadBalance": "自动均衡",
             "Fallback": "故障转移",
         }.get(group_type, group_type or "自动策略")
-        if group_type == "Selector" and name.endswith("智能"):
-            mode_label = "智能轮换"
+        if group_type != "Smart" and name.endswith("智能"):
+            mode_label = "智能选路"
         now = str(group.get("now") or "自动均衡")
         members = [member_record(str(item), now) for item in group.get("all", [])]
         delay_values = display_delays(name)
@@ -4265,16 +3454,12 @@ async def strategy_payload() -> dict[str, Any]:
 
 
 def _usage_flow(device_name: str, rows: list[Any]) -> dict[str, Any]:
-    """Build a Sankey from accumulated bytes, never from an average or instantaneous rate."""
-    # Recharts' Sankey implementation only accepts directed acyclic graphs. A
-    # rule and the first item in mihomo's proxy chain often share the same
-    # display name (for example ``国外媒体 -> 国外媒体``). Using the display name
-    # as the node identity therefore created self-links and crashed the whole
-    # device page while Recharts recursively calculated node depths.
-    #
-    # Keep labels user-friendly, but scope the internal identity to its stage
-    # in the path. Every edge then advances exactly one stage, so the graph is
-    # acyclic even when a label appears again later in a nested policy chain.
+    """Build a 4-stage Sankey (来源设备 -> 命中规则 -> 策略组 -> 出口节点) from accumulated bytes.
+
+    Normalizing every path to exactly 4 stages prevents leaf exits (such as DIRECT
+    or the same proxy node) from duplicating across multiple horizontal columns and
+    keeps every column aligned with the 4 column headers in DeviceAnalysisPage.
+    """
     node_indexes: dict[tuple[int, str], int] = {}
     nodes: list[dict[str, Any]] = []
     links: dict[tuple[int, int], int] = defaultdict(int)
@@ -4286,25 +3471,44 @@ def _usage_flow(device_name: str, rows: list[Any]) -> dict[str, Any]:
             nodes.append({"name": name, "stage": stage})
         return node_indexes[key]
 
+    parsed_rows: list[tuple[str, str, str, int]] = []
+    rule_totals: dict[str, int] = defaultdict(int)
     for row in rows:
+        value = int(row["up"] or 0) + int(row["down"] or 0)
+        if value <= 0:
+            continue
         try:
             chain = json.loads(str(row["chain"]))
         except (json.JSONDecodeError, TypeError):
             chain = [str(row["chain"])]
         if not isinstance(chain, list) or not chain:
             chain = ["DIRECT"]
-        raw_path = [device_name, str(row["rule"] or "未命名规则"), *[str(item or "未知策略") for item in chain]]
-        path: list[str] = []
-        for label in raw_path:
-            # Adjacent duplicates do not carry additional routing information
-            # and make the rendered path needlessly confusing.
-            if not path or path[-1] != label:
-                path.append(label)
-        value = int(row["up"] or 0) + int(row["down"] or 0)
-        if value <= 0:
-            continue
-        for stage, (left, right) in enumerate(zip(path, path[1:])):
+        chain_labels = [str(item or "未知策略") for item in chain if str(item or "").strip()] or ["DIRECT"]
+        rule_label = str(row["rule"] or "未命名规则")
+        exit_label = chain_labels[-1]
+        if len(chain_labels) >= 2:
+            groups_only = chain_labels[:-1]
+            # Pick the most informative policy group distinct from rule & exit when available.
+            regional = [g for g in groups_only if g not in {rule_label, exit_label} and any(r in g for r in REGIONS)]
+            distinct = [g for g in groups_only if g not in {rule_label, exit_label}]
+            policy_label = regional[0] if regional else (distinct[0] if distinct else groups_only[0])
+        else:
+            policy_label = "直连" if exit_label == "DIRECT" else exit_label
+        rule_totals[rule_label] += value
+        parsed_rows.append((rule_label, policy_label, exit_label, value))
+
+    # Keep top 9 rules by volume and fold long tail into "其他规则" so bottom labels never clip.
+    top_rules = (
+        {name for name, _ in sorted(rule_totals.items(), key=lambda item: item[1], reverse=True)[:9]}
+        if len(rule_totals) > 10
+        else set(rule_totals)
+    )
+    for rule_label, policy_label, exit_label, value in parsed_rows:
+        display_rule = rule_label if rule_label in top_rules else "其他规则"
+        stages = (device_name, display_rule, policy_label, exit_label)
+        for stage, (left, right) in enumerate(zip(stages, stages[1:])):
             links[(node(stage, left), node(stage + 1, right))] += value
+
     if not links:
         links[(node(0, device_name), node(1, "暂无流量记录"))] = 1
     return {"nodes": nodes, "links": [{"source": source, "target": target, "value": value} for (source, target), value in links.items()], "empty": not rows}
@@ -4339,108 +3543,97 @@ async def _subscription_refresh_loop() -> None:
 
 
 def _active_subscription_ids() -> set[str]:
-    """当前在 mihomo 中生效的订阅 id 集合（网关组合的订阅，或单订阅网关源）。"""
-    combo = combos.gateway_combo()
-    if combo is not None:
-        return {str(item) for item in (combo.get("subscriptionIds") or [])}
+    """当前在 mihomo 中生效的订阅 id 集合。"""
     with _db() as connection:
         row = connection.execute("SELECT id FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1").fetchone()
     return {str(row["id"])} if row else set()
 
 
-async def _subscription_health_monitor() -> None:
-    """监测订阅节点批量失效：某订阅节点连续两轮全部失效时，记一条告警（上游可能已更新）。"""
-    dead_streak: dict[str, int] = {}
-    while True:
-        await asyncio.sleep(120)
-        active_ids = await asyncio.to_thread(_active_subscription_ids)
-        if not active_ids:
-            continue
-        try:
-            payload = await mihomo.get("/proxies")
-        except httpx.HTTPError:
-            continue
-        proxies = payload.get("proxies") or {}
+def _check_db_health() -> bool:
+    try:
         with _db() as connection:
-            rows = connection.execute("SELECT id, name, node_count FROM subscriptions WHERE node_count > 0").fetchall()
-        if not rows:
-            continue
-        # provider 标签（重名订阅追加短 id，与组合内 provider 标签一致），用于最长前缀匹配。
-        counts: dict[str, int] = {}
-        for row in rows:
-            counts[str(row["name"])] = counts.get(str(row["name"]), 0) + 1
-        labels = {
-            str(row["id"]): (str(row["name"]) if counts[str(row["name"])] == 1 else f"{row['name']}·{str(row['id'])[:6]}")
-            for row in rows
-        }
-        alive_by_sub: dict[str, int] = {str(row["id"]): 0 for row in rows}
-        for proxy_name, data in proxies.items():
-            if not isinstance(data, dict) or isinstance(data.get("all"), list):
-                continue  # 跳过策略组，只看叶子节点
-            if data.get("alive") is False:
-                continue
-            cleaned = re.sub(r"^\s*[\U0001F1E6-\U0001F1FF]{2}\s*", "", str(proxy_name))
-            best_sub: str | None = None
-            best_len = 0
-            for sub_id, label in labels.items():
-                if cleaned.startswith(label) and len(label) > best_len:
-                    best_len = len(label)
-                    best_sub = sub_id
-            if best_sub is not None:
-                alive_by_sub[best_sub] += 1
-        for row in rows:
-            sub_id = str(row["id"])
-            if sub_id not in active_ids:
-                continue
-            total = int(row["node_count"])
-            alive = alive_by_sub.get(sub_id, 0)
-            if alive == 0 and total > 0:
-                dead_streak[sub_id] = dead_streak.get(sub_id, 0) + 1
-                if dead_streak[sub_id] >= 2:
-                    await asyncio.to_thread(
-                        _record_gateway_event,
-                        "warning",
-                        "subscription",
-                        "订阅节点疑似批量失效",
-                        f"订阅「{row['name']}」的 {total} 个节点连续两轮全部失效，上游可能已更新配置，请重新获取订阅链接。",
-                        {"subscriptionId": sub_id, "nodeCount": total},
-                        event_key=f"sub:{sub_id}:all-dead:{int(time.time()) // 3600}",
-                    )
-            else:
-                dead_streak[sub_id] = 0
+            connection.execute("SELECT 1").fetchone()
+        return True
+    except sqlite3.Error:
+        return False
 
 
-async def _combo_rotation_loop() -> None:
-    last_probe = 0
+def _active_subscription_node_map() -> tuple[str | None, str | None, dict[str, list[str]]]:
+    """Return (source_name, source_kind, {subscription_id: [mihomo_leaf_names]}) for active gateway source."""
+    with _db() as connection:
+        row = connection.execute(
+            "SELECT id, name, payload_json FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return None, None, {}
+    try:
+        nodes = json.loads(row["payload_json"] or "[]")
+    except (TypeError, ValueError):
+        nodes = []
+    names = [str(node["name"]) for node in nodes if isinstance(node, dict) and node.get("name")]
+    return str(row["name"]), "subscription", {str(row["id"]): names}
+
+
+health_monitor = HealthMonitor(
+    mihomo=mihomo,
+    collector=collector,
+    db_check_fn=_check_db_health,
+    active_mapping_fn=_active_subscription_node_map,
+)
+
+
+async def _gateway_health_loop() -> None:
+    """Periodically probe Mihomo core, direct egress, and active proxy exit."""
+    await asyncio.sleep(2)
     while True:
-        await asyncio.sleep(30)
-        now = int(time.time())
         try:
-            applied = await combos.rotate_due()
-            if applied:
-                logger.info("combo rotation applied", extra={"rotations": len(applied)})
-                for item in applied:
-                    await asyncio.to_thread(
-                        _record_gateway_event,
-                        "info",
-                        "rotation",
-                        f"轮换「{item['name']}」的 {item['country']} 出口",
-                        f"{item['country']} → {item['node']}（{item['reason']}）"
-                        + (f"，已重连 {item.get('closedConnections')} 条连接" if item.get("closedConnections") else ""),
-                        {"comboId": item["id"], "country": item["country"], "node": item["node"], "reason": item["reason"], "closedConnections": item.get("closedConnections", 0), "closeFailures": item.get("closeFailures", 0)},
-                        event_key=f"rotation:{item['id']}:{item['country']}:{int(time.time()) // 60}",
-                    )
+            await health_monitor.probe_gateway()
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("combo rotation cycle failed")
-        # 每 6 小时对网关组合的未识别/过期地区做一次出口探测，自动补全二级地区。
-        if now - last_probe >= 6 * 3600:
-            last_probe = now
-            try:
-                for combo in combos.list({"id": 0, "role": "admin"}):
-                    if combo["gatewayEnabled"]:
-                        await combos.probe_pool(combo["id"])
-            except Exception:
-                logger.exception("combo region probe failed")
+            logger.exception("gateway health probe failed")
+        await asyncio.sleep(60)
+
+
+async def _subscription_health_monitor() -> None:
+    """定时测活当前网关激活订阅的真实节点，并在连续两轮全部失效时记录告警。"""
+    dead_streak: dict[str, int] = {}
+    await asyncio.sleep(8)
+    while True:
+        try:
+            results = await health_monitor.probe_active_subscriptions()
+            if results:
+                with _db() as connection:
+                    name_rows = connection.execute(
+                        "SELECT id, name FROM subscriptions WHERE id IN ({})".format(
+                            ",".join("?" for _ in results)
+                        ),
+                        tuple(results.keys()),
+                    ).fetchall()
+                names = {str(row["id"]): str(row["name"]) for row in name_rows}
+                for sub_id, probe in results.items():
+                    tested = int(probe.get("testedNodes") or 0)
+                    alive = int(probe.get("aliveNodes") or 0)
+                    if tested > 0 and alive == 0:
+                        dead_streak[sub_id] = dead_streak.get(sub_id, 0) + 1
+                        if dead_streak[sub_id] >= 2:
+                            sub_name = names.get(sub_id, sub_id)
+                            await asyncio.to_thread(
+                                _record_gateway_event,
+                                "warning",
+                                "subscription",
+                                "订阅节点疑似批量失效",
+                                f"订阅「{sub_name}」的 {tested} 个节点连续两轮全部超时，上游可能已更新配置，请重新获取订阅链接。",
+                                {"subscriptionId": sub_id, "nodeCount": tested},
+                                event_key=f"sub:{sub_id}:all-dead:{int(time.time()) // 3600}",
+                            )
+                    else:
+                        dead_streak[sub_id] = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("subscription liveness probe failed")
+        await asyncio.sleep(300)
 
 
 def _mihomo_log_event(level: str, message: str) -> tuple[str, str] | None:
@@ -4518,6 +3711,16 @@ async def _ensure_default_mmdb() -> None:
         logger.warning("默认 GeoIP 库下载失败，回退在线解析：%s", exc)
 
 
+async def _ensure_g94_runtime() -> None:
+    """启动时若已配置 G94 Mantle 节点或隧道，自动拉起 mantle-core 与 nexusd。"""
+    try:
+        raw = await asyncio.to_thread(g94_store.get_raw)
+        if raw["enabled"] or raw["mantleNodes"]:
+            await g94_supervisor.sync()
+    except Exception as exc:
+        logger.warning("G94 启动恢复失败：%s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     if not settings.controller_secret and not settings.allow_insecure_controller:
@@ -4526,11 +3729,12 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(collector.initialize)
     await mihomo.start()
     task = asyncio.create_task(collector.run())
-    restore_task = asyncio.create_task(rule_workspace.restore_if_applied())
+    g94_task = asyncio.create_task(_ensure_g94_runtime())
+    managed_config_task = asyncio.create_task(rule_workspace.prepare_managed_config())
     subscription_task = asyncio.create_task(_subscription_refresh_loop())
-    combo_task = asyncio.create_task(_combo_rotation_loop())
     event_task = asyncio.create_task(_mihomo_event_loop())
     mmdb_task = asyncio.create_task(_ensure_default_mmdb())
+    gateway_health_task = asyncio.create_task(_gateway_health_loop())
     subscription_health_task = asyncio.create_task(_subscription_health_monitor())
     await asyncio.to_thread(_record_gateway_event, "info", "system", "Egresscope 已启动", "运行统计与事件采集已开始。", {"version": "0.2.0"})
     try:
@@ -4538,19 +3742,41 @@ async def lifespan(_: FastAPI):
     finally:
         collector.stop()
         await task
+        g94_task.cancel()
         subscription_task.cancel()
-        combo_task.cancel()
         event_task.cancel()
         mmdb_task.cancel()
+        gateway_health_task.cancel()
         subscription_health_task.cancel()
-        if not restore_task.done():
-            restore_task.cancel()
-        await asyncio.gather(restore_task, subscription_task, combo_task, event_task, mmdb_task, subscription_health_task, return_exceptions=True)
+        if not managed_config_task.done():
+            managed_config_task.cancel()
+        await asyncio.gather(g94_task, managed_config_task, subscription_task, event_task, mmdb_task, gateway_health_task, subscription_health_task, return_exceptions=True)
+        await g94_supervisor.close()
         await asyncio.to_thread(_record_gateway_event, "info", "system", "Egresscope 已停止", "事件采集已安全结束。")
         await mihomo.close()
 
 
 app = FastAPI(title="Egresscope API", version="0.2.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def observe_slow_requests(request: Request, call_next: Any) -> Response:
+    """Log slow control-plane calls without exposing delivery tokens."""
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    response.headers["Server-Timing"] = f"app;dur={elapsed_ms:.1f}"
+    if elapsed_ms >= 1000:
+        path = request.url.path
+        safe_path = "/sub/<redacted>" if path.startswith("/sub/") else path
+        logger.warning(
+            "slow request method=%s path=%s status=%s duration_ms=%.1f",
+            request.method,
+            safe_path,
+            response.status_code,
+            elapsed_ms,
+        )
+    return response
 
 
 @app.get("/health/live")
@@ -4734,9 +3960,153 @@ async def update_traffic_anomaly_settings(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.post("/api/traffic-anomalies/{action_id}/resolve")
+async def resolve_traffic_anomaly(
+    action_id: int,
+    request: TrafficAnomalyResolveRequest,
+    admin: dict[str, Any] = Depends(admin_user),
+) -> dict[str, Any]:
+    action = await asyncio.to_thread(traffic_anomalies.get_action, action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="异常记录不存在")
+
+    target = action["host"] or action["destinationIP"] or "未知目标"
+    if request.decision == "dismiss":
+        base_reason = action["reason"].strip()
+        reason = base_reason if "已忽略" in base_reason else (f"{base_reason}（已忽略）" if base_reason else "管理员已忽略")
+        await asyncio.to_thread(
+            traffic_anomalies.complete,
+            action_id,
+            decision=action["decision"] if action["decision"] in {"block", "direct", "alert"} else "alert",
+            reason=reason,
+            status="skipped",
+            rule_content=action.get("ruleContent") or "",
+        )
+        await asyncio.to_thread(
+            _record_audit,
+            admin["id"],
+            "dismiss",
+            "traffic_anomaly",
+            str(action_id),
+            "ok",
+            {"device": action["device"], "target": target},
+        )
+        updated = await asyncio.to_thread(traffic_anomalies.get_action, action_id)
+        return {"action": updated, "closedConnections": 0}
+
+    anomaly_settings = await asyncio.to_thread(traffic_anomalies.get_settings)
+    if is_protected_target(action["host"], action["destinationIP"], anomaly_settings.get("protectedTargets") or []):
+        raise HTTPException(status_code=422, detail="受保护目标不允许自动写入直连或阻断规则")
+
+    try:
+        rule_content = target_rule(action, request.decision)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    summary = await asyncio.to_thread(rule_workspace.summary)
+    existing = next(
+        (
+            item for item in summary.get("customRules") or []
+            if str(item.get("content") or "").casefold() == rule_content.casefold() and item.get("enabled", True)
+        ),
+        None,
+    )
+    if existing is None:
+        await asyncio.to_thread(
+            rule_workspace.add_custom_rule,
+            rule_content,
+            "before",
+            f"异常处置：{action['device']} · {target}",
+        )
+        try:
+            await rule_workspace.apply()
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail="写入规则后网关重载失败") from exc
+
+    norm_target = normalized_target(action["host"], action["destinationIP"])
+    active_ids = [
+        str(row["id"])
+        for row in collector.connections
+        if row.get("id")
+        and row.get("sourceIP") == action["sourceIP"]
+        and normalized_target(row.get("host") or "", row.get("destinationIP") or "") == norm_target
+    ]
+    if action.get("connectionId") and action["connectionId"] not in active_ids:
+        if any(row.get("id") == action["connectionId"] for row in collector.connections):
+            active_ids.append(action["connectionId"])
+    closed = 0
+    if active_ids:
+        try:
+            closed, _ = await mihomo.close_connections(active_ids)
+        except Exception:
+            logger.warning("closing connections during manual anomaly resolve failed", exc_info=True)
+
+    action_label = "已手动改走直连" if request.decision == "direct" else "已手动阻断目标"
+    base_reason = action["reason"].strip()
+    reason = f"{base_reason}（{action_label}）" if base_reason else action_label
+    await asyncio.to_thread(
+        traffic_anomalies.complete,
+        action_id,
+        decision=request.decision,
+        reason=reason,
+        status="executed",
+        rule_content=rule_content,
+    )
+    await asyncio.to_thread(
+        _record_gateway_event,
+        "info",
+        "traffic-anomaly",
+        "异常流量已人工处置",
+        f"管理员对 {action['device']} → {target} 执行{_anomaly_decision_label(request.decision)}，规则：{rule_content}",
+        {"actionId": action_id, "device": action["device"], "target": target, "rule": rule_content, "closedConnections": closed},
+        f"traffic-anomaly:resolve:{action_id}:{int(time.time())}",
+    )
+    await asyncio.to_thread(
+        _record_audit,
+        admin["id"],
+        "resolve",
+        "traffic_anomaly",
+        str(action_id),
+        "ok",
+        {"decision": request.decision, "target": target, "rule": rule_content, "closedConnections": closed},
+    )
+    updated = await asyncio.to_thread(traffic_anomalies.get_action, action_id)
+    return {"action": updated, "closedConnections": closed}
+
+
 @app.get("/api/subscriptions")
 async def subscription_list(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     result = await asyncio.to_thread(subscriptions.list, user)
+    active_ids = await asyncio.to_thread(_active_subscription_ids)
+    probes = health_monitor.all_subscription_probes()
+    healthy_count = 0
+    degraded_count = 0
+    error_count = 0
+    pending_count = 0
+    for item in result["subscriptions"]:
+        sub_health = evaluate_subscription_health(
+            item,
+            probes.get(str(item["id"])),
+            active_in_gateway=str(item["id"]) in active_ids,
+        )
+        item["health"] = sub_health
+        level = sub_health["level"]
+        if level == "healthy":
+            healthy_count += 1
+        elif level == "degraded":
+            degraded_count += 1
+        elif level == "error":
+            error_count += 1
+        else:
+            pending_count += 1
+    result["summary"].update(
+        {
+            "healthyCount": healthy_count,
+            "degradedCount": degraded_count,
+            "errorCount": error_count,
+            "pendingCount": pending_count,
+        }
+    )
     ai = await asyncio.to_thread(ai_settings.get)
     result["ai"] = {
         "provider": ai["provider"],
@@ -4744,7 +4114,133 @@ async def subscription_list(user: dict[str, Any] = Depends(current_user)) -> dic
         "model": ai["model"],
         "configured": ai["apiKeyConfigured"],
     }
+    if user.get("role") == "admin":
+        result["g94"] = await asyncio.to_thread(g94_supervisor.status)
     return result
+
+
+@app.get("/api/g94")
+async def get_g94_status(_: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    return {"g94": await asyncio.to_thread(g94_supervisor.status)}
+
+
+@app.put("/api/g94")
+async def update_g94_settings(request: G94SettingsRequest, admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    try:
+        api_base_url = await _validate_subscription_url(request.apiBaseUrl)
+        sub_url: str | None = None
+        if request.subscriptionUrl:
+            sub_url = await _validate_subscription_url(request.subscriptionUrl)
+        await asyncio.to_thread(
+            g94_store.save,
+            enabled=request.enabled,
+            tunnel_enabled=request.tunnelEnabled,
+            api_base_url=api_base_url,
+            gateway_url=request.gatewayUrl,
+            nexus_uuid=request.nexusUuid,
+            nexus_secret=request.nexusSecret if request.nexusSecret else None,
+            subscription_url=sub_url,
+        )
+        status = await g94_supervisor.sync()
+        await asyncio.to_thread(_record_audit, admin["id"], "update", "g94_settings", "1")
+        return {"g94": status}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/g94/bootstrap")
+async def bootstrap_g94(request: G94BootstrapRequest, admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    try:
+        install_url = extract_install_script_url(request.installScriptUrl)
+        validated_install_url = await _validate_subscription_url(install_url)
+        script_bytes, _ = await _download_subscription(validated_install_url, user_agent="curl/8.5.0")
+        parsed = parse_install_script(script_bytes.decode("utf-8-sig", "replace"))
+        api_base_url = await _validate_subscription_url(parsed["api_base_url"])
+        sub_url = await _validate_subscription_url(parsed["subscription_url"])
+
+        existing = await asyncio.to_thread(g94_store.get_raw)
+        sub_id = existing.get("subscriptionId") or ""
+        sub_row = await asyncio.to_thread(subscriptions._row, sub_id) if sub_id else None
+        if sub_row is None:
+            with _db() as connection:
+                matched = connection.execute(
+                    "SELECT id FROM subscriptions WHERE url = ? OR name = ? ORDER BY created_at LIMIT 1",
+                    (sub_url, request.name.strip()),
+                ).fetchone()
+            if matched:
+                sub_id = str(matched["id"])
+                await asyncio.to_thread(
+                    subscriptions.update,
+                    sub_id,
+                    admin,
+                    {"name": request.name.strip(), "url": sub_url, "interval": 3600, "enabled": True, "urlRepeatable": True},
+                )
+            else:
+                sub_id = await asyncio.to_thread(
+                    subscriptions.create,
+                    admin,
+                    request.name.strip(),
+                    sub_url,
+                    3600,
+                    True,
+                    True,
+                )
+        else:
+            await asyncio.to_thread(
+                subscriptions.update,
+                sub_id,
+                admin,
+                {"name": request.name.strip(), "url": sub_url, "interval": 3600, "enabled": True, "urlRepeatable": True},
+            )
+
+        await asyncio.to_thread(
+            g94_store.save,
+            enabled=True,
+            tunnel_enabled=request.tunnelEnabled,
+            api_base_url=api_base_url,
+            gateway_url=parsed["gateway_url"],
+            nexus_uuid=parsed["nexus_uuid"],
+            nexus_secret=parsed["nexus_secret"],
+            subscription_url=sub_url,
+            subscription_id=sub_id,
+            last_error="",
+        )
+        subscription_item = await subscriptions.refresh(sub_id, admin)
+        if request.activateGateway:
+            await asyncio.to_thread(subscriptions.activate, sub_id)
+            await rule_workspace.apply()
+            subscription_item = await asyncio.to_thread(subscriptions.get, sub_id, admin)
+        status = await g94_supervisor.sync()
+        await asyncio.to_thread(
+            _record_audit,
+            admin["id"],
+            "bootstrap",
+            "g94_settings",
+            sub_id,
+            "ok",
+            {"nexusUuid": parsed["nexus_uuid"], "mantleNodes": status["mantleNodeCount"]},
+        )
+        return {"g94": status, "subscription": subscription_item}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="同步 G94 节点配置到 mihomo 失败") from exc
+
+
+@app.post("/api/g94/sync")
+async def sync_g94(admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    try:
+        raw = await asyncio.to_thread(g94_store.get_raw)
+        sub_id = raw.get("subscriptionId") or ""
+        subscription_item = None
+        if sub_id and await asyncio.to_thread(subscriptions._row, sub_id):
+            subscription_item = await subscriptions.refresh(sub_id, admin)
+            if subscription_item.get("gatewayEnabled"):
+                await rule_workspace.apply()
+        status = await g94_supervisor.sync()
+        return {"g94": status, "subscription": subscription_item}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/subscriptions", status_code=201)
@@ -4798,6 +4294,7 @@ async def refresh_subscription(subscription_id: str, user: dict[str, Any] = Depe
         item = await subscriptions.refresh(subscription_id, user)
         if item["gatewayEnabled"]:
             await rule_workspace.apply()
+            asyncio.create_task(health_monitor.probe_after_source_change())
         return {"subscription": item}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="订阅不存在或无权访问") from exc
@@ -4805,6 +4302,24 @@ async def refresh_subscription(subscription_id: str, user: dict[str, Any] = Depe
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="订阅源暂时无法访问") from exc
+
+
+@app.post("/api/subscriptions/{subscription_id}/health-check")
+async def check_subscription_health(subscription_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    try:
+        item = await asyncio.to_thread(subscriptions.get, subscription_id, user)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="订阅不存在或无权访问") from exc
+    active_ids = await asyncio.to_thread(_active_subscription_ids)
+    is_active = str(subscription_id) in active_ids
+    if is_active:
+        await health_monitor.probe_active_subscriptions(target_sub_id=str(subscription_id))
+    sub_health = evaluate_subscription_health(
+        item,
+        health_monitor.subscription_probe(str(subscription_id)),
+        active_in_gateway=is_active,
+    )
+    return {"subscription": {**item, "health": sub_health}, "health": sub_health}
 
 
 @app.get("/api/subscriptions/{subscription_id}/filter")
@@ -4930,6 +4445,7 @@ async def activate_subscription(subscription_id: str, admin: dict[str, Any] = De
     try:
         await asyncio.to_thread(subscriptions.activate, subscription_id)
         result = await rule_workspace.apply()
+        asyncio.create_task(health_monitor.probe_after_source_change())
         await asyncio.to_thread(_record_audit, admin["id"], "activate", "subscription", subscription_id)
         return {"ok": True, "gatewaySubscription": subscription_id, "revision": result["revision"]}
     except KeyError as exc:
@@ -4954,6 +4470,7 @@ async def deactivate_subscription(subscription_id: str, admin: dict[str, Any] = 
     try:
         await asyncio.to_thread(subscriptions.deactivate, subscription_id)
         result = await rule_workspace.apply()
+        asyncio.create_task(health_monitor.probe_after_source_change())
         await asyncio.to_thread(_record_audit, admin["id"], "deactivate", "subscription", subscription_id)
         return {"ok": True, "revision": result["revision"]}
     except KeyError as exc:
@@ -4995,37 +4512,6 @@ async def surge_subscription_delivery(token: str, request: Request) -> PlainText
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="订阅不存在、尚未刷新或已停用") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/sub/combo/{token}/clash.yaml", response_class=PlainTextResponse)
-@app.get("/sub/combo/{token}/mihomo.yaml", response_class=PlainTextResponse, include_in_schema=False)
-async def combo_clash_delivery(token: str) -> PlainTextResponse:
-    try:
-        payload = await asyncio.to_thread(combos.delivery, token, "clash")
-        return PlainTextResponse(
-            payload,
-            media_type="application/yaml",
-            headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="egresscope-combo.yaml"'},
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在或交付链接已失效") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/sub/combo/{token}/surge.conf", response_class=PlainTextResponse)
-async def combo_surge_delivery(token: str, request: Request) -> PlainTextResponse:
-    try:
-        payload = await asyncio.to_thread(combos.delivery, token, "surge", str(request.url))
-        return PlainTextResponse(
-            payload,
-            media_type="text/plain; charset=utf-8",
-            headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="egresscope-combo-surge.conf"'},
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在或交付链接已失效") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5278,13 +4764,25 @@ def _traffic_ledger(
             all_group_count = int(grouped_summary["all_groups"] or 0)
             group_count = int(grouped_summary["visible_groups"] or 0)
             group_ordering = "grouped.upload_bytes + grouped.download_bytes DESC, grouped.group_last_seen_at DESC" if order == "traffic" else "grouped.group_last_seen_at DESC, grouped.upload_bytes + grouped.download_bytes DESC"
+            # Keep the two expensive passes narrow.  The previous query materialized
+            # ``SELECT *`` as ``filtered`` and then fed that wide CTE into a window
+            # function.  A month of connection history can contain large rule/chain
+            # strings, so SQLite copied hundreds of megabytes into its temporary
+            # store merely to rank representative rows.  On the hardened container
+            # (where /tmp is deliberately bounded) that surfaced as the misleading
+            # ``database or disk is full`` error even though the persistent volume
+            # had plenty of space.
+            #
+            # Aggregate directly from the source table, rank only IDs and grouping
+            # keys, then fetch the wide representative row by primary key after the
+            # ranking is complete.  This trades a second indexed scan for a much
+            # smaller and bounded temporary working set.
             rows = connection.execute(
                 f"""
-                WITH filtered AS (
-                    SELECT *, {target_expression} target_key, {route_expression} route_key
-                    FROM connection_sessions WHERE {where}
-                ), grouped AS (
-                    SELECT device,target_key,route_key,
+                WITH grouped AS (
+                    SELECT device,
+                           {target_expression} target_key,
+                           {route_expression} route_key,
                            COUNT(*) connection_count,
                            SUM(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) active_connections,
                            SUM(upload_bytes) upload_bytes,
@@ -5294,21 +4792,27 @@ def _traffic_ledger(
                            SUM(MAX(0, COALESCE(ended_at, ?) - started_at)) duration_seconds,
                            COUNT(DISTINCT COALESCE(NULLIF(rule_label, ''), NULLIF(rule, ''), 'unknown')) rule_variants,
                            COUNT(DISTINCT chain) path_variants
-                    FROM filtered GROUP BY device,target_key,route_key
+                    FROM connection_sessions WHERE {where}
+                    GROUP BY device,target_key,route_key
                 ), ranked AS (
-                    SELECT filtered.*,
+                    SELECT id,device,
+                           {target_expression} target_key,
+                           {route_expression} route_key,
                            ROW_NUMBER() OVER (
-                               PARTITION BY device,target_key,route_key
+                               PARTITION BY device,{target_expression},{route_expression}
                                ORDER BY last_seen_at DESC, upload_bytes + download_bytes DESC, id
                            ) row_rank
-                    FROM filtered
+                    FROM connection_sessions WHERE {where}
                 )
-                SELECT ranked.id,ranked.device,ranked.host,ranked.destination_ip,
-                       ranked.destination_port,ranked.network,ranked.rule,ranked.chain,
-                       ranked.started_at,ranked.last_seen_at,ranked.ended_at,
+                SELECT representative.id,representative.device,representative.host,
+                       representative.destination_ip,representative.destination_port,
+                       representative.network,representative.rule,representative.chain,
+                       representative.started_at,representative.last_seen_at,
+                       representative.ended_at,
                        grouped.upload_bytes,grouped.download_bytes,
-                       ranked.rule_type,ranked.rule_payload,ranked.rule_source,
-                       ranked.rule_source_id,ranked.rule_label,
+                       representative.rule_type,representative.rule_payload,
+                       representative.rule_source,representative.rule_source_id,
+                       representative.rule_label,
                        grouped.connection_count,grouped.active_connections,
                        grouped.rule_variants,grouped.path_variants,
                        grouped.first_started_at,grouped.group_last_seen_at,
@@ -5318,10 +4822,11 @@ def _traffic_ledger(
                  AND ranked.target_key = grouped.target_key
                  AND ranked.route_key = grouped.route_key
                  AND ranked.row_rank = 1
+                JOIN connection_sessions representative ON representative.id = ranked.id
                 WHERE grouped.upload_bytes + grouped.download_bytes >= ?
                 ORDER BY {group_ordering} LIMIT ? OFFSET ?
                 """,
-                [*parameters, now, minimum_group_traffic, limit, offset],
+                [now, *parameters, *parameters, minimum_group_traffic, limit, offset],
             ).fetchall()
         if group_mode == "connection":
             all_group_count = group_count
@@ -5451,10 +4956,33 @@ async def traffic_ledger(
     offset: int = Query(default=0, ge=0),
     user: dict[str, Any] = Depends(current_user),
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        _traffic_ledger, user, range, route, order, device.strip(), query.strip(), limit, offset, group, visibility,
-        target.strip(),
+    # SQLite uses a bounded on-tmpfs temporary store in production.  Serialize
+    # the relatively rare ledger aggregation so simultaneous browser refreshes
+    # cannot exhaust that shared store and turn otherwise valid queries into
+    # HTTP 500 responses.
+    cache_key = (
+        int(user.get("id") or 0),
+        str(user.get("role") or ""),
+        tuple(sorted(str(item) for item in (user.get("allowedDevices") or []))),
+        range, route, order, group, visibility, device.strip(), query.strip(), target.strip(), limit, offset,
     )
+    cached = _traffic_ledger_cache.get(cache_key)
+    if cached and time.monotonic() - cached[0] <= TRAFFIC_LEDGER_CACHE_TTL_SECONDS:
+        return cached[1]
+    async with TRAFFIC_LEDGER_QUERY_SEMAPHORE:
+        # Recheck after waiting: a concurrent identical request may already have
+        # produced the result while this request was queued.
+        cached = _traffic_ledger_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] <= TRAFFIC_LEDGER_CACHE_TTL_SECONDS:
+            return cached[1]
+        result = await asyncio.to_thread(
+            _traffic_ledger, user, range, route, order, device.strip(), query.strip(), limit, offset, group, visibility,
+            target.strip(),
+        )
+        if len(_traffic_ledger_cache) >= TRAFFIC_LEDGER_CACHE_MAX_ENTRIES:
+            _traffic_ledger_cache.clear()
+        _traffic_ledger_cache[cache_key] = (time.monotonic(), result)
+        return result
 
 
 @app.delete("/api/connections")
@@ -5513,6 +5041,16 @@ async def gateway_proxy_credentials(response: Response, _: dict[str, Any] = Depe
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="无法读取代理密码，请检查已应用的 mihomo 配置文件", headers={"Cache-Control": "no-store"}) from exc
     return {"accounts": accounts}
+
+
+@app.get("/api/gateway/health")
+async def gateway_health(_: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"health": health_monitor.gateway_snapshot()}
+
+
+@app.post("/api/gateway/health/check")
+async def check_gateway_health(_: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return {"health": await health_monitor.probe_gateway(force=True)}
 
 
 @app.get("/api/gateway/runtime")
@@ -6023,7 +5561,7 @@ async def select_strategy(group_name: str, request: StrategySelectRequest, user:
         raise HTTPException(status_code=404, detail="策略组不存在")
     group_type = str(group.get("type") or "")
     if group_type != "Selector":
-        mode = {"LoadBalance": "自动均衡", "URLTest": "自动测速", "Fallback": "故障转移"}.get(group_type, "自动")
+        mode = {"Smart": "智能选路", "LoadBalance": "自动均衡", "URLTest": "自动测速", "Fallback": "故障转移"}.get(group_type, "自动")
         raise HTTPException(status_code=409, detail=f"{_display_name(group_name)}是{mode}组，由 mihomo 自动选择节点，不能手动切换")
     members = [str(item) for item in (group.get("all") or [])]
     if request.name not in members:
@@ -6134,180 +5672,64 @@ async def github_sync_pull(_: dict[str, Any] = Depends(admin_user)) -> dict[str,
         raise HTTPException(status_code=502, detail="GitHub API 暂时无法访问") from exc
 
 
-def _combo_view(combo_id: str) -> dict[str, Any]:
-    combo = combos.get(combo_id)
-    combo["pool"] = combos.pool_summary(combo_id)
-    return combo
-
-
-@app.get("/api/combos")
-async def combo_list(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    def build() -> list[dict[str, Any]]:
-        return [dict(item, pool=combos.pool_summary(item["id"])) for item in combos.list(user)]
-    return {"combos": await asyncio.to_thread(build)}
-
-
-@app.get("/api/combos/{combo_id}/nodes")
-async def combo_nodes(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+@app.get("/api/smart")
+async def smart_status(_: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
     try:
-        await asyncio.to_thread(combos.get_authorized, combo_id, user)
-        return {"nodes": await asyncio.to_thread(combos.nodes_detail, combo_id)}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在或无权访问") from exc
+        payload = await mihomo.smart_status()
+        return {"available": True, **payload}
+    except (httpx.HTTPError, RuntimeError):
+        return {
+            "available": False,
+            "error": "未检测到 Egresscope 智能内核侧车（127.0.0.1:9091），请确认已切换为 egresscope-mihomo 镜像。",
+            "algorithm": "",
+            "totalDecisions": 0,
+            "totalFailovers": 0,
+            "trackedSites": 0,
+            "telemetryCount": 0,
+            "evaluation": None,
+            "groups": [],
+        }
 
 
-@app.post("/api/combos", status_code=201)
-async def create_combo(request: RotationComboRequest, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    try:
-        combo = await asyncio.to_thread(combos.create, user, request.model_dump())
-        return {"combo": await asyncio.to_thread(_combo_view, combo["id"])}
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.patch("/api/combos/{combo_id}")
-async def update_combo(combo_id: str, request: RotationComboUpdateRequest, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    try:
-        updates = request.model_dump(exclude_none=True)
-        if "subscriptionIds" in updates and not updates["subscriptionIds"]:
-            raise HTTPException(status_code=422, detail="组合至少需要一个订阅")
-        combo = await asyncio.to_thread(combos.update, combo_id, user, updates)
-        if combo["gatewayEnabled"]:
-            await rule_workspace.apply()
-        return {"combo": await asyncio.to_thread(_combo_view, combo_id)}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在或无权访问") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.delete("/api/combos/{combo_id}")
-async def delete_combo(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, bool]:
-    try:
-        was_gateway = await asyncio.to_thread(combos.delete, combo_id, user)
-        if was_gateway:
-            await rule_workspace.apply()
-        return {"ok": True}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在或无权访问") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="组合已删除，但网关恢复基础节点配置失败") from exc
-
-
-@app.post("/api/combos/{combo_id}/rotate-token")
-async def rotate_combo_delivery_token(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-    try:
-        combo = await asyncio.to_thread(combos.rotate_delivery_token, combo_id, user)
-        return {"combo": await asyncio.to_thread(_combo_view, combo_id)}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在或无权访问") from exc
-
-
-@app.post("/api/combos/{combo_id}/activate")
-async def activate_combo(combo_id: str, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        await asyncio.to_thread(combos.activate, combo_id)
-        await rule_workspace.apply()
-        asyncio.create_task(combos.probe_pool(combo_id))
-        return {"combo": _combo_view(combo_id)}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/combos/{combo_id}/probe-regions")
-async def probe_combo_regions(
-    combo_id: str,
-    force: bool = Query(default=False),
+@app.post("/api/smart/reset")
+async def smart_reset(
+    request: SmartResetRequest | None = None,
     _: dict[str, Any] = Depends(admin_user),
 ) -> dict[str, Any]:
+    group = request.group.strip() if request else ""
     try:
-        result = await combos.probe_pool(combo_id, force=force)
-        return {"ok": True, **result}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        result = await mihomo.smart_reset(group)
+    except (httpx.HTTPError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail="智能选路引擎当前不可用") from exc
+    await asyncio.to_thread(
+        _record_gateway_event,
+        "info",
+        "strategy",
+        "已重置智能选路学习数据",
+        f"已清空{'「' + group + '」' if group else '全部策略组'}的在线学习统计与影子对照计数。",
+        {"group": group},
+    )
+    return {"ok": True, **result}
 
 
-@app.post("/api/combos/{combo_id}/deactivate")
-async def deactivate_combo(combo_id: str, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+@app.get("/api/smart/telemetry")
+async def smart_telemetry(
+    format: str = Query(default="jsonl", pattern="^(jsonl|json)$"),
+    _: dict[str, Any] = Depends(admin_user),
+) -> Response:
     try:
-        await asyncio.to_thread(combos.deactivate, combo_id)
-        await rule_workspace.apply()
-        return {"ok": True}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="组合已停用，但网关恢复基础节点配置失败") from exc
-
-
-@app.post("/api/combos/{combo_id}/rotate")
-async def rotate_combo_now(combo_id: str, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        result = await combos.rotate_combo(combo_id, force_cross=False)
-        result["combo"] = await asyncio.to_thread(_combo_view, combo_id)
-        return result
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/combos/{combo_id}/cross-region")
-async def cross_region_combo(combo_id: str, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        result = await combos.rotate_combo(combo_id, force_cross=True)
-        result["combo"] = await asyncio.to_thread(_combo_view, combo_id)
-        return result
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="组合不存在") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/node-regions")
-async def node_region_list(subscriptionId: str | None = None, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    return {"regions": await asyncio.to_thread(node_regions_store.list, subscriptionId)}
-
-
-@app.post("/api/node-regions/seed")
-async def seed_node_regions(request: NodeRegionSeedRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    # 为这些订阅的节点做名称启发式预填。
-    try:
-        seeded = 0
-        with _db() as connection:
-            for subscription_id in request.subscriptionIds:
-                rows = connection.execute(
-                    "SELECT payload_json FROM subscriptions WHERE id = ?", (subscription_id,)
-                ).fetchall()
-                for row in rows:
-                    for node in json.loads(row["payload_json"] or "[]"):
-                        name = str(node.get("name") or "")
-                        if not name:
-                            continue
-                        key = node_regions_store.node_key(subscription_id, name)
-                        existing = connection.execute("SELECT region FROM node_regions WHERE node_key = ?", (key,)).fetchone()
-                        if existing and existing["region"]:
-                            continue
-                        connection.execute(
-                            "INSERT OR IGNORE INTO node_regions(node_key,subscription_id,node_name,country,region,source,probed_ip,updated_at) VALUES(?,?,?,?,?,'name','',?)",
-                            (key, subscription_id, name, _subscription_region(name) or "", city_of(name) or "默认", int(time.time())),
-                        )
-                        seeded += 1
-        return {"ok": True, "seeded": seeded}
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.put("/api/node-regions/{node_key:path}")
-async def assign_node_region(node_key: str, request: NodeRegionRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        await asyncio.to_thread(node_regions_store.assign_manual, node_key, request.country, request.region)
-        return {"ok": True}
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        body, media_type = await mihomo.smart_telemetry(format)
+    except (httpx.HTTPError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail="智能选路遥测数据当前不可用") from exc
+    filename = "egresscope-smart-telemetry.jsonl" if format == "jsonl" else "egresscope-smart-telemetry.json"
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
 
 
 @app.get("/api/geoip/mmdb")
@@ -6375,65 +5797,6 @@ async def geoip_mmdb_delete(_: dict[str, Any] = Depends(admin_user)) -> dict[str
         pass
     geoip_resolver.reload()
     return await asyncio.to_thread(geoip_resolver.mmdb_status)
-
-
-@app.get("/api/kernel")
-async def kernel_status(_: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    return await asyncio.to_thread(kernel_manager.status, collector.version if collector.online else None)
-
-
-@app.post("/api/kernel/check")
-async def kernel_check(_: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        latest = await kernel_manager.fetch_latest()
-        latest["status"] = await asyncio.to_thread(kernel_manager.status, collector.version if collector.online else None)
-        return latest
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="GitHub 发布信息暂时无法访问") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/kernel/download")
-async def kernel_download(request: KernelDownloadRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        latest = await kernel_manager.fetch_latest()
-        result = await kernel_manager.download_and_stage(request.version, latest=latest, confirm_unverified=request.confirmUnverified)
-        result["status"] = await asyncio.to_thread(kernel_manager.status, collector.version if collector.online else None)
-        return result
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="内核下载失败，请稍后重试") from exc
-
-
-@app.post("/api/kernel/apply")
-async def kernel_apply(request: KernelDownloadRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        result = await asyncio.to_thread(kernel_manager.apply, request.version)
-        result["status"] = await asyncio.to_thread(kernel_manager.status, collector.version if collector.online else None)
-        return result
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/kernel/rollback")
-async def kernel_rollback(_: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        result = await asyncio.to_thread(kernel_manager.rollback)
-        result["status"] = await asyncio.to_thread(kernel_manager.status, collector.version if collector.online else None)
-        return result
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/kernel/delete")
-async def kernel_delete(request: KernelDownloadRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    try:
-        await asyncio.to_thread(kernel_manager.delete, request.version)
-        return {"ok": True, "status": await asyncio.to_thread(kernel_manager.status, collector.version if collector.online else None)}
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/rules/workspace")

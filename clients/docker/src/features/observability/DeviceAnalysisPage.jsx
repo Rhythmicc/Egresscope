@@ -37,13 +37,28 @@ class FlowChartBoundary extends Component {
 }
 
 function FlowNode({ x, y, width, height, index, payload, containerWidth }) {
-  const source = x < containerWidth * 0.18;
-  const sink = x > containerWidth * 0.72;
-  const color = source ? "#6ee7b7" : sink ? "#60a5fa" : index % 2 ? "#c084fc" : "#38bdf8";
+  const stage = typeof payload?.stage === "number"
+    ? payload.stage
+    : x < containerWidth * 0.18 ? 0 : x > containerWidth * 0.72 ? 3 : x < containerWidth * 0.5 ? 1 : 2;
+  const alignRight = stage >= 2;
+  const colors = ["#10b981", "#8b5cf6", "#0ea5e9", "#3b82f6"];
+  const color = colors[stage] || colors[index % colors.length];
+  const label = String(payload?.name || "");
+  const display = label.length > 26 ? `${label.slice(0, 25)}…` : label;
   return (
     <g>
-      <rect x={x} y={y} width={width} height={height} rx={4} fill={color} fillOpacity={0.9} />
-      <text x={source ? x + width + 8 : sink ? x - 8 : x + width / 2} y={y + height / 2} textAnchor={source ? "start" : sink ? "end" : "middle"} dominantBaseline="middle" fill="#dbeafe" fontSize="11" fontWeight="600">{payload.name}</text>
+      <rect x={x} y={y} width={width} height={Math.max(height, 4)} rx={4} fill={color} fillOpacity={0.92} />
+      <text
+        x={alignRight ? x - 8 : x + width + 8}
+        y={y + Math.max(height, 4) / 2}
+        textAnchor={alignRight ? "end" : "start"}
+        dominantBaseline="middle"
+        fill="var(--text)"
+        fontSize="11"
+        fontWeight="600"
+      >
+        {display}
+      </text>
     </g>
   );
 }
@@ -90,8 +105,8 @@ export function DeviceFlow({ device, onBack }) {
         <div className="sankey-wrap">
           <FlowChartBoundary resetKey={flow}>
             <ResponsiveContainer width="100%" height="100%">
-              <Sankey data={flow} node={<FlowNode />} nodePadding={28} nodeWidth={8} link={{ stroke: "#4f8df7", strokeOpacity: 0.22 }} margin={{ top: 12, right: 110, bottom: 12, left: 110 }}>
-                <Tooltip formatter={(v) => bytes(v)} contentStyle={{ background: "#172033", border: "1px solid #2c3850", borderRadius: 8, color: "#eef4ff" }} />
+              <Sankey data={flow} node={<FlowNode />} nodePadding={14} nodeWidth={8} link={{ stroke: "var(--primary)", strokeOpacity: 0.22 }} margin={{ top: 16, right: 150, bottom: 18, left: 110 }}>
+                <Tooltip formatter={(v) => bytes(v)} contentStyle={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, color: "var(--text)", boxShadow: "var(--shadow)" }} />
               </Sankey>
             </ResponsiveContainer>
           </FlowChartBoundary>

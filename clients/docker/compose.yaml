@@ -3,9 +3,9 @@ name: egresscope
 services:
   mihomo:
     build:
-      context: .
-      dockerfile: Dockerfile.mihomo
-    image: ${EGRESSCOPE_MIHOMO_IMAGE:-rhythmlian/egresscope:mihomo-1.19.29}
+      context: ../..
+      dockerfile: clients/docker/Dockerfile.mihomo
+    image: ${EGRESSCOPE_MIHOMO_IMAGE:-rhythmlian/egresscope:mihomo-smart}
     container_name: egresscope-mihomo
     network_mode: host
     cap_drop: [ALL]
@@ -14,10 +14,14 @@ services:
       - /dev/net/tun:/dev/net/tun
     security_opt:
       - no-new-privileges:true
+    environment:
+      EGRESSCOPE_SMART_LISTEN: 127.0.0.1:9091
+      EGRESSCOPE_SMART_STATE: /etc/mihomo/smart_state.json
     volumes:
       - ./runtime/mihomo:/etc/mihomo
+      - ./runtime/panel:/managed:ro
     restart: unless-stopped
-    mem_limit: 384m
+    mem_limit: 512m
     pids_limit: 256
     logging:
       driver: local
@@ -27,7 +31,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ${EGRESSCOPE_PANEL_IMAGE:-rhythmlian/egresscope:0.4.1}
+    image: ${EGRESSCOPE_PANEL_IMAGE:-rhythmlian/egresscope:latest}
     container_name: egresscope
     network_mode: host
     group_add:
@@ -41,16 +45,15 @@ services:
       EGRESSCOPE_INFRASTRUCTURE_SOURCE_IPS: ${EGRESSCOPE_INFRASTRUCTURE_SOURCE_IPS:-127.0.0.1,::1,198.18.0.1,172.17.0.2,172.18.0.3}
       MIHOMO_CONTROLLER_SECRET: ${MIHOMO_CONTROLLER_SECRET:?set MIHOMO_CONTROLLER_SECRET in .env}
       MIHOMO_CONTROLLER_URL: http://127.0.0.1:9090
+      EGRESSCOPE_SMART_URL: http://127.0.0.1:9091
       MIHOMO_CONFIG_PATH: /mihomo/config.yaml
       EGRESSCOPE_DATA_DIR: /data
       EGRESSCOPE_DEVICE_ALIASES: /data/devices.json
       EGRESSCOPE_TIMEZONE: Asia/Shanghai
       TZ: Asia/Shanghai
-      EGRESSCOPE_MIHOMO_BIN_DIR: /mihomo-bin
     volumes:
       - ./runtime/panel:/data
       - ./runtime/mihomo:/mihomo:ro
-      - ./runtime/mihomo/bin:/mihomo-bin
     depends_on: [mihomo]
     restart: unless-stopped
     read_only: true

@@ -64,6 +64,12 @@ func (e *Engine) installSocketHook() {
 }
 
 func (e *Engine) Start(coreDir, cfgPath, dataDir string) error {
+	_, _, err := e.StartWithInfo(coreDir, cfgPath, dataDir)
+	return err
+}
+
+// StartWithInfo starts Mihomo in-process, wraps SmartGroups, and returns the parsed controller secret and wrapped count.
+func (e *Engine) StartWithInfo(coreDir, cfgPath, dataDir string) (string, int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -77,18 +83,18 @@ func (e *Engine) Start(coreDir, cfgPath, dataDir string) error {
 
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
-		return fmt.Errorf("read rendered config: %w", err)
+		return "", 0, fmt.Errorf("read rendered config: %w", err)
 	}
 	cfg, err := executor.ParseWithBytes(raw)
 	if err != nil {
-		return fmt.Errorf("mihomo parse: %w", err)
+		return "", 0, fmt.Errorf("mihomo parse: %w", err)
 	}
 
 	wrapped := WrapSmartGroups(cfg, e.smart)
 	hub.ApplyConfig(cfg)
 
 	if e.androidMode && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
-		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
+		return "", wrapped, fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
 	}
 
 	if e.logStop == nil && e.appendFn != nil {
@@ -100,20 +106,26 @@ func (e *Engine) Start(coreDir, cfgPath, dataDir string) error {
 		e.appendFn("smart", "info", fmt.Sprintf("activated %d Egresscope SmartGroups (algorithm=%s)", wrapped, e.smart.Snapshot().Algorithm))
 	}
 	e.started = true
-	return nil
+	return strings.TrimSpace(cfg.Controller.Secret), wrapped, nil
 }
 
 func (e *Engine) Reload(cfgPath string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return fmt.Errorf("read rendered config: %w", err)
 	}
+	_, _, err = e.ReloadBytes(raw, cfgPath)
+	return err
+}
+
+// ReloadBytes parses raw Mihomo YAML, wraps all SmartGroups in-place, and applies the live configuration.
+func (e *Engine) ReloadBytes(raw []byte, cfgPath string) (string, int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	cfg, err := executor.ParseWithBytes(raw)
 	if err != nil {
-		return fmt.Errorf("mihomo config validation failed: %w", err)
+		return "", 0, fmt.Errorf("mihomo config validation failed: %w", err)
 	}
 
 	if e.androidMode {
@@ -129,16 +141,18 @@ func (e *Engine) Reload(cfgPath string) error {
 	}
 
 	wrapped := WrapSmartGroups(cfg, e.smart)
-	constant.SetConfig(cfgPath)
+	if cfgPath != "" {
+		constant.SetConfig(cfgPath)
+	}
 	hub.ApplyConfig(cfg)
 
 	if e.androidMode && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
-		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
+		return "", wrapped, fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
 	}
 	if wrapped > 0 && e.appendFn != nil {
 		e.appendFn("smart", "info", fmt.Sprintf("reloaded %d Egresscope SmartGroups", wrapped))
 	}
-	return nil
+	return strings.TrimSpace(cfg.Controller.Secret), wrapped, nil
 }
 
 // UpdateTUN attaches or detaches Mihomo's Android TUN listener directly without triggering a full

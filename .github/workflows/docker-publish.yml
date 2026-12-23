@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - clients/docker/**
+      - clients/core/**
       - .github/workflows/docker-publish.yml
   push:
     branches:
@@ -67,12 +68,14 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: clients/docker
+          context: .
           file: clients/docker/Dockerfile.mihomo
-          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ env.IMAGE_NAME }}:mihomo-1.19.29
-          cache-from: type=gha,scope=mihomo
-          cache-to: type=gha,mode=max,scope=mihomo
+          tags: |
+            ${{ env.IMAGE_NAME }}:mihomo-smart
+            ${{ env.IMAGE_NAME }}:mihomo-1.19.34
+          cache-from: type=gha,scope=mihomo-smart
+          cache-to: type=gha,mode=max,scope=mihomo-smart
           provenance: mode=max
           sbom: true
