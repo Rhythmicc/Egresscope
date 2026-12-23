@@ -17,6 +17,7 @@ import (
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
 	"github.com/Rhythmicc/Egresscope/clients/core/service"
+	"github.com/Rhythmicc/Egresscope/clients/core/smart"
 )
 
 // CoreController abstracts Mihomo lifecycle and controller queries for handlers and tests.
@@ -51,6 +52,9 @@ type CoreController interface {
 	CachedServices() core.ServiceProbesSnapshot
 	ProbeServices(ctx context.Context, force bool) core.ServiceProbesSnapshot
 	InvalidateDiagnosticsCache()
+	SmartStatus() smart.StatusSnapshot
+	ResetSmart(group string) error
+	SmartTelemetry() []smart.TelemetryRecord
 }
 
 // SysproxyController abstracts macOS system proxy configuration.
@@ -1645,6 +1649,34 @@ func (h *handler) inspectService(ctx context.Context) service.Status {
 	h.svcCache = st
 	h.svcCacheAt = time.Now()
 	return st
+}
+
+func (h *handler) handleGetSmart(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.deps.Core.SmartStatus())
+}
+
+func (h *handler) handleResetSmart(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Group string `json:"group"`
+	}
+	if r.Body != nil {
+		_ = decodeJSON(r, &body)
+	}
+	if err := h.deps.Core.ResetSmart(body.Group); err != nil {
+		writeError(w, http.StatusInternalServerError, "smart_reset_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, h.deps.Core.SmartStatus())
+}
+
+func (h *handler) handleGetSmartTelemetry(w http.ResponseWriter, _ *http.Request) {
+	recs := h.deps.Core.SmartTelemetry()
+	if recs == nil {
+		recs = []smart.TelemetryRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"records": recs,
+	})
 }
 
 func derefString(p *string) string {

@@ -17,6 +17,7 @@ import (
 	"github.com/Rhythmicc/Egresscope/clients/core/api"
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
+	"github.com/Rhythmicc/Egresscope/clients/core/mihomoengine"
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
 	"github.com/Rhythmicc/Egresscope/clients/core/sysproxy"
 )
@@ -68,6 +69,12 @@ func main() {
 	}
 
 	coreMgr := core.NewManager(store, resolvedCoreDir, *ownerUID, *ownerGID)
+	coreMgr.SetAndroidMode(false)
+	coreMgr.SetEmbeddedEngine(mihomoengine.New(mihomoengine.Options{
+		AndroidMode: false,
+		SmartEngine: coreMgr.SmartEngine(),
+		AppendLog:   coreMgr.AppendLog,
+	}))
 	sysProxyMgr := sysproxy.NewManager(store)
 	fetcher := profile.NewFetcher(25 * time.Second)
 
@@ -179,6 +186,10 @@ func resolveCoreDir(flagVal string) string {
 		filepath.Join(exeDir, "core"),
 	}
 	for _, c := range candidates {
+		if _, err := os.Stat(filepath.Join(c, "geoip.metadb")); err == nil {
+			abs, _ := filepath.Abs(c)
+			return abs
+		}
 		if _, err := os.Stat(filepath.Join(c, "mihomo")); err == nil {
 			abs, _ := filepath.Abs(c)
 			return abs

@@ -340,6 +340,8 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                         state = state,
                         onSelectProxy = vm::selectProxy,
                         onTestGroupDelay = vm::testGroupDelay,
+                        onRefreshSmart = vm::refreshSmart,
+                        onResetSmart = vm::resetSmart,
                     )
                     MainTab.Profiles -> ProfilesScreen(
                         state = state,

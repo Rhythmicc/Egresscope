@@ -281,3 +281,52 @@ data class ApiErrorResponse(
     val error: String = "",
     val code: String = "",
 )
+
+@Serializable
+data class SmartNodeSnapshot(
+    val name: String = "",
+    val score: Double = 0.0,
+    val ttfbMs: Double = 0.0,
+    val dialMs: Double = 0.0,
+    val urlTestMs: Int = 0,
+    val successRate: Double = 100.0,
+    val samples: Long = 0,
+    val activeConns: Int = 0,
+    val circuitOpen: Boolean = false,
+    val cooldownSec: Int = 0,
+    val reason: String = "",
+    val pinned: Boolean = false,
+)
+
+@Serializable
+data class SmartSiteSnapshot(
+    val site: String = "",
+    val preferredNode: String = "",
+    val ttfbMs: Double = 0.0,
+    val successRate: Double = 100.0,
+    val samples: Long = 0,
+    val lastUsedAt: String = "",
+)
+
+@Serializable
+data class SmartGroupSnapshot(
+    val name: String = "",
+    val activeBest: String = "",
+    val pinned: String = "",
+    val memberCount: Int = 0,
+    val decisions: Long = 0,
+    val failovers: Long = 0,
+    val siteCount: Int = 0,
+    val nodes: List<SmartNodeSnapshot> = emptyList(),
+    val sites: List<SmartSiteSnapshot> = emptyList(),
+)
+
+@Serializable
+data class SmartStatus(
+    val algorithm: String = "contextual-bandit-v1",
+    val totalDecisions: Long = 0,
+    val totalFailovers: Long = 0,
+    val trackedSites: Int = 0,
+    val telemetryCount: Int = 0,
+    val groups: List<SmartGroupSnapshot> = emptyList(),
+)

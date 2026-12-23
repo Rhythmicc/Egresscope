@@ -175,7 +175,7 @@ func BuildInstallScript(p InstallParams) (string, error) {
 		fmt.Sprintf("chown root:wheel %s %s", shellQuote(SupportDir), shellQuote(InstalledCoreDir)),
 		fmt.Sprintf("chmod 0755 %s %s", shellQuote(SupportDir), shellQuote(InstalledCoreDir)),
 		fmt.Sprintf("install -m 0755 -o root -g wheel %s %s", shellQuote(p.AppDaemonBin), shellQuote(InstalledDaemonBin)),
-		fmt.Sprintf("install -m 0755 -o root -g wheel %s %s", shellQuote(filepath.Join(p.AppCoreDir, "mihomo")), shellQuote(filepath.Join(InstalledCoreDir, "mihomo"))),
+		fmt.Sprintf("if [ -f %s ]; then install -m 0755 -o root -g wheel %s %s; fi", shellQuote(filepath.Join(p.AppCoreDir, "mihomo")), shellQuote(filepath.Join(p.AppCoreDir, "mihomo")), shellQuote(filepath.Join(InstalledCoreDir, "mihomo"))),
 		fmt.Sprintf("if [ -f %s ]; then install -m 0644 -o root -g wheel %s %s; fi", shellQuote(filepath.Join(p.AppCoreDir, "geoip.metadb")), shellQuote(filepath.Join(p.AppCoreDir, "geoip.metadb")), shellQuote(filepath.Join(InstalledCoreDir, "geoip.metadb"))),
 		fmt.Sprintf("cat <<'EGRESSCOPE_PLIST_EOF' > %s\n%sEGRESSCOPE_PLIST_EOF", shellQuote(PlistPath), plistContent),
 		fmt.Sprintf("chown root:wheel %s", shellQuote(PlistPath)),

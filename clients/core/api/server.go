@@ -63,6 +63,10 @@ func NewRouter(deps Dependencies) http.Handler {
 	authed.HandleFunc("GET /api/v1/proxies/{name}/delay", h.handleProxyDelay)
 	authed.HandleFunc("GET /api/v1/group/{name}/delay", h.handleGroupDelay)
 
+	authed.HandleFunc("GET /api/v1/smart", h.handleGetSmart)
+	authed.HandleFunc("POST /api/v1/smart/reset", h.handleResetSmart)
+	authed.HandleFunc("GET /api/v1/smart/telemetry", h.handleGetSmartTelemetry)
+
 	authed.HandleFunc("GET /api/v1/connections", h.handleConnections)
 	authed.HandleFunc("DELETE /api/v1/connections", h.handleCloseAllConnections)
 	authed.HandleFunc("DELETE /api/v1/connections/{id}", h.handleCloseConnection)

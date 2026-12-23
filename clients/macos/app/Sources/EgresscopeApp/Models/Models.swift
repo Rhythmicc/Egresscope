@@ -1158,6 +1158,145 @@ struct RulesWorkspace: Codable, Equatable {
     static let empty = RulesWorkspace()
 }
 
+struct SmartNodeSnapshot: Codable, Identifiable, Equatable {
+    var name: String
+    var score: Double
+    var ttfbMs: Double
+    var dialMs: Double
+    var urlTestMs: Int
+    var successRate: Double
+    var samples: Int64
+    var activeConns: Int
+    var circuitOpen: Bool
+    var cooldownSec: Int
+    var reason: String
+    var pinned: Bool
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, score, ttfbMs, dialMs, urlTestMs, successRate
+        case samples, activeConns, circuitOpen, cooldownSec, reason, pinned
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        ttfbMs = try c.decodeIfPresent(Double.self, forKey: .ttfbMs) ?? 0
+        dialMs = try c.decodeIfPresent(Double.self, forKey: .dialMs) ?? 0
+        urlTestMs = try c.decodeIfPresent(Int.self, forKey: .urlTestMs) ?? 0
+        successRate = try c.decodeIfPresent(Double.self, forKey: .successRate) ?? 100
+        samples = try c.decodeIfPresent(Int64.self, forKey: .samples) ?? 0
+        activeConns = try c.decodeIfPresent(Int.self, forKey: .activeConns) ?? 0
+        circuitOpen = try c.decodeIfPresent(Bool.self, forKey: .circuitOpen) ?? false
+        cooldownSec = try c.decodeIfPresent(Int.self, forKey: .cooldownSec) ?? 0
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+    }
+}
+
+struct SmartSiteSnapshot: Codable, Identifiable, Equatable {
+    var site: String
+    var preferredNode: String
+    var ttfbMs: Double
+    var successRate: Double
+    var samples: Int64
+    var lastUsedAt: Date?
+
+    var id: String { site }
+
+    enum CodingKeys: String, CodingKey {
+        case site, preferredNode, ttfbMs, successRate, samples, lastUsedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        site = try c.decodeIfPresent(String.self, forKey: .site) ?? ""
+        preferredNode = try c.decodeIfPresent(String.self, forKey: .preferredNode) ?? ""
+        ttfbMs = try c.decodeIfPresent(Double.self, forKey: .ttfbMs) ?? 0
+        successRate = try c.decodeIfPresent(Double.self, forKey: .successRate) ?? 100
+        samples = try c.decodeIfPresent(Int64.self, forKey: .samples) ?? 0
+        lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
+    }
+}
+
+struct SmartGroupSnapshot: Codable, Identifiable, Equatable {
+    var name: String
+    var activeBest: String
+    var pinned: String
+    var memberCount: Int
+    var decisions: Int64
+    var failovers: Int64
+    var siteCount: Int
+    var nodes: [SmartNodeSnapshot]
+    var sites: [SmartSiteSnapshot]
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, activeBest, pinned, memberCount, decisions, failovers, siteCount, nodes, sites
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        activeBest = try c.decodeIfPresent(String.self, forKey: .activeBest) ?? ""
+        pinned = try c.decodeIfPresent(String.self, forKey: .pinned) ?? ""
+        memberCount = try c.decodeIfPresent(Int.self, forKey: .memberCount) ?? 0
+        decisions = try c.decodeIfPresent(Int64.self, forKey: .decisions) ?? 0
+        failovers = try c.decodeIfPresent(Int64.self, forKey: .failovers) ?? 0
+        siteCount = try c.decodeIfPresent(Int.self, forKey: .siteCount) ?? 0
+        nodes = try c.decodeIfPresent([SmartNodeSnapshot].self, forKey: .nodes) ?? []
+        sites = try c.decodeIfPresent([SmartSiteSnapshot].self, forKey: .sites) ?? []
+    }
+}
+
+struct SmartStatus: Codable, Equatable {
+    var algorithm: String
+    var totalDecisions: Int64
+    var totalFailovers: Int64
+    var trackedSites: Int
+    var telemetryCount: Int
+    var persistedAt: Date?
+    var groups: [SmartGroupSnapshot]
+
+    enum CodingKeys: String, CodingKey {
+        case algorithm, totalDecisions, totalFailovers, trackedSites, telemetryCount, persistedAt, groups
+    }
+
+    init(
+        algorithm: String = "contextual-bandit-v1",
+        totalDecisions: Int64 = 0,
+        totalFailovers: Int64 = 0,
+        trackedSites: Int = 0,
+        telemetryCount: Int = 0,
+        persistedAt: Date? = nil,
+        groups: [SmartGroupSnapshot] = []
+    ) {
+        self.algorithm = algorithm
+        self.totalDecisions = totalDecisions
+        self.totalFailovers = totalFailovers
+        self.trackedSites = trackedSites
+        self.telemetryCount = telemetryCount
+        self.persistedAt = persistedAt
+        self.groups = groups
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        algorithm = try c.decodeIfPresent(String.self, forKey: .algorithm) ?? "contextual-bandit-v1"
+        totalDecisions = try c.decodeIfPresent(Int64.self, forKey: .totalDecisions) ?? 0
+        totalFailovers = try c.decodeIfPresent(Int64.self, forKey: .totalFailovers) ?? 0
+        trackedSites = try c.decodeIfPresent(Int.self, forKey: .trackedSites) ?? 0
+        telemetryCount = try c.decodeIfPresent(Int.self, forKey: .telemetryCount) ?? 0
+        persistedAt = try c.decodeIfPresent(Date.self, forKey: .persistedAt)
+        groups = try c.decodeIfPresent([SmartGroupSnapshot].self, forKey: .groups) ?? []
+    }
+
+    static let empty = SmartStatus()
+}
+
 enum SidebarTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case proxies = "Proxies"

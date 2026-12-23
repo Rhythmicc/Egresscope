@@ -35,6 +35,7 @@ final class AppState: ObservableObject {
     @Published var connections: ConnectionsSnapshot = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
     @Published var logs: [LogEntry] = []
     @Published var rulesWorkspace: RulesWorkspace = .empty
+    @Published var smartStatus: SmartStatus = .empty
 
     @Published var busyMessage: String?
     @Published var errorBanner: String?
@@ -173,7 +174,7 @@ final class AppState: ObservableObject {
     }
 
     private func rebuildSortedProxyGroups() {
-        let allowedTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance"]
+        let allowedTypes: Set<String> = ["Selector", "Smart", "URLTest", "Fallback", "LoadBalance"]
         let global = proxies["GLOBAL"]
         let named = proxies.values
             .filter { $0.name != "GLOBAL" && allowedTypes.contains($0.type) && $0.isGroup }
@@ -211,12 +212,22 @@ final class AppState: ObservableObject {
         if name == "🚀 节点选择" { return (0, 0, name) }
         if name == "🔧 手动切换" { return (0, 1, name) }
         if name == "🌐 Tailscale" { return (0, 2, name) }
-        if name.hasSuffix("最佳") || name.hasSuffix("智能")
-            || node.type == "URLTest" || node.type == "LoadBalance" || node.type == "Fallback" {
-            let base = name.replacingOccurrences(of: "最佳", with: "").replacingOccurrences(of: "智能", with: "")
+        if name.hasSuffix("智能") || name.hasSuffix("最佳") || name.hasSuffix("均衡")
+            || node.type == "Smart" || node.type == "URLTest" || node.type == "LoadBalance" || node.type == "Fallback" {
+            let base = name
+                .replacingOccurrences(of: "智能", with: "")
+                .replacingOccurrences(of: "最佳", with: "")
+                .replacingOccurrences(of: "均衡", with: "")
             let regRank = regionRank(base)
-            let subRank = name.hasSuffix("智能") ? 1 : 0
-            return (4, regRank * 2 + subRank, name)
+            let subRank: Int
+            if name.hasSuffix("智能") || node.type == "Smart" {
+                subRank = 0
+            } else if name.hasSuffix("最佳") || node.type == "URLTest" {
+                subRank = 1
+            } else {
+                subRank = 2
+            }
+            return (4, regRank * 3 + subRank, name)
         }
         if let idx = serviceOrder.firstIndex(of: name) {
             return (2, idx, name)
@@ -373,7 +384,8 @@ final class AppState: ObservableObject {
         }
         candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build/core"))
 
-        for url in candidates where fm.isExecutableFile(atPath: url.appendingPathComponent("mihomo").path) {
+        for url in candidates where fm.fileExists(atPath: url.appendingPathComponent("geoip.metadb").path)
+            || fm.isExecutableFile(atPath: url.appendingPathComponent("mihomo").path) {
             return url
         }
         return nil
@@ -450,6 +462,9 @@ final class AppState: ObservableObject {
                 if selectedTab == .proxies || selectedTab == .overview || isMenuBarVisible || tick % 4 == 0 {
                     await refreshProxies()
                 }
+                if selectedTab == .proxies && tick % 2 == 0 {
+                    await refreshSmartStatus()
+                }
                 if selectedTab == .connections || (selectedTab == .overview && tick % 2 == 0) {
                     await refreshConnections()
                 }
@@ -486,6 +501,7 @@ final class AppState: ObservableObject {
             await refreshRules()
             if nextStatus.running {
                 await refreshProxies()
+                await refreshSmartStatus()
                 await refreshConnections()
             }
             await refreshLogs()
@@ -518,6 +534,29 @@ final class AppState: ObservableObject {
             }
         } catch {
             // Core may be restarting.
+        }
+    }
+
+    func refreshSmartStatus() async {
+        do {
+            let next = try await client.getSmartStatus()
+            if self.smartStatus != next {
+                self.smartStatus = next
+            }
+        } catch {
+            // Keep existing snapshot on transient error.
+        }
+    }
+
+    func resetSmartRouting(group: String? = nil) async {
+        guard connected else { return }
+        do {
+            let next = try await client.resetSmart(group: group)
+            self.smartStatus = next
+            await refreshProxies()
+            showToast(group == nil ? "已重置全部智能选路学习数据" : "已重置 \(group!) 学习数据")
+        } catch {
+            errorBanner = error.localizedDescription
         }
     }
 

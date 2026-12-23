@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Rhythmicc/Egresscope/clients/core/smart"
 )
 
 func TestMihomoEmbeddedEngineParseAndInvalidRollback(t *testing.T) {
@@ -26,7 +28,9 @@ rules:
 		t.Fatal(err)
 	}
 
-	eng := NewMihomoEmbeddedEngine(nil)
+	smartEng := smart.NewEngine(smart.EngineOptions{})
+	defer smartEng.Close()
+	eng := NewMihomoEmbeddedEngine(nil, smartEng)
 	if err := eng.Start(coreDir, validCfg, tmp); err != nil {
 		t.Fatalf("embedded Start failed: %v", err)
 	}

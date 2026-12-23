@@ -64,8 +64,7 @@ echo "Verifying code signature and architectures inside mounted DMG..."
 codesign --verify --deep --strict "${MOUNT_POINT}/Egresscope.app"
 for bin in \
   "${MOUNT_POINT}/Egresscope.app/Contents/MacOS/EgresscopeApp" \
-  "${MOUNT_POINT}/Egresscope.app/Contents/MacOS/egresscoped" \
-  "${MOUNT_POINT}/Egresscope.app/Contents/Resources/core/mihomo"
+  "${MOUNT_POINT}/Egresscope.app/Contents/MacOS/egresscoped"
 do
   arch_info="$(lipo -info "${bin}")"
   echo "  ${arch_info}"

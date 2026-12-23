@@ -90,7 +90,8 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 	})
 
 	mgr := core.NewManager(store, coreDir, -1, -1)
-	engine := NewMihomoEmbeddedEngine(mgr.AppendLog)
+	mgr.SetAndroidMode(true)
+	engine := NewMihomoEmbeddedEngine(mgr.AppendLog, mgr.SmartEngine())
 	mgr.SetEmbeddedEngine(engine)
 
 	token, err := randomHexToken(32)

@@ -13,6 +13,7 @@ import com.egresscope.android.data.ProfileItem
 import com.egresscope.android.data.ProxyNode
 import com.egresscope.android.data.RuleSetItem
 import com.egresscope.android.data.RulesWorkspace
+import com.egresscope.android.data.SmartStatus
 import com.egresscope.android.data.TailscalePingResult
 import com.egresscope.android.data.TrafficSample
 import com.egresscope.android.update.AppUpdater
@@ -37,6 +38,7 @@ data class EgresscopeUiState(
     val profiles: List<ProfileItem> = emptyList(),
     val activeProfileId: String = "",
     val proxies: Map<String, ProxyNode> = emptyMap(),
+    val smartStatus: SmartStatus = SmartStatus(),
     val rules: RulesWorkspace = RulesWorkspace(),
     val connections: List<ConnectionItem> = emptyList(),
     val logs: List<LogEntry> = emptyList(),
@@ -123,6 +125,9 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                         runCatching { c.getConnections() }.onSuccess { conn ->
                             _uiState.update { it.copy(connections = conn.connections) }
                         }
+                        runCatching { c.getSmartStatus() }.onSuccess { smart ->
+                            _uiState.update { it.copy(smartStatus = smart) }
+                        }
                     }
                     if (tick % 6 == 0) {
                         runCatching { c.getLogs() }.onSuccess { l ->
@@ -148,6 +153,9 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
             }
             runCatching { c.getProxies() }.onSuccess { resp ->
                 _uiState.update { it.copy(proxies = resp.proxies) }
+            }
+            runCatching { c.getSmartStatus() }.onSuccess { smart ->
+                _uiState.update { it.copy(smartStatus = smart) }
             }
             runCatching { c.getRules() }.onSuccess { ws ->
                 _uiState.update { it.copy(rules = ws) }
@@ -209,6 +217,22 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 .onFailure { showToast(it.message ?: "测速失败") }
             _uiState.update { it.copy(testingGroup = null) }
         }
+    }
+
+    fun refreshSmart() {
+        val c = client ?: return
+        viewModelScope.launch {
+            runCatching { c.getSmartStatus() }.onSuccess { smart ->
+                _uiState.update { it.copy(smartStatus = smart) }
+            }
+        }
+    }
+
+    fun resetSmart(group: String? = null) = runAction(
+        if (group.isNullOrBlank()) "已重置全部智能选路学习数据" else "已重置 $group 学习数据"
+    ) { c ->
+        val next = c.resetSmart(group)
+        _uiState.update { it.copy(smartStatus = next) }
     }
 
     fun addSubscription(name: String, url: String) = runAction("订阅已导入并生效") {

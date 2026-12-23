@@ -17,6 +17,7 @@ import (
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
 	"github.com/Rhythmicc/Egresscope/clients/core/service"
+	"github.com/Rhythmicc/Egresscope/clients/core/smart"
 )
 
 type fakeCore struct {
@@ -40,6 +41,10 @@ type fakeCore struct {
 	egress        core.EgressInfo
 	services      core.ServiceProbesSnapshot
 	forceRestarts int
+	smartStatus   smart.StatusSnapshot
+	smartResetGrp string
+	smartResetCnt int
+	smartRecords  []smart.TelemetryRecord
 }
 
 func (f *fakeCore) Status() core.RuntimeStatus {
@@ -105,6 +110,28 @@ func (f *fakeCore) GetConnectionsSummary(_ context.Context) (core.ConnectionsSum
 	return core.ConnectionsSummary{Memory: 1234, Count: 0, UpdatedAt: time.Now()}, nil
 }
 func (f *fakeCore) CloseConnection(_ context.Context, _ string) error { return nil }
+func (f *fakeCore) SmartStatus() smart.StatusSnapshot {
+	if f.smartStatus.Algorithm == "" {
+		return smart.StatusSnapshot{
+			Algorithm: "contextual-bandit-v1",
+			Groups:    []smart.GroupSnapshot{},
+		}
+	}
+	return f.smartStatus
+}
+func (f *fakeCore) ResetSmart(group string) error {
+	f.smartResetGrp = group
+	f.smartResetCnt++
+	f.smartStatus.TotalDecisions = 0
+	f.smartStatus.TotalFailovers = 0
+	return nil
+}
+func (f *fakeCore) SmartTelemetry() []smart.TelemetryRecord {
+	if f.smartRecords == nil {
+		return []smart.TelemetryRecord{}
+	}
+	return f.smartRecords
+}
 func (f *fakeCore) GeoIPStatus() core.GeoIPStatus {
 	if f.geoip.FileName == "" {
 		return core.GeoIPStatus{
@@ -1189,5 +1216,66 @@ func TestAddProfileStartsStandbyCoreWithoutAutoConnecting(t *testing.T) {
 	st := store.GetState()
 	if st.Settings.TUNEnabled || st.Settings.SystemProxy || fs.enabled {
 		t.Fatalf("importing first profile must NOT auto-enable TUN or system proxy: settings=%+v sysproxy=%v", st.Settings, fs.enabled)
+	}
+}
+
+func TestSmartRoutingEndpoints(t *testing.T) {
+	store, err := config.NewStore(t.TempDir(), -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	fc := &fakeCore{
+		running: true,
+		smartStatus: smart.StatusSnapshot{
+			Algorithm:      "contextual-bandit-v1",
+			TotalDecisions: 42,
+			TotalFailovers: 3,
+			TrackedSites:   5,
+			Groups: []smart.GroupSnapshot{
+				{Name: "🇺🇸 美国智能", ActiveBest: "US-1", MemberCount: 2, Decisions: 42, Failovers: 3},
+			},
+		},
+		smartRecords: []smart.TelemetryRecord{
+			{Group: "🇺🇸 美国智能", Node: "US-1", SiteHash: "abc123def456", Proto: "tcp", TTFBMs: 120, Outcome: smart.OutcomeSuccess},
+		},
+	}
+	router := NewRouter(Dependencies{
+		Store:    store,
+		Core:     fc,
+		Sysproxy: &fakeSysproxy{},
+		Fetcher:  profile.NewFetcher(5 * time.Second),
+		Mode:     "user",
+		IPCToken: "tok-smart",
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/smart", nil)
+	req.Header.Set("Authorization", "Bearer tok-smart")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/smart failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var snap smart.StatusSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode smart status: %v", err)
+	}
+	if snap.Algorithm != "contextual-bandit-v1" || snap.TotalDecisions != 42 || len(snap.Groups) != 1 {
+		t.Fatalf("unexpected smart status: %+v", snap)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/smart/telemetry", nil)
+	req.Header.Set("Authorization", "Bearer tok-smart")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "abc123def456") {
+		t.Fatalf("GET /api/v1/smart/telemetry failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/smart/reset", strings.NewReader(`{"group":"🇺🇸 美国智能"}`))
+	req.Header.Set("Authorization", "Bearer tok-smart")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || fc.smartResetCnt != 1 || fc.smartResetGrp != "🇺🇸 美国智能" {
+		t.Fatalf("POST /api/v1/smart/reset failed: code=%d cnt=%d grp=%q", rec.Code, fc.smartResetCnt, fc.smartResetGrp)
 	}
 }

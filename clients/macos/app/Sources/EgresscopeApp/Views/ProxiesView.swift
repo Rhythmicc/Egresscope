@@ -3,6 +3,7 @@ import SwiftUI
 struct ProxiesView: View {
     @EnvironmentObject private var appState: AppState
     @State private var query = ""
+    @State private var viewMode = "groups"
     @State private var expandedGroups: Set<String> = []
     @State private var testingAll = false
     let addProfile: (ProfileSource) -> Void
@@ -30,6 +31,8 @@ struct ProxiesView: View {
                     }
                     .controlSize(.large)
                 }
+            } else if viewMode == "smart" {
+                SmartRoutingView()
             } else if visibleGroups.isEmpty {
                 WorkspaceEmptyState(
                     title: query.isEmpty ? "暂无策略组" : "无匹配节点",
@@ -64,26 +67,48 @@ struct ProxiesView: View {
 
     private var toolbar: some View {
         HStack(spacing: 12) {
-            SearchFieldPill(placeholder: "搜索策略组或节点", text: $query)
-                .frame(minWidth: 180, idealWidth: 250, maxWidth: 300)
+            EgressSegmentedControl(
+                title: "节点视图",
+                selection: $viewMode,
+                options: [
+                    .init("策略组", value: "groups"),
+                    .init("智能选路", value: "smart")
+                ]
+            )
+            .frame(width: 176)
+
+            if viewMode == "groups" {
+                SearchFieldPill(placeholder: "搜索策略组或节点", text: $query)
+                    .frame(minWidth: 160, idealWidth: 230, maxWidth: 280)
+            }
 
             Spacer(minLength: 8)
 
-            Button {
-                testingAll = true
-                Task {
-                    defer { testingAll = false }
-                    for group in visibleGroups {
-                        await appState.testGroupLatency(group: group.name)
+            if viewMode == "groups" {
+                Button {
+                    testingAll = true
+                    Task {
+                        defer { testingAll = false }
+                        for group in visibleGroups {
+                            await appState.testGroupLatency(group: group.name)
+                        }
                     }
+                } label: {
+                    Label(testingAll ? "测速中…" : "全部测速", systemImage: "timer")
                 }
-            } label: {
-                Label(testingAll ? "测速中…" : "全部测速", systemImage: "timer")
+                .secondaryGlassButton()
+                .disabled(!appState.status.running || appState.status.activeProfile == nil || visibleGroups.isEmpty
+                          || testingAll || appState.testingLatencyGroup != nil)
+                .fixedSize()
+            } else {
+                Button {
+                    Task { await appState.refreshSmartStatus() }
+                } label: {
+                    Label("刷新评分", systemImage: "arrow.clockwise")
+                }
+                .secondaryGlassButton()
+                .fixedSize()
             }
-            .secondaryGlassButton()
-            .disabled(!appState.status.running || appState.status.activeProfile == nil || visibleGroups.isEmpty
-                      || testingAll || appState.testingLatencyGroup != nil)
-            .fixedSize()
         }
     }
 
@@ -124,12 +149,12 @@ struct ProxiesView: View {
                                     Text(group.name)
                                         .font(.system(size: 18, weight: .semibold, design: .rounded))
                                         .foregroundStyle(EgressTheme.primaryText)
-                                    Text(group.type == "Selector" ? "手动" : group.type)
+                                    Text(groupTypeBadge(group.type))
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(EgressTheme.secondaryText)
+                                        .foregroundStyle(group.type == "Smart" ? EgressTheme.accent : EgressTheme.secondaryText)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(EgressTheme.primaryText.opacity(0.08), in: Capsule())
+                                        .background((group.type == "Smart" ? EgressTheme.accent : EgressTheme.primaryText).opacity(0.10), in: Capsule())
                                 }
                                 if let selected = group.now {
                                     Text("→ \(selected)")
@@ -183,6 +208,17 @@ struct ProxiesView: View {
                         .padding(16)
                 }
             }
+        }
+    }
+
+    private func groupTypeBadge(_ rawType: String) -> String {
+        switch rawType {
+        case "Selector": return "手动"
+        case "Smart": return "智能"
+        case "URLTest": return "最佳"
+        case "LoadBalance": return "均衡"
+        case "Fallback": return "故障转移"
+        default: return rawType
         }
     }
 

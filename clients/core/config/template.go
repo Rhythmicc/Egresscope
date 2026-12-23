@@ -444,8 +444,9 @@ func init() {
 	}
 	for rp := range allRegionalNames {
 		reservedGroups[rp] = true
-		reservedGroups[rp+"最佳"] = true
 		reservedGroups[rp+"智能"] = true
+		reservedGroups[rp+"最佳"] = true
+		reservedGroups[rp+"均衡"] = true
 	}
 
 	var catalog ruleSetCatalog
@@ -893,7 +894,7 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 	directFirstChoices = append(directFirstChoices, DirectPolicy, MainPolicy, ManualPolicy)
 	directFirstChoices = append(directFirstChoices, regionalGroups...)
 
-	proxyGroups := make([]map[string]any, 0, 6+len(ServicePolicies)+len(buckets)*3)
+	proxyGroups := make([]map[string]any, 0, 6+len(ServicePolicies)+len(buckets)*4)
 	proxyGroups = append(proxyGroups,
 		map[string]any{
 			"name":    MainPolicy,
@@ -946,19 +947,32 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 
 	for _, b := range buckets {
 		pol := RegionPolicyName(b.region)
-		best := pol + "最佳"
-		sticky := pol + "智能"
+		smartName := pol + "智能"
+		bestName := pol + "最佳"
+		balanceName := pol + "均衡"
+		membersCopySmart := append([]string(nil), b.members...)
 		membersCopyBest := append([]string(nil), b.members...)
-		membersCopySticky := append([]string(nil), b.members...)
+		membersCopyBalance := append([]string(nil), b.members...)
 
 		proxyGroups = append(proxyGroups,
 			map[string]any{
 				"name":    pol,
 				"type":    "select",
-				"proxies": []string{best, sticky, ManualPolicy},
+				"proxies": []string{smartName, bestName, balanceName, ManualPolicy},
 			},
 			map[string]any{
-				"name":            best,
+				"name":            smartName,
+				"type":            "load-balance",
+				"proxies":         membersCopySmart,
+				"url":             DeliveryTestURL,
+				"expected-status": 204,
+				"interval":        300,
+				"timeout":         5000,
+				"strategy":        "consistent-hashing",
+				"lazy":            true,
+			},
+			map[string]any{
+				"name":            bestName,
 				"type":            "url-test",
 				"proxies":         membersCopyBest,
 				"url":             DeliveryTestURL,
@@ -969,15 +983,15 @@ func buildTemplateConfig(nodes []map[string]any, rulesCfg *RulesConfig) map[stri
 				"lazy":            true,
 			},
 			map[string]any{
-				"name":     sticky,
-				"type":     "load-balance",
-				"proxies":  membersCopySticky,
-				"url":      DeliveryTestURL,
+				"name":            balanceName,
+				"type":            "load-balance",
+				"proxies":         membersCopyBalance,
+				"url":             DeliveryTestURL,
 				"expected-status": 204,
-				"interval": 300,
-				"timeout":  5000,
-				"strategy": "consistent-hashing",
-				"lazy":     true,
+				"interval":        300,
+				"timeout":         5000,
+				"strategy":        "consistent-hashing",
+				"lazy":            true,
 			},
 		)
 	}

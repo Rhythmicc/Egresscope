@@ -24,7 +24,7 @@ jobs:
           cache-dependency-path: clients/core/go.sum
       - name: Run shared Go core tests
         working-directory: clients/core
-        run: go test -v ./...
+        run: go test -v -tags "with_gvisor" ./...
 
   build-macos:
     needs: test-core
@@ -37,7 +37,7 @@ jobs:
           cache-dependency-path: clients/macos/daemon/go.sum
       - name: Run macOS Go tests
         working-directory: clients/macos/daemon
-        run: go test -v ./...
+        run: go test -v -tags "with_gvisor" ./...
       - name: Build macOS arm64 DMG
         working-directory: clients/macos
         run: TARGET_ARCH=arm64 ./scripts/package-dmg.sh

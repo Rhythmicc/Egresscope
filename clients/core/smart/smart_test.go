@@ -1,0 +1,338 @@
+package smart
+
+import (
+	"fmt"
+	mrand "math/rand"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestRealTTFBOutperformsSyntheticURLTestPing(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 42,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"NodeA", "NodeB"})
+
+	// NodeA has a lower synthetic ping (50ms) but awful real TTFB (950ms).
+	// NodeB has a higher synthetic ping (120ms) but snappy real TTFB (130ms).
+	for i := 0; i < 10; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeA", Site: "example.com", Proto: "tcp",
+			DialMs: 55, TTFBMs: 950, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeB", Site: "example.com", Proto: "tcp",
+			DialMs: 110, TTFBMs: 130, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+
+	cands := []CandidateInput{
+		{Name: "NodeA", Alive: true, URLTestDelayMs: 50},
+		{Name: "NodeB", Alive: true, URLTestDelayMs: 120},
+	}
+	sel := eng.SelectOrdered(group, cands, RequestContext{Site: "other.com", Proto: "tcp", Now: now}, "")
+	if len(sel) != 2 || sel[0].Node != "NodeB" {
+		t.Fatalf("expected NodeB (real TTFB 130ms) to beat NodeA (ping 50ms, TTFB 950ms), got %+v", sel)
+	}
+}
+
+func TestPerSiteFailureIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 7,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"NodeA", "NodeB"})
+
+	// Both nodes are globally healthy; NodeA is slightly faster overall.
+	for i := 0; i < 8; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeA", Site: "github.com", Proto: "tcp",
+			DialMs: 60, TTFBMs: 110, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeB", Site: "github.com", Proto: "tcp",
+			DialMs: 90, TTFBMs: 180, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+
+	// Now openai.com fails repeatedly on NodeA (e.g. IP blocked/reset), while succeeding on NodeB.
+	for i := 0; i < 2; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeA", Site: "openai.com", Proto: "tcp",
+			DialMs: 65, Outcome: OutcomeEarlyError, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "NodeB", Site: "openai.com", Proto: "tcp",
+			DialMs: 95, TTFBMs: 170, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+	// Restore NodeA global consecutive failure counter via github.com success so only openai.com sees NodeA's site failures.
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "NodeA", Site: "github.com", Proto: "tcp",
+		DialMs: 60, TTFBMs: 105, Outcome: OutcomeSuccess, Timestamp: now,
+	})
+
+	cands := []CandidateInput{
+		{Name: "NodeA", Alive: true, URLTestDelayMs: 60},
+		{Name: "NodeB", Alive: true, URLTestDelayMs: 90},
+	}
+
+	selOpenAI := eng.SelectOrdered(group, cands, RequestContext{Site: "openai.com", Proto: "tcp", Now: now}, "")
+	if len(selOpenAI) == 0 || selOpenAI[0].Node != "NodeB" {
+		t.Fatalf("expected openai.com to avoid NodeA and pick NodeB, got %+v", selOpenAI)
+	}
+
+	selGitHub := eng.SelectOrdered(group, cands, RequestContext{Site: "github.com", Proto: "tcp", Now: now}, "")
+	if len(selGitHub) == 0 || selGitHub[0].Node != "NodeA" {
+		t.Fatalf("expected github.com to keep using faster NodeA, got %+v", selGitHub)
+	}
+}
+
+func TestPerSiteStickyBonusPreventsFlapping(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 11,
+	})
+	defer eng.Close()
+
+	group := "🇯🇵 日本智能"
+	eng.SyncGroup(group, []string{"JP1", "JP2"})
+
+	// JP1 is established preferred for bank.jp with 135ms TTFB.
+	for i := 0; i < 12; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "JP1", Site: "bank.jp", Proto: "tcp",
+			DialMs: 60, TTFBMs: 135, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+	// JP2 is globally slightly faster (122ms) on other sites, well within sticky tolerance.
+	for i := 0; i < 12; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "JP2", Site: "news.jp", Proto: "tcp",
+			DialMs: 55, TTFBMs: 122, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+
+	cands := []CandidateInput{
+		{Name: "JP1", Alive: true, URLTestDelayMs: 65},
+		{Name: "JP2", Alive: true, URLTestDelayMs: 60},
+	}
+	hitsJP1 := 0
+	for i := 0; i < 20; i++ {
+		sel := eng.SelectOrdered(group, cands, RequestContext{Site: "bank.jp", Proto: "tcp", Now: now}, "")
+		if sel[0].Node == "JP1" {
+			hitsJP1++
+		}
+	}
+	if hitsJP1 < 16 {
+		t.Fatalf("expected sticky bonus to keep bank.jp on JP1 (>=16/20), got %d/20", hitsJP1)
+	}
+}
+
+func TestCircuitBreakerAndTimeDecayRecovery(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 99,
+	})
+	defer eng.Close()
+
+	group := "🇭🇰 香港智能"
+	eng.SyncGroup(group, []string{"HK1", "HK2"})
+
+	for i := 0; i < 3; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "HK1", Site: "google.com", Proto: "tcp",
+			Outcome: OutcomeDialFail, Timestamp: now,
+		})
+	}
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "HK2", Site: "google.com", Proto: "tcp",
+		DialMs: 40, TTFBMs: 90, Outcome: OutcomeSuccess, Timestamp: now,
+	})
+
+	snap := eng.Snapshot()
+	var hk1Snap *NodeSnapshot
+	for i := range snap.Groups[0].Nodes {
+		if snap.Groups[0].Nodes[i].Name == "HK1" {
+			hk1Snap = &snap.Groups[0].Nodes[i]
+		}
+	}
+	if hk1Snap == nil || !hk1Snap.CircuitOpen || hk1Snap.CooldownSec <= 0 {
+		t.Fatalf("expected HK1 circuit breaker open after 3 failures, got %+v", hk1Snap)
+	}
+
+	cands := []CandidateInput{
+		{Name: "HK1", Alive: false, URLTestDelayMs: 0},
+		{Name: "HK2", Alive: true, URLTestDelayMs: 40},
+	}
+	sel := eng.SelectOrdered(group, cands, RequestContext{Site: "google.com", Proto: "tcp", Now: now}, "")
+	if sel[0].Node != "HK2" {
+		t.Fatalf("expected HK2 selected while HK1 circuit is open, got %+v", sel)
+	}
+
+	// Advance time past cooldown + 3x half-life: old failures decay and HK1 recovers on probe success.
+	now = now.Add(45 * time.Minute)
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "HK1", Site: "google.com", Proto: "tcp",
+		DialMs: 25, TTFBMs: 65, Outcome: OutcomeSuccess, Timestamp: now,
+	})
+	snapAfter := eng.Snapshot()
+	for _, n := range snapAfter.Groups[0].Nodes {
+		if n.Name == "HK1" {
+			if n.CircuitOpen || n.SuccessRate < 60 {
+				t.Fatalf("expected HK1 recovered after decay + success, got %+v", n)
+			}
+		}
+	}
+}
+
+func TestPersistenceResetAndPluggableScorer(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "smart_state.json")
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	eng := NewEngine(EngineOptions{
+		StatePath: statePath,
+		NowFn:     func() time.Time { return now },
+		RandSeed:  1,
+	})
+	eng.SyncGroup("🇸🇬 新加坡智能", []string{"SG1", "SG2"})
+	eng.RecordOutcome(Observation{
+		Group: "🇸🇬 新加坡智能", Node: "SG1", Site: "youtube.com", Proto: "tcp",
+		DialMs: 50, TTFBMs: 110, BytesRead: 128 * 1024, DurationMs: 200,
+		Outcome: OutcomeSuccess, Timestamp: now,
+	})
+	eng.RecordFailover("🇸🇬 新加坡智能")
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close/SaveNow failed: %v", err)
+	}
+
+	// Reload from disk and verify persisted metrics.
+	reloaded := NewEngine(EngineOptions{
+		StatePath: statePath,
+		NowFn:     func() time.Time { return now },
+		RandSeed:  1,
+	})
+	defer reloaded.Close()
+
+	snap := reloaded.Snapshot()
+	if snap.TotalFailovers != 1 || snap.TrackedSites != 1 || len(snap.Groups) != 1 || len(snap.Groups[0].Sites) != 1 {
+		t.Fatalf("persisted snapshot mismatch: %+v", snap)
+	}
+	if snap.Groups[0].Sites[0].Site != "youtube.com" || snap.Groups[0].Sites[0].PreferredNode != "SG1" {
+		t.Fatalf("unexpected persisted site memory: %+v", snap.Groups[0].Sites[0])
+	}
+
+	// Verify desensitized telemetry ring never exposes plaintext domain.
+	recs := eng.ExportTelemetry()
+	if len(recs) != 1 || recs[0].SiteHash == "" || recs[0].SiteHash == "youtube.com" {
+		t.Fatalf("expected hashed site in telemetry record, got %+v", recs)
+	}
+
+	// Test Reset clears learned stats & sites.
+	if err := reloaded.Reset(""); err != nil {
+		t.Fatalf("Reset failed: %v", err)
+	}
+	afterReset := reloaded.Snapshot()
+	if afterReset.TotalFailovers != 0 || afterReset.TrackedSites != 0 || len(afterReset.Groups[0].Sites) != 0 {
+		t.Fatalf("expected clean state after Reset, got %+v", afterReset)
+	}
+
+	// Test pluggable custom Scorer.
+	reloaded.SetScorer(fixedScorer{prefer: "SG2"})
+	sel := reloaded.SelectOrdered("🇸🇬 新加坡智能", []CandidateInput{
+		{Name: "SG1", Alive: true},
+		{Name: "SG2", Alive: true},
+	}, RequestContext{Site: "youtube.com", Now: now}, "")
+	if sel[0].Node != "SG2" || reloaded.Snapshot().Algorithm != "fixed-test-scorer" {
+		t.Fatalf("custom pluggable scorer did not take effect: sel=%+v alg=%s", sel, reloaded.Snapshot().Algorithm)
+	}
+}
+
+type fixedScorer struct{ prefer string }
+
+func (f fixedScorer) Name() string { return "fixed-test-scorer" }
+func (f fixedScorer) Score(_ RequestContext, cand CandidateFeatures, _ *mrand.Rand) ScoreResult {
+	if cand.NodeName == f.prefer {
+		return ScoreResult{Quality: 99, RankScore: 99, Reason: "自定义模型"}
+	}
+	return ScoreResult{Quality: 10, RankScore: 10, Reason: "低分"}
+}
+
+func TestConcurrentRaceSafety(t *testing.T) {
+	eng := NewEngine(EngineOptions{RandSeed: 123})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := []CandidateInput{
+		{Name: "US-1", Alive: true, URLTestDelayMs: 140},
+		{Name: "US-2", Alive: true, URLTestDelayMs: 160},
+		{Name: "US-3", Alive: true, URLTestDelayMs: 190},
+	}
+	eng.SyncGroup(group, []string{"US-1", "US-2", "US-3"})
+
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 150; i++ {
+				site := fmt.Sprintf("site-%d.example.com", (id*10+i)%25)
+				sel := eng.SelectOrdered(group, cands, RequestContext{Site: site, Proto: "tcp"}, "")
+				if len(sel) == 0 {
+					continue
+				}
+				eng.BeginAttempt(group, sel[0].Node)
+				eng.RecordOutcome(Observation{
+					Group: group, Node: sel[0].Node, Site: site, Proto: "tcp",
+					DialMs: 80, TTFBMs: 140 + float64(i%40), Outcome: OutcomeSuccess,
+				})
+				eng.EndAttempt(group, sel[0].Node)
+				if i%50 == 0 {
+					_ = eng.Snapshot()
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+}
+
+func BenchmarkSelectOrdered(b *testing.B) {
+	eng := NewEngine(EngineOptions{RandSeed: 2026})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := make([]CandidateInput, 12)
+	names := make([]string, 12)
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("🇺🇸 US-%02d", i+1)
+		names[i] = name
+		cands[i] = CandidateInput{Name: name, Alive: true, URLTestDelayMs: uint16(120 + i*15)}
+	}
+	eng.SyncGroup(group, names)
+	for i := 0; i < 12; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: names[i], Site: "openai.com", Proto: "tcp",
+			DialMs: 70, TTFBMs: float64(130 + i*20), Outcome: OutcomeSuccess,
+		})
+	}
+	req := RequestContext{Site: "openai.com", Proto: "tcp", Now: time.Now()}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = eng.SelectOrdered(group, cands, req, "")
+	}
+}

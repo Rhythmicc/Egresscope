@@ -209,6 +209,7 @@ func TestManagerEmbeddedEngineLifecycle(t *testing.T) {
 	defer mgr.Close()
 
 	eng := &fakeEmbeddedEngine{}
+	mgr.SetAndroidMode(true)
 	mgr.SetEmbeddedEngine(eng)
 
 	if err := mgr.Start(context.Background()); err != nil {

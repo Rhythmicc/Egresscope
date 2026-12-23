@@ -423,6 +423,17 @@ final class DaemonClient {
         )
     }
 
+    func getSmartStatus() async throws -> SmartStatus {
+        try await request("GET", path: "/api/v1/smart")
+    }
+
+    func resetSmart(group: String? = nil) async throws -> SmartStatus {
+        struct ResetBody: Encodable {
+            let group: String
+        }
+        return try await request("POST", path: "/api/v1/smart/reset", body: ResetBody(group: group ?? ""))
+    }
+
     private func request<T: Decodable>(_ method: String, path: String) async throws -> T {
         try await send(method, path: path, bodyData: nil)
     }

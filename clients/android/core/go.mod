@@ -2,10 +2,7 @@ module github.com/Rhythmicc/Egresscope/clients/android/core
 
 go 1.25
 
-require (
-	github.com/Rhythmicc/Egresscope/clients/core v0.0.0
-	github.com/metacubex/mihomo v1.19.34
-)
+require github.com/Rhythmicc/Egresscope/clients/core v0.0.0
 
 require (
 	github.com/RyuaNerin/go-krypto v1.3.0 // indirect
@@ -70,6 +67,7 @@ require (
 	github.com/metacubex/jsonv2 v0.0.0-20260721082349-16b4998c8f89 // indirect
 	github.com/metacubex/kcp-go v0.0.0-20260105040817-550693377604 // indirect
 	github.com/metacubex/mhurl v0.1.0 // indirect
+	github.com/metacubex/mihomo v1.19.34 // indirect
 	github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9 // indirect
 	github.com/metacubex/mlkem v0.1.0 // indirect
 	github.com/metacubex/nftables v0.0.0-20260426003805-208c2c1ba2cb // indirect

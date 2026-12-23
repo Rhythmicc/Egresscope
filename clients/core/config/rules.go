@@ -488,8 +488,9 @@ func ValidateRulesAgainstConfig(rules RulesConfig, profileYAML []byte, settings 
 		for _, b := range groupNodesByRegion(nodes) {
 			pol := RegionPolicyName(b.region)
 			validPolicies[pol] = true
-			validPolicies[pol+"最佳"] = true
 			validPolicies[pol+"智能"] = true
+			validPolicies[pol+"最佳"] = true
+			validPolicies[pol+"均衡"] = true
 		}
 		for _, n := range nodes {
 			if name := strings.TrimSpace(stringField(n["name"])); name != "" {

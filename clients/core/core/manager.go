@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
+	"github.com/Rhythmicc/Egresscope/clients/core/smart"
 	"github.com/Rhythmicc/Egresscope/clients/core/tailscale"
 )
 
@@ -114,6 +115,7 @@ type Manager struct {
 	appliedTSUpstream string
 
 	ts                *tailscale.Service
+	smart             *smart.Engine
 	tsUpstreamPort    int
 	routesReloadMu    sync.Mutex
 	routesReloadTimer *time.Timer
@@ -145,7 +147,39 @@ func NewManager(store *config.Store, sourceCoreDir string, ownerUID, ownerGID in
 		geoIPURL:      DefaultGeoIPURL,
 	}
 	m.ts = tailscale.NewService(store, m.AppendLog, m.handleTailscaleRoutesChanged)
+	m.smart = smart.NewEngine(smart.EngineOptions{
+		StatePath: filepath.Join(store.DataDir(), "smart_state.json"),
+	})
 	return m
+}
+
+// SmartEngine returns the shared in-process online Smart Routing Engine.
+func (m *Manager) SmartEngine() *smart.Engine {
+	return m.smart
+}
+
+// SmartStatus returns the live smart routing observability snapshot.
+func (m *Manager) SmartStatus() smart.StatusSnapshot {
+	if m.smart == nil {
+		return smart.StatusSnapshot{Groups: []smart.GroupSnapshot{}}
+	}
+	return m.smart.Snapshot()
+}
+
+// ResetSmart clears learned smart routing metrics for one group (or all groups if empty).
+func (m *Manager) ResetSmart(group string) error {
+	if m.smart == nil {
+		return nil
+	}
+	return m.smart.Reset(group)
+}
+
+// SmartTelemetry returns the desensitized smart routing telemetry ring buffer.
+func (m *Manager) SmartTelemetry() []smart.TelemetryRecord {
+	if m.smart == nil {
+		return []smart.TelemetryRecord{}
+	}
+	return m.smart.ExportTelemetry()
 }
 
 // SetGeoIPURL overrides the upstream download URL used by UpdateGeoIP fallback (primarily for tests).
@@ -157,12 +191,19 @@ func (m *Manager) SetGeoIPURL(rawURL string) {
 	}
 }
 
-// SetEmbeddedEngine attaches an in-process Mihomo engine (used on Android) and enables Android TUN mode.
+// SetEmbeddedEngine attaches an in-process Mihomo engine (used by both macOS and Android).
+// Android callers should additionally call SetAndroidMode(true) for VpnService TUN FD rendering.
 func (m *Manager) SetEmbeddedEngine(engine EmbeddedEngine) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.embedded = engine
-	m.androidMode = engine != nil
+}
+
+// SetAndroidMode toggles Android-specific config rendering (TUN file-descriptor mode and non-system DNS).
+func (m *Manager) SetAndroidMode(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.androidMode = enabled
 }
 
 // TUNFD returns the currently active duplicated TUN file descriptor (0 when inactive).
@@ -671,6 +712,9 @@ func (m *Manager) Close() {
 	if m.ts != nil {
 		m.ts.Close()
 	}
+	if m.smart != nil {
+		_ = m.smart.Close()
+	}
 }
 
 // ApplyState applies new settings or profile changes via hot-reload or full core restart when needed.
@@ -689,8 +733,14 @@ func (m *Manager) ApplyState(ctx context.Context, nextState config.AppState, for
 	}
 
 	if embedded != nil {
+		if forceRestart {
+			if err := m.Stop(ctx); err != nil {
+				return err
+			}
+			return m.Start(ctx)
+		}
 		// On Android embedded mode, keep activeTunFD stable unless TUNStack changes while VPN is active.
-		if masterFD > 0 && nextState.Settings.TUNEnabled && prevStack != nextState.Settings.TUNStack {
+		if m.androidMode && masterFD > 0 && nextState.Settings.TUNEnabled && prevStack != nextState.Settings.TUNStack {
 			if dupFD, err := syscall.Dup(masterFD); err == nil {
 				m.mu.Lock()
 				m.activeTunFD = dupFD

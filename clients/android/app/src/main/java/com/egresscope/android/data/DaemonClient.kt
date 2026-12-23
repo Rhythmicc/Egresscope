@@ -225,4 +225,11 @@ class DaemonClient(
     suspend fun checkServices(): ServiceProbesSnapshot = request("POST", "/api/v1/diagnostics/services/check")
 
     suspend fun updateGeoIP(): GeoIPStatus = request("POST", "/api/v1/geoip/update")
+
+    suspend fun getSmartStatus(): SmartStatus = request("GET", "/api/v1/smart")
+
+    suspend fun resetSmart(group: String? = null): SmartStatus {
+        val payload = buildJsonObject { put("group", group.orEmpty()) }
+        return request("POST", "/api/v1/smart/reset", json.encodeToString(JsonObject.serializer(), payload))
+    }
 }

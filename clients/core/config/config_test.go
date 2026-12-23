@@ -251,10 +251,13 @@ dns:
 		}{typ: g.Type, proxies: g.Proxies}
 	}
 
-	for _, required := range append([]string{MainPolicy, ManualPolicy, DirectPolicy, RejectPolicy, CleanPolicy, FinalPolicy, "🇯🇵 日本", "🇯🇵 日本最佳", "🇯🇵 日本智能", "🇸🇬 新加坡", "🌐 其他"}, ServicePolicies...) {
+	for _, required := range append([]string{MainPolicy, ManualPolicy, DirectPolicy, RejectPolicy, CleanPolicy, FinalPolicy, "🇯🇵 日本", "🇯🇵 日本智能", "🇯🇵 日本最佳", "🇯🇵 日本均衡", "🇸🇬 新加坡", "🇸🇬 新加坡智能", "🇸🇬 新加坡最佳", "🇸🇬 新加坡均衡", "🌐 其他"}, ServicePolicies...) {
 		if _, ok := groupMap[required]; !ok {
 			t.Fatalf("missing required template group %q", required)
 		}
+	}
+	if got := groupMap["🇯🇵 日本"].proxies; len(got) < 4 || got[0] != "🇯🇵 日本智能" || got[1] != "🇯🇵 日本最佳" || got[2] != "🇯🇵 日本均衡" {
+		t.Fatalf("expected 🇯🇵 日本 to default to 智能 -> 最佳 -> 均衡, got %v", got)
 	}
 	for _, directSvc := range []string{"🌏 国内媒体", "📺 哔哩哔哩", "🍎 苹果服务", "Ⓜ️ 微软服务", "📢 谷歌FCM"} {
 		if got := groupMap[directSvc].proxies; len(got) == 0 || got[0] != DirectPolicy {
