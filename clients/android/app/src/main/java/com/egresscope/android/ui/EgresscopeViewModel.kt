@@ -446,6 +446,15 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setProxyEnabled(enabled: Boolean, onRestartVpnIfActive: (() -> Unit)? = null) = runAction(
+        if (enabled) "已开启网络代理" else "已切换为仅 Tailscale 组网"
+    ) { client ->
+        client.updateSettings(mapOf("proxyEnabled" to JsonPrimitive(enabled)))
+        if (_uiState.value.vpnActive) {
+            onRestartVpnIfActive?.invoke()
+        }
+    }
+
     fun updateCoreSettings(mixedPort: Int, allowLan: Boolean, tunStack: String, logLevel: String) = runAction("核心设置已应用") {
         it.updateSettings(
             mapOf(

@@ -213,7 +213,9 @@ func attachVpnFd(masterFD int) string {
 	}
 	_, _ = store.Update(func(s *config.AppState) error {
 		s.Settings.TUNEnabled = true
-		s.Settings.ProxyEnabled = len(s.EffectiveActiveProfileIDs()) > 0
+		if !s.Settings.ProxyEnabled && !s.Settings.Tailscale.Enabled && len(s.EffectiveActiveProfileIDs()) > 0 {
+			s.Settings.ProxyEnabled = true
+		}
 		return nil
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

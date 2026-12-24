@@ -120,7 +120,7 @@ class EgresscopeVpnService : VpnService() {
         })
 
         val status = runCatching { DaemonClient(info.port, info.token).getStatus() }.getOrNull()
-        val tailscaleOnly = status != null && !status.hasActiveProfile && status.tailscale.enabled
+        val tailscaleOnly = status != null && status.isTailscaleOnlyScope
 
         val builder = Builder()
             .setSession("Egresscope")

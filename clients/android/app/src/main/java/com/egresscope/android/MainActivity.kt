@@ -329,6 +329,12 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                         state = state,
                         onToggleVpn = ::toggleVpn,
                         onSelectMode = vm::setMode,
+                        onToggleProxyEnabled = { enabled ->
+                            vm.setProxyEnabled(enabled) {
+                                EgresscopeVpnService.stop(context)
+                                EgresscopeVpnService.start(context)
+                            }
+                        },
                         onRefreshDiagnostics = vm::refreshDiagnostics,
                         onOpenConnections = { subPage = SubPage.Connections },
                         onOpenLogs = { subPage = SubPage.Logs },

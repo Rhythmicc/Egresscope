@@ -19,6 +19,7 @@ data class TailscaleSettings(
 
 @Serializable
 data class AppSettings(
+    val proxyEnabled: Boolean = false,
     val mode: String = "rule",
     val mixedPort: Int = 7890,
     val allowLan: Boolean = false,
@@ -188,7 +189,9 @@ data class ServiceProbesSnapshot(
 @Serializable
 data class DaemonStatus(
     val running: Boolean = false,
+    val proxyRunning: Boolean = false,
     val mode: String = "android",
+    val daemonVersion: String = "",
     val coreVersion: String = "",
     val lastError: String = "",
     val settings: AppSettings = AppSettings(),
@@ -213,6 +216,9 @@ data class DaemonStatus(
 
     val hasActiveProfile: Boolean
         get() = effectiveActiveProfiles.isNotEmpty() || activeProfileIds.isNotEmpty()
+
+    val isTailscaleOnlyScope: Boolean
+        get() = tailscale.enabled && !(settings.proxyEnabled && hasActiveProfile)
 }
 
 @Serializable

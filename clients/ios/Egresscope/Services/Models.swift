@@ -506,6 +506,7 @@ struct ProfilesResponse: Codable {
 }
 
 struct Settings: Codable, Equatable {
+    var proxyEnabled: Bool
     var mode: String
     var mixedPort: Int
     var allowLan: Bool
@@ -519,11 +520,12 @@ struct Settings: Codable, Equatable {
     var tailscale: TailscaleConfig
 
     enum CodingKeys: String, CodingKey {
-        case mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
+        case proxyEnabled, mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
         case geoAutoUpdate, geoUpdateInterval, tailscale
     }
 
     init(
+        proxyEnabled: Bool = false,
         mode: String,
         mixedPort: Int,
         allowLan: Bool,
@@ -536,6 +538,7 @@ struct Settings: Codable, Equatable {
         geoUpdateInterval: Int = 24,
         tailscale: TailscaleConfig = .default
     ) {
+        self.proxyEnabled = proxyEnabled
         self.mode = mode
         self.mixedPort = mixedPort
         self.allowLan = allowLan
@@ -551,6 +554,7 @@ struct Settings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        proxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyEnabled) ?? false
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "rule"
         mixedPort = try c.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 7890
         allowLan = try c.decodeIfPresent(Bool.self, forKey: .allowLan) ?? false
@@ -565,6 +569,7 @@ struct Settings: Codable, Equatable {
     }
 
     static let `default` = Settings(
+        proxyEnabled: false,
         mode: "rule",
         mixedPort: 7890,
         allowLan: false,
@@ -636,10 +641,12 @@ struct TrafficSample: Codable, Identifiable, Equatable {
 
 struct DaemonStatus: Codable, Equatable {
     var running: Bool
+    var proxyRunning: Bool
     var mode: String
     var privileged: Bool
     var serviceInstalled: Bool
     var serviceLoaded: Bool
+    var daemonVersion: String
     var daemonPid: Int
     var corePid: Int
     var coreVersion: String
@@ -666,7 +673,7 @@ struct DaemonStatus: Codable, Equatable {
     var services: ServiceProbesSnapshot?
 
     enum CodingKeys: String, CodingKey {
-        case running, mode, privileged, serviceInstalled, serviceLoaded, daemonPid, corePid
+        case running, proxyRunning, mode, privileged, serviceInstalled, serviceLoaded, daemonVersion, daemonPid, corePid
         case coreVersion, coreStartedAt, lastError, settings, activeProfile, activeProfileIds, activeProfiles, traffic, trafficHistory
         case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunScope, geoip
         case lanIp, tailscale, rulesSummary, egress, services
@@ -674,10 +681,12 @@ struct DaemonStatus: Codable, Equatable {
 
     init(
         running: Bool,
+        proxyRunning: Bool? = nil,
         mode: String,
         privileged: Bool,
         serviceInstalled: Bool,
         serviceLoaded: Bool,
+        daemonVersion: String = "",
         daemonPid: Int,
         corePid: Int,
         coreVersion: String,
@@ -704,10 +713,12 @@ struct DaemonStatus: Codable, Equatable {
         services: ServiceProbesSnapshot? = nil
     ) {
         self.running = running
+        self.proxyRunning = proxyRunning ?? (running && settings.proxyEnabled)
         self.mode = mode
         self.privileged = privileged
         self.serviceInstalled = serviceInstalled
         self.serviceLoaded = serviceLoaded
+        self.daemonVersion = daemonVersion
         self.daemonPid = daemonPid
         self.corePid = corePid
         self.coreVersion = coreVersion
@@ -738,16 +749,19 @@ struct DaemonStatus: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        let decodedSettings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
+        proxyRunning = try c.decodeIfPresent(Bool.self, forKey: .proxyRunning) ?? (running && decodedSettings.proxyEnabled)
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "user"
         privileged = try c.decodeIfPresent(Bool.self, forKey: .privileged) ?? false
         serviceInstalled = try c.decodeIfPresent(Bool.self, forKey: .serviceInstalled) ?? false
         serviceLoaded = try c.decodeIfPresent(Bool.self, forKey: .serviceLoaded) ?? false
+        daemonVersion = try c.decodeIfPresent(String.self, forKey: .daemonVersion) ?? ""
         daemonPid = try c.decodeIfPresent(Int.self, forKey: .daemonPid) ?? 0
         corePid = try c.decodeIfPresent(Int.self, forKey: .corePid) ?? 0
         coreVersion = try c.decodeIfPresent(String.self, forKey: .coreVersion) ?? ""
         coreStartedAt = try c.decodeIfPresent(Date.self, forKey: .coreStartedAt)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
-        settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
+        settings = decodedSettings
         activeProfile = try c.decodeIfPresent(Profile.self, forKey: .activeProfile)
         let decodedProfiles = try c.decodeIfPresent([Profile].self, forKey: .activeProfiles) ?? []
         let decodedIds = try c.decodeIfPresent([String].self, forKey: .activeProfileIds) ?? []

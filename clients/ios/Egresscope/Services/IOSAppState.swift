@@ -311,6 +311,22 @@ final class IOSAppState: ObservableObject {
         }
     }
 
+    func setProxyEnabled(_ enabled: Bool) async {
+        var next = status.settings
+        next.proxyEnabled = enabled
+        do {
+            status = try await client.updateSettings(next)
+            bannerNotice = enabled ? "已开启网络代理" : "已切换为仅 Tailscale 组网"
+            if isConnected {
+                vpnManager.stopTunnel()
+                try? await Task.sleep(for: .milliseconds(500))
+                try await vpnManager.startTunnel()
+            }
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
     func selectProxy(group: String, target: String) async {
         do {
             try await client.selectProxy(group: group, target: target)

@@ -92,10 +92,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let activeIDs = (obj["activeProfileIds"] as? [String])?.filter { !$0.isEmpty } ?? []
         let legacyID = (obj["activeProfileId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasActiveProfile = !activeIDs.isEmpty || !legacyID.isEmpty
-        guard !hasActiveProfile,
-              let settings = obj["settings"] as? [String: Any],
+        guard let settings = obj["settings"] as? [String: Any],
               let ts = settings["tailscale"] as? [String: Any],
               (ts["enabled"] as? Bool) == true else {
+            return (false, [], [])
+        }
+        let proxyEnabled = (settings["proxyEnabled"] as? Bool) ?? hasActiveProfile
+        guard !(proxyEnabled && hasActiveProfile) else {
             return (false, [], [])
         }
         var routes: [NEIPv4Route] = []

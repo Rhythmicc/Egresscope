@@ -225,6 +225,21 @@ struct OverviewTabView: View {
                     Text("直连").tag("direct")
                 }
                 .pickerStyle(.segmented)
+                if !appState.profiles.isEmpty && appState.status.settings.tailscale.enabled {
+                    Divider()
+                    Toggle(isOn: Binding(
+                        get: { appState.status.settings.proxyEnabled },
+                        set: { enabled in Task { await appState.setProxyEnabled(enabled) } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("网络代理")
+                                .font(.subheadline.weight(.medium))
+                            Text(appState.status.settings.proxyEnabled ? "同时接管公网代理与 Tailscale 组网" : "仅保持 Tailscale 组网，不接管公网流量")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         }
     }

@@ -97,4 +97,40 @@ class TailscaleModelsTest {
         assertFalse(errRes.ok)
         assertEquals("peer offline", errRes.error)
     }
+
+    @Test
+    fun decodesOrthogonalProxyAndTailscaleScope() {
+        val tsOnlyRaw = """
+            {
+              "running": true,
+              "proxyRunning": false,
+              "tunScope": "tailscale",
+              "settings": { "proxyEnabled": false, "tailscale": { "enabled": true } },
+              "activeProfileIds": ["sub-1"],
+              "tailscale": { "enabled": true, "state": "connected", "tailscaleIp": "100.64.0.12" }
+            }
+        """.trimIndent()
+        val tsOnly = json.decodeFromString<DaemonStatus>(tsOnlyRaw)
+        assertTrue(tsOnly.running)
+        assertFalse(tsOnly.proxyRunning)
+        assertFalse(tsOnly.settings.proxyEnabled)
+        assertEquals("tailscale", tsOnly.tunScope)
+        assertTrue(tsOnly.hasActiveProfile)
+        assertTrue(tsOnly.isTailscaleOnlyScope)
+
+        val fullRaw = """
+            {
+              "running": true,
+              "proxyRunning": true,
+              "tunScope": "full",
+              "settings": { "proxyEnabled": true, "tailscale": { "enabled": true } },
+              "activeProfileIds": ["sub-1"],
+              "tailscale": { "enabled": true, "state": "connected", "tailscaleIp": "100.64.0.12" }
+            }
+        """.trimIndent()
+        val full = json.decodeFromString<DaemonStatus>(fullRaw)
+        assertTrue(full.proxyRunning)
+        assertTrue(full.settings.proxyEnabled)
+        assertFalse(full.isTailscaleOnlyScope)
+    }
 }
