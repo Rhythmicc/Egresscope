@@ -36,8 +36,8 @@ if [[ ! -f "${BUILD_DIR}/AppIcon.icns" ]] || [[ ! -f "${BUILD_DIR}/AppIcon.png" 
   swift "${ROOT_DIR}/scripts/generate-icon.swift" "${ICON_SRC}" "${BUILD_DIR}/AppIcon.icns" "${BUILD_DIR}/AppIcon.png"
 fi
 
-APP_VERSION="${APP_VERSION:-0.2.1}"
-APP_BUILD="${APP_BUILD:-12}"
+APP_VERSION="${APP_VERSION:-0.2.2}"
+APP_BUILD="${APP_BUILD:-15}"
 
 DAEMON_LDFLAGS="-s -w -X github.com/Rhythmicc/Egresscope/clients/core/service.DaemonVersion=${APP_VERSION}-${APP_BUILD} -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/tailscale/version.shortStamp=1.102.3 -X github.com/metacubex/tailscale/version.longStamp=1.102.3-tff0ecd818 -X github.com/metacubex/tailscale/version.gitCommitStamp=ff0ecd818181"
 

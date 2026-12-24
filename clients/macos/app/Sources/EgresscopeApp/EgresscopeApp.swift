@@ -70,6 +70,20 @@ struct EgresscopeApp: App {
         }
         .defaultSize(width: 1000, height: 670)
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    appState.selectedTab = .settings
+                    if let mainWindow = NSApp.windows.first(where: { $0.title == "Egresscope" }) {
+                        mainWindow.makeKeyAndOrderFront(nil)
+                    } else {
+                        NotificationCenter.default.post(name: AppDockPolicy.openMainWindowNotification, object: nil)
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
+                    Task { await appState.checkForUpdates(silent: false) }
+                }
+            }
+        }
 
         MenuBarExtra {
             MenuBarView()

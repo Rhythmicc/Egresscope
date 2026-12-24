@@ -34,6 +34,35 @@ struct OverviewView: View {
                     }
                 }
 
+                if let available = appState.updateState.available,
+                   appState.updateState.dismissedBannerTag != available.tagName {
+                    WorkspaceCard(inset: 14, radius: 16) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(EgressTheme.accent)
+                            Text("发现 Egresscope 新版本 v\(available.versionName)（当前 v\(AppUpdater.currentVersion)），可一键下载校验安装包。")
+                                .font(.subheadline)
+                                .foregroundStyle(EgressTheme.primaryText)
+                            Spacer(minLength: 8)
+                            Button("前往更新") {
+                                appState.selectedTab = .settings
+                            }
+                            .primaryGlassButton()
+                            Button {
+                                appState.dismissOverviewUpdateBanner()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(EgressTheme.secondaryText)
+                                    .padding(6)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("稍后提醒")
+                        }
+                    }
+                }
+
                 // Row 1: Hero Status/Exit-IP (50%) + Upload (25%) + Download (25%)
                 HStack(spacing: gap) {
                     heroConnectionCard

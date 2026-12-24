@@ -50,6 +50,7 @@ final class AppState: ObservableObject {
     @Published var refreshingEgress: Bool = false
     @Published var switchingExitNode: Bool = false
     @Published var refreshingRuleSets: Bool = false
+    @Published var updateState: AppUpdateState = AppUpdateState()
 
     let telemetry = TelemetryStore()
     let client = DaemonClient()
@@ -59,6 +60,7 @@ final class AppState: ObservableObject {
     private var spawnedDaemon: Process?
     private var pollingTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private var activeDownloadHandle: UpdateDownloadHandle?
     private var bootstrapping: Bool = false
     private let previewMode: Bool
     private var isMenuBarVisible: Bool = false
@@ -335,11 +337,18 @@ final class AppState: ObservableObject {
             await connectOrStartDaemon()
             startPollingLoop()
         }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, self.autoCheckUpdates else { return }
+            await self.checkForUpdates(silent: true)
+        }
     }
 
     func cleanupOnAppExit() {
         pollingTask?.cancel()
         pollingTask = nil
+        activeDownloadHandle?.cancel()
+        activeDownloadHandle = nil
         if let proc = spawnedDaemon, proc.isRunning {
             proc.terminate()
         }
@@ -1396,5 +1405,136 @@ final class AppState: ObservableObject {
             let msg = (errDict[NSAppleScript.errorMessage] as? String) ?? "管理员授权命令执行失败"
             throw NSError(domain: "Egresscope", code: num, userInfo: [NSLocalizedDescriptionKey: msg])
         }
+    }
+
+    // MARK: - Software Updates
+
+    var autoCheckUpdates: Bool {
+        get { AppUpdater.autoCheckUpdatesDefault }
+        set {
+            UserDefaults.standard.set(newValue, forKey: AppUpdater.autoCheckDefaultsKey)
+            objectWillChange.send()
+        }
+    }
+
+    private var effectiveProxyPortForNetwork: Int? {
+        guard status.proxyRunning, (1...65535).contains(status.settings.mixedPort) else {
+            return nil
+        }
+        return status.settings.mixedPort
+    }
+
+    func checkForUpdates(silent: Bool = false) async {
+        guard !previewMode, !updateState.checking else { return }
+        updateState.checking = true
+        updateState.error = nil
+        if !silent {
+            updateState.upToDate = false
+        }
+
+        do {
+            let found = try await AppUpdater.checkForUpdate(proxyPort: effectiveProxyPortForNetwork)
+            updateState.checking = false
+            updateState.checkedOnce = true
+            if let info = found {
+                let isSameAsset = updateState.available?.tagName == info.tagName
+                updateState.available = info
+                updateState.upToDate = false
+                if !isSameAsset {
+                    updateState.downloadedDMGPath = nil
+                    updateState.downloadProgress = nil
+                }
+                if !silent {
+                    showToast("发现新版本 v\(info.versionName)")
+                }
+            } else {
+                updateState.available = nil
+                updateState.upToDate = true
+                updateState.downloadedDMGPath = nil
+                updateState.downloadProgress = nil
+                if !silent {
+                    showToast("当前已是最新版本 v\(AppUpdater.currentVersion)")
+                }
+            }
+        } catch {
+            updateState.checking = false
+            updateState.checkedOnce = true
+            if !silent {
+                updateState.error = error.localizedDescription
+                showToast("检查更新失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func downloadAvailableUpdate() {
+        guard let info = updateState.available, !updateState.downloading else { return }
+        activeDownloadHandle?.cancel()
+        updateState.downloading = true
+        updateState.downloadProgress = 0
+        updateState.error = nil
+        updateState.downloadedDMGPath = nil
+
+        let proxyPort = effectiveProxyPortForNetwork
+        activeDownloadHandle = AppUpdater.startDownload(
+            info: info,
+            proxyPort: proxyPort,
+            onProgress: { [weak self] ratio in
+                Task { @MainActor [weak self] in
+                    guard let self, self.updateState.downloading else { return }
+                    self.updateState.downloadProgress = ratio
+                }
+            },
+            onFinish: { [weak self] result in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.activeDownloadHandle = nil
+                    self.updateState.downloading = false
+                    switch result {
+                    case .success(let fileURL):
+                        self.updateState.downloadProgress = 1.0
+                        self.updateState.downloadedDMGPath = fileURL.path
+                        self.showToast("已下载 \(fileURL.lastPathComponent)", actionLabel: "打开安装包") {
+                            NSWorkspace.shared.open(fileURL)
+                        }
+                    case .failure(let error):
+                        let nsError = error as NSError
+                        self.updateState.downloadProgress = nil
+                        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                            return
+                        }
+                        self.updateState.error = "下载失败：\(error.localizedDescription)"
+                    }
+                }
+            }
+        )
+    }
+
+    func cancelUpdateDownload() {
+        activeDownloadHandle?.cancel()
+        activeDownloadHandle = nil
+        updateState.downloading = false
+        updateState.downloadProgress = nil
+    }
+
+    func openDownloadedUpdate() {
+        guard let path = updateState.downloadedDMGPath, FileManager.default.fileExists(atPath: path) else {
+            updateState.downloadedDMGPath = nil
+            updateState.error = "安装包文件不存在，请重新下载"
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    func revealDownloadedUpdate() {
+        guard let path = updateState.downloadedDMGPath, FileManager.default.fileExists(atPath: path) else {
+            updateState.downloadedDMGPath = nil
+            updateState.error = "安装包文件不存在，请重新下载"
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    func dismissOverviewUpdateBanner() {
+        updateState.dismissedBannerTag = updateState.available?.tagName
     }
 }

@@ -22,6 +22,7 @@ struct SettingsView: View {
                 networkTakeoverCard
                 coreConfigCard
                 geoIPCard
+                softwareUpdateCard
                 runtimeInfoCard
             }
             .padding(.top, 6)
@@ -382,6 +383,196 @@ struct SettingsView: View {
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    private var softwareUpdateCard: some View {
+        let upd = appState.updateState
+        let versionLine: String = {
+            let buildSuffix = AppUpdater.currentBuild.isEmpty ? "" : " (\(AppUpdater.currentBuild))"
+            let coreSuffix = appState.status.coreVersion.isEmpty ? "" : " · Mihomo \(appState.status.coreVersion)"
+            return "当前版本 v\(AppUpdater.currentVersion)\(buildSuffix) · \(AppUpdater.hostArchLabel)\(coreSuffix)"
+        }()
+        let downloadedExists = upd.downloadedDMGPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+
+        return WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
+                    FeatureIcon(
+                        symbol: upd.available != nil ? "arrow.down.circle.fill" : "checkmark.seal.fill",
+                        tone: upd.available != nil ? EgressTheme.accent : (upd.error != nil ? .orange : .green),
+                        size: 40
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("软件更新")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundStyle(EgressTheme.primaryText)
+                            if let avail = upd.available {
+                                StatusPill(
+                                    label: "发现新版本 v\(avail.versionName)",
+                                    symbol: "sparkles",
+                                    tone: EgressTheme.accent
+                                )
+                            } else if upd.upToDate {
+                                StatusPill(
+                                    label: "已是最新",
+                                    symbol: "checkmark.circle.fill",
+                                    tone: .green
+                                )
+                            } else if upd.error != nil {
+                                StatusPill(
+                                    label: "检查失败",
+                                    symbol: "exclamationmark.triangle",
+                                    tone: .orange
+                                )
+                            }
+                        }
+                        Text(versionLine)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    Button {
+                        Task { await appState.checkForUpdates(silent: false) }
+                    } label: {
+                        if upd.checking {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("检查中…")
+                            }
+                        } else {
+                            Text("检查更新")
+                        }
+                    }
+                    .primaryGlassButton()
+                    .disabled(upd.checking || upd.downloading)
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("启动时自动检查更新") {
+                    Toggle("启动时自动检查更新", isOn: Binding(
+                        get: { appState.autoCheckUpdates },
+                        set: { appState.autoCheckUpdates = $0 }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
+                }
+
+                if let avail = upd.available {
+                    Rectangle()
+                        .fill(EgressTheme.divider)
+                        .frame(height: 1)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(avail.assetName)
+                                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                .foregroundStyle(EgressTheme.primaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if avail.assetSizeBytes > 0 {
+                                Text(ByteCountFormatter.string(fromByteCount: avail.assetSizeBytes, countStyle: .file))
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(EgressTheme.secondaryText)
+                            }
+                            if avail.expectedSha256 != nil {
+                                StatusPill(
+                                    label: "SHA-256 校验",
+                                    symbol: "checkmark.shield",
+                                    tone: EgressTheme.teal
+                                )
+                            }
+                            Spacer(minLength: 4)
+                        }
+
+                        if !avail.releaseNotes.isEmpty {
+                            ScrollView(.vertical, showsIndicators: true) {
+                                ReleaseNotesView(markdown: avail.releaseNotes)
+                                    .padding(12)
+                            }
+                            .frame(maxHeight: 180)
+                            .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(EgressTheme.border, lineWidth: 1)
+                            }
+                        }
+
+                        if upd.downloading {
+                            HStack(spacing: 10) {
+                                ProgressView(value: upd.downloadProgress ?? 0)
+                                    .progressViewStyle(.linear)
+                                    .tint(EgressTheme.accent)
+                                Text("\(Int(((upd.downloadProgress ?? 0) * 100).rounded()))%")
+                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(EgressTheme.secondaryText)
+                                    .frame(width: 40, alignment: .trailing)
+                                Button("取消") {
+                                    appState.cancelUpdateDownload()
+                                }
+                                .secondaryGlassButton(destructive: true)
+                                .controlSize(.small)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            if downloadedExists {
+                                Button("打开安装包") {
+                                    appState.openDownloadedUpdate()
+                                }
+                                .primaryGlassButton()
+
+                                Button("在 Finder 中显示") {
+                                    appState.revealDownloadedUpdate()
+                                }
+                                .secondaryGlassButton()
+                            } else {
+                                Button(upd.downloading ? "正在下载…" : "下载更新") {
+                                    appState.downloadAvailableUpdate()
+                                }
+                                .primaryGlassButton()
+                                .disabled(upd.downloading)
+
+                                Button("浏览器下载") {
+                                    NSWorkspace.shared.open(avail.downloadUrl)
+                                }
+                                .secondaryGlassButton()
+                            }
+
+                            Button("发布页") {
+                                NSWorkspace.shared.open(avail.htmlUrl)
+                            }
+                            .secondaryGlassButton()
+
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+
+                if let err = upd.error, !err.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
     }
 
     private var runtimeInfoCard: some View {

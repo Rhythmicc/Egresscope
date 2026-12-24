@@ -271,6 +271,8 @@ struct MainWindowView: View {
         case .connections:
             let count = appState.activeConnectionCount
             return count > 0 ? "\(count)" : nil
+        case .settings:
+            return appState.updateState.available != nil ? "新" : nil
         default:
             return nil
         }

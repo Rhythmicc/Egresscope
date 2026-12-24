@@ -156,4 +156,90 @@ final class EgresscopeAppTests: XCTestCase {
         XCTAssertEqual(st.activeTotalNodeCount, 20)
         XCTAssertEqual(st.activeProfileSummaryTitle, "混合节点池 · 2 个订阅")
     }
+
+    func testAppUpdaterVersionComparisonAndNormalization() {
+        XCTAssertEqual(AppUpdater.normalizeVersion("app-v0.2.2"), "0.2.2")
+        XCTAssertEqual(AppUpdater.normalizeVersion("V0.2.1-beta.1"), "0.2.1")
+        XCTAssertEqual(AppUpdater.normalizeVersion("  0.2.0  "), "0.2.0")
+
+        XCTAssertTrue(AppUpdater.isNewerVersion(remote: "app-v0.2.2", current: "0.2.1"))
+        XCTAssertTrue(AppUpdater.isNewerVersion(remote: "0.2.10", current: "0.2.2"))
+        XCTAssertTrue(AppUpdater.isNewerVersion(remote: "1.0.0", current: "0.9.9"))
+        XCTAssertFalse(AppUpdater.isNewerVersion(remote: "app-v0.2.2", current: "0.2.2"))
+        XCTAssertFalse(AppUpdater.isNewerVersion(remote: "app-v0.2.1", current: "0.2.2"))
+    }
+
+    func testAppUpdaterSelectsArchitectureMatchedDMG() {
+        let assets: [GitHubAssetDTO] = [
+            GitHubAssetDTO(name: "Egresscope-v0.2.2-android-arm64-v8a.apk", size: 37_000_000, downloadUrl: "https://example.com/a.apk"),
+            GitHubAssetDTO(name: "Egresscope-v0.2.2-macos-universal.dmg", size: 60_000_000, downloadUrl: "https://example.com/u.dmg"),
+            GitHubAssetDTO(name: "Egresscope-v0.2.2-macos-arm64.dmg", size: 32_000_000, downloadUrl: "https://example.com/arm.dmg"),
+            GitHubAssetDTO(name: "SHA256SUMS.txt", size: 512, downloadUrl: "https://example.com/SHA256SUMS.txt"),
+        ]
+
+        let armPick = AppUpdater.selectMacOSAsset(assets: assets, preferArm64: true)
+        XCTAssertEqual(armPick?.name, "Egresscope-v0.2.2-macos-arm64.dmg")
+
+        let intelPick = AppUpdater.selectMacOSAsset(assets: assets, preferArm64: false)
+        XCTAssertEqual(intelPick?.name, "Egresscope-v0.2.2-macos-universal.dmg")
+
+        let armOnlyAssets = [
+            GitHubAssetDTO(name: "Egresscope-v0.2.2-macos-arm64.dmg", size: 32_000_000, downloadUrl: "https://example.com/arm.dmg"),
+        ]
+        XCTAssertNil(AppUpdater.selectMacOSAsset(assets: armOnlyAssets, preferArm64: false))
+        XCTAssertEqual(AppUpdater.selectMacOSAsset(assets: armOnlyAssets, preferArm64: true)?.name, "Egresscope-v0.2.2-macos-arm64.dmg")
+
+        let universalOnlyAssets = [
+            GitHubAssetDTO(name: "Egresscope-v0.2.2-macos-universal.dmg", size: 60_000_000, downloadUrl: "https://example.com/u.dmg"),
+        ]
+        XCTAssertEqual(AppUpdater.selectMacOSAsset(assets: universalOnlyAssets, preferArm64: true)?.name, "Egresscope-v0.2.2-macos-universal.dmg")
+    }
+
+    func testAppUpdaterSha256ParsingAndFileHashing() throws {
+        let validHex = "bf77d71b5b9d115c6476d69d991d48473684c531401228c869b5c1b23e936d20"
+        XCTAssertEqual(AppUpdater.extractSha256Hex(from: "sha256:\(validHex.uppercased())"), validHex)
+        XCTAssertNil(AppUpdater.extractSha256Hex(from: "sha256:not-a-valid-hash"))
+
+        let checksums = """
+        \(validHex)  Egresscope-v0.2.1-macos-arm64.dmg
+        157b4c6ac0954dba4a2547aca87ddd53feadfceab10f43b2ae607eb8b2c57ebd *Egresscope-v0.2.1-macos-universal.dmg
+        """
+        XCTAssertEqual(AppUpdater.parseSha256FromChecksums(checksums, assetName: "Egresscope-v0.2.1-macos-arm64.dmg"), validHex)
+        XCTAssertEqual(
+            AppUpdater.parseSha256FromChecksums(checksums, assetName: "Egresscope-v0.2.1-macos-universal.dmg"),
+            "157b4c6ac0954dba4a2547aca87ddd53feadfceab10f43b2ae607eb8b2c57ebd"
+        )
+        XCTAssertNil(AppUpdater.parseSha256FromChecksums(checksums, assetName: "missing.dmg"))
+
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("egresscope-sha-test-\(UUID().uuidString).bin")
+        try Data("egresscope".utf8).write(to: tempFile)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+        let hash = try AppUpdater.sha256Hex(ofFileAt: tempFile)
+        XCTAssertEqual(hash.count, 64)
+        XCTAssertEqual(hash, try AppUpdater.sha256Hex(ofFileAt: tempFile))
+    }
+
+    func testReleaseNotesParserHandlesMarkdownBlocks() {
+        let md = """
+        <!-- hidden comment -->
+        ## What's Changed
+        - Added **check for updates**
+          with SHA-256 verification
+        1. Fixed Docker scrolling
+        ---
+        ```bash
+        echo ok
+        ```
+        **Full Changelog**: https://example.com
+        """
+        let blocks = ReleaseNotesParser.parse(md)
+        XCTAssertEqual(blocks, [
+            .heading(level: 2, text: "What's Changed"),
+            .bullet(marker: "•", text: "Added **check for updates** with SHA-256 verification", indent: 0),
+            .bullet(marker: "1.", text: "Fixed Docker scrolling", indent: 0),
+            .divider,
+            .codeBlock("echo ok"),
+            .paragraph("**Full Changelog**: https://example.com"),
+        ])
+    }
 }

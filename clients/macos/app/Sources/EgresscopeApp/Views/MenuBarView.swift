@@ -34,6 +34,34 @@ struct MenuBarView: View {
             if let selector = appState.primarySelectorGroup {
                 quickSelectorSection(selector)
             }
+            if let available = appState.updateState.available {
+                Button {
+                    AppDockPolicy.apply(AppDockPolicy.showInDock)
+                    appState.selectedTab = .settings
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(EgressTheme.accent)
+                        Text("发现新版本 v\(available.versionName)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(EgressTheme.primaryText)
+                        Spacer()
+                        Text("查看")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EgressTheme.accentText)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(EgressTheme.accentText)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(EgressTheme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
             Rectangle()
                 .fill(EgressTheme.divider)
                 .frame(height: 1)
@@ -235,6 +263,18 @@ struct MenuBarView: View {
                 Text(appState.status.proxyRunning ? "停止代理" : "启动代理")
             }
             .secondaryGlassButton()
+
+            Button {
+                AppDockPolicy.apply(AppDockPolicy.showInDock)
+                appState.selectedTab = .settings
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+                Task { await appState.checkForUpdates(silent: false) }
+            } label: {
+                Image(systemName: "arrow.down.circle")
+            }
+            .secondaryGlassButton()
+            .help("检查更新")
 
             Button {
                 NSApplication.shared.terminate(nil)
