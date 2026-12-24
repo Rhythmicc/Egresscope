@@ -33,7 +33,7 @@ from .auth import LoginRateLimiter
 from .config import Settings
 from .database import connect as connect_database
 from .database import migrate as migrate_database
-from .health import HealthMonitor, evaluate_subscription_health
+from .health import HealthMonitor, evaluate_combo_health, evaluate_subscription_health
 from .mihomo import MihomoClient
 from .proxy_access import proxy_access, proxy_credentials
 from .g94 import (
@@ -62,6 +62,8 @@ from .geoip import (
 from .schemas import (
     AISettingsRequest,
     ChangePasswordRequest,
+    ComboRequest,
+    ComboUpdateRequest,
     CreateUserRequest,
     CustomRuleRequest,
     CustomRuleUpdateRequest,
@@ -71,6 +73,7 @@ from .schemas import (
     GitHubSyncRequest,
     LoginRequest,
     RuleMoveRequest,
+    RuleSetReorderRequest,
     RuleSetRequest,
     RuleSetUpdateRequest,
     SmartResetRequest,
@@ -1190,6 +1193,10 @@ class SubscriptionStore:
                 rows = connection.execute("SELECT subscriptions.*, users.username owner_name FROM subscriptions JOIN users ON users.id = subscriptions.owner_id WHERE owner_id = ? ORDER BY created_at", (user["id"],)).fetchall()
         items = [self._public(row) for row in rows]
         gateway_name = next((item["name"] for item in items if item["gatewayEnabled"]), None)
+        if gateway_name is None:
+            active_combo = combos.gateway_combo()
+            if active_combo is not None:
+                gateway_name = f"组合 · {active_combo['name']}"
         return {"subscriptions": items, "summary": {"count": len(items), "nodes": sum(item["nodeCount"] for item in items), "healthy": sum(not item["lastError"] and bool(item["fetchedAt"]) for item in items), "gateway": gateway_name}}
 
     def get(self, subscription_id: str, user: dict[str, Any]) -> dict[str, Any]:
@@ -1256,6 +1263,7 @@ class SubscriptionStore:
             raise ValueError("请先成功刷新订阅，再设为网关节点源")
         with _db() as connection:
             connection.execute("UPDATE subscriptions SET gateway_enabled = 0")
+            connection.execute("UPDATE rotation_combos SET gateway_enabled = 0")
             connection.execute("UPDATE subscriptions SET gateway_enabled = 1, enabled = 1, updated_at = ? WHERE id = ?", (int(time.time()), subscription_id))
 
     def gateway_id(self) -> str | None:
@@ -1442,9 +1450,16 @@ class SubscriptionStore:
         has_g94 = bool(g94_raw["enabled"] or g94_raw["mantleNodes"])
         with _db() as connection:
             row = connection.execute("SELECT payload_json,name FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1").fetchone()
-        if not row or not row["payload_json"]:
-            return config
-        config = _overlay_subscription_nodes(config, json.loads(row["payload_json"]))
+        if row and row["payload_json"]:
+            nodes = json.loads(row["payload_json"])
+        else:
+            active_combo = combos.gateway_combo()
+            if active_combo is None:
+                return config
+            nodes, _ = combos.resolve_nodes(str(active_combo["id"]))
+            if not nodes:
+                return config
+        config = _overlay_subscription_nodes(config, nodes)
         if has_g94:
             config = inject_g94_direct_rules(
                 config,
@@ -1455,7 +1470,516 @@ class SubscriptionStore:
         return config
 
 
+_LEADING_FLAG_RE = re.compile(r"^([\U0001F1E6-\U0001F1FF]{2})\s*")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _sanitize_combo_node_name(value: str) -> str:
+    cleaned = _CONTROL_CHAR_RE.sub(" ", value).strip()
+    if len(cleaned) > MAX_NODE_NAME_LENGTH:
+        cleaned = cleaned[:MAX_NODE_NAME_LENGTH].rstrip()
+    return cleaned or "Node"
+
+
+def _format_prefixed_node_name(provider: str, original: str) -> str:
+    stripped = original.lstrip()
+    match = _LEADING_FLAG_RE.match(stripped)
+    if match:
+        flag = match.group(1)
+        rest = stripped[match.end():].strip()
+        if rest:
+            return _sanitize_combo_node_name(f"{flag} [{provider}] {rest}")
+        return _sanitize_combo_node_name(f"{flag} [{provider}]")
+    return _sanitize_combo_node_name(f"[{provider}] {stripped}")
+
+
+class ComboStore:
+    """Composite subscription store merging multiple subscriptions into one unified node pool."""
+
+    def __init__(self, database: Any = None) -> None:
+        self._database = database or _db
+
+    def _row(self, combo_id: str) -> sqlite3.Row | None:
+        with self._database() as connection:
+            return connection.execute(
+                """
+                SELECT rotation_combos.*, COALESCE(users.username, '') AS owner_name
+                FROM rotation_combos
+                LEFT JOIN users ON users.id = rotation_combos.owner_id
+                WHERE rotation_combos.id = ?
+                """,
+                (combo_id,),
+            ).fetchone()
+
+    @staticmethod
+    def _authorize(row: sqlite3.Row | None, user: dict[str, Any]) -> sqlite3.Row:
+        if row is None:
+            raise KeyError("combo")
+        if user["role"] != "admin" and int(row["owner_id"]) != int(user["id"]):
+            raise KeyError("combo")
+        return row
+
+    @staticmethod
+    def _parse_state(raw: str | None) -> dict[str, Any]:
+        try:
+            parsed = json.loads(raw or "{}")
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    @staticmethod
+    def _parse_sub_ids(raw: str | None) -> list[str]:
+        try:
+            parsed = json.loads(raw or "[]")
+            if not isinstance(parsed, list):
+                return []
+            return list(dict.fromkeys(str(item).strip() for item in parsed if str(item).strip()))
+        except (TypeError, ValueError):
+            return []
+
+    def _validate_member_subscriptions(self, user: dict[str, Any], subscription_ids: list[str]) -> list[str]:
+        unique_ids = list(dict.fromkeys(str(item).strip() for item in subscription_ids if str(item).strip()))
+        if not unique_ids:
+            raise ValueError("组合至少需要选择一个订阅")
+        placeholders = ",".join("?" for _ in unique_ids)
+        with self._database() as connection:
+            rows = connection.execute(
+                f"SELECT id, owner_id FROM subscriptions WHERE id IN ({placeholders})",
+                unique_ids,
+            ).fetchall()
+        by_id = {str(row["id"]): int(row["owner_id"]) for row in rows}
+        for sub_id in unique_ids:
+            if sub_id not in by_id:
+                raise ValueError(f"订阅不存在：{sub_id}")
+            if user["role"] != "admin" and by_id[sub_id] != int(user["id"]):
+                raise ValueError("不能将其他用户的订阅加入个人组合")
+        return unique_ids
+
+    def _ensure_delivery_token(self, row: sqlite3.Row) -> str:
+        token = str(row["delivery_token"] or "").strip()
+        if token:
+            return token
+        token = secrets.token_urlsafe(24)
+        with self._database() as connection:
+            connection.execute(
+                "UPDATE rotation_combos SET delivery_token = ?, updated_at = ? WHERE id = ?",
+                (token, int(time.time()), str(row["id"])),
+            )
+        return token
+
+    def pool(self, combo_id: str) -> list[dict[str, Any]]:
+        row = self._row(combo_id)
+        if row is None:
+            raise KeyError(combo_id)
+        owner_id = int(row["owner_id"] or 0)
+        sub_ids = self._parse_sub_ids(row["subscription_ids"])
+        if not sub_ids:
+            return []
+        merged: list[dict[str, Any]] = []
+        with self._database() as connection:
+            for sub_id in sub_ids:
+                if owner_id == 0:
+                    sub = connection.execute(
+                        "SELECT id, name, payload_json FROM subscriptions WHERE id = ?",
+                        (sub_id,),
+                    ).fetchone()
+                else:
+                    sub = connection.execute(
+                        "SELECT id, name, payload_json FROM subscriptions WHERE id = ? AND owner_id = ?",
+                        (sub_id, owner_id),
+                    ).fetchone()
+                if not sub or not sub["payload_json"]:
+                    continue
+                try:
+                    nodes = json.loads(sub["payload_json"])
+                except (TypeError, ValueError):
+                    continue
+                sub_name = str(sub["name"] or sub_id[:6]).strip()
+                for idx, node in enumerate(nodes):
+                    if not isinstance(node, dict):
+                        continue
+                    name = str(node.get("name") or "").strip()
+                    if not name:
+                        continue
+                    merged.append(
+                        {
+                            **node,
+                            "_subscriptionId": sub_id,
+                            "_providerName": sub_name,
+                            "_nodeKey": f"{sub_id}::{idx}::{name}",
+                        }
+                    )
+        return merged
+
+    def resolve_nodes(
+        self,
+        combo_id: str,
+        *,
+        reserved_names: set[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+        row = self._row(combo_id)
+        if row is None:
+            raise KeyError(combo_id)
+        state = self._parse_state(row["state_json"])
+        prefix_mode = str(state.get("prefixMode") or "provider")
+        if prefix_mode not in {"provider", "auto"}:
+            prefix_mode = "provider"
+        pool_nodes = self.pool(combo_id)
+        if not pool_nodes:
+            return [], {}
+
+        # Disambiguate provider names if two member subscriptions share the same display name.
+        sub_order: list[str] = []
+        raw_provider_names: dict[str, str] = {}
+        for item in pool_nodes:
+            sid = str(item["_subscriptionId"])
+            if sid not in raw_provider_names:
+                sub_order.append(sid)
+                raw_provider_names[sid] = str(item["_providerName"] or sid[:6])
+        name_counts: dict[str, int] = defaultdict(int)
+        for name in raw_provider_names.values():
+            name_counts[name] += 1
+        provider_labels = {
+            sid: (raw_provider_names[sid] if name_counts[raw_provider_names[sid]] == 1 else f"{raw_provider_names[sid]}·{sid[:6]}")
+            for sid in sub_order
+        }
+
+        reserved = set(reserved_names or ())
+        reserved.update({DELIVERY_MAIN_POLICY, DELIVERY_MANUAL_POLICY, DELIVERY_DIRECT_POLICY, DELIVERY_REJECT_POLICY, DELIVERY_CLEAN_POLICY, DELIVERY_FINAL_POLICY})
+        reserved.update(DELIVERY_SERVICE_POLICIES)
+
+        raw_name_totals: dict[str, int] = defaultdict(int)
+        for item in pool_nodes:
+            raw_name_totals[str(item["name"]).strip()] += 1
+
+        used_names: set[str] = set(reserved)
+        resolved: list[dict[str, Any]] = []
+        by_sub: dict[str, list[str]] = defaultdict(list)
+
+        for item in pool_nodes:
+            sid = str(item["_subscriptionId"])
+            provider = provider_labels[sid]
+            orig_name = _sanitize_combo_node_name(str(item["name"]))
+            if prefix_mode == "provider":
+                candidate = _format_prefixed_node_name(provider, orig_name)
+            else:
+                if raw_name_totals[orig_name] > 1 or orig_name in reserved:
+                    candidate = _format_prefixed_node_name(provider, orig_name)
+                else:
+                    candidate = orig_name
+            final_name = candidate
+            suffix = 2
+            while final_name in used_names:
+                tail = f" #{suffix}"
+                base = candidate[: max(1, MAX_NODE_NAME_LENGTH - len(tail))].rstrip()
+                final_name = f"{base}{tail}"
+                suffix += 1
+            used_names.add(final_name)
+            clean_node = {k: v for k, v in item.items() if not k.startswith("_")}
+            clean_node["name"] = final_name
+            resolved.append(clean_node)
+            by_sub[sid].append(final_name)
+
+        return resolved, dict(by_sub)
+
+    def pool_summary(self, combo_id: str) -> dict[str, Any]:
+        row = self._row(combo_id)
+        if row is None:
+            raise KeyError(combo_id)
+        owner_id = int(row["owner_id"] or 0)
+        sub_ids = self._parse_sub_ids(row["subscription_ids"])
+        members: list[dict[str, Any]] = []
+        with self._database() as connection:
+            for sub_id in sub_ids:
+                if owner_id == 0:
+                    sub = connection.execute(
+                        "SELECT id, name, node_count, last_error, fetched_at FROM subscriptions WHERE id = ?",
+                        (sub_id,),
+                    ).fetchone()
+                else:
+                    sub = connection.execute(
+                        "SELECT id, name, node_count, last_error, fetched_at FROM subscriptions WHERE id = ? AND owner_id = ?",
+                        (sub_id, owner_id),
+                    ).fetchone()
+                if sub is None:
+                    members.append({"id": sub_id, "name": sub_id[:8], "nodeCount": 0, "missing": True, "lastError": "订阅已删除"})
+                else:
+                    members.append(
+                        {
+                            "id": str(sub["id"]),
+                            "name": str(sub["name"]),
+                            "nodeCount": int(sub["node_count"] or 0),
+                            "missing": False,
+                            "lastError": sub["last_error"],
+                            "fetchedAt": sub["fetched_at"],
+                        }
+                    )
+        resolved_nodes, _ = self.resolve_nodes(combo_id)
+        regions = _delivery_regions(resolved_nodes)
+        countries = [
+            {"country": region, "flag": REGION_EMOJIS.get(region, "🌐"), "count": len(names)}
+            for region, names in regions
+        ]
+        return {
+            "nodeCount": len(resolved_nodes),
+            "subscriptionCount": sum(1 for m in members if not m["missing"]),
+            "countries": countries,
+            "members": members,
+        }
+
+    def _public(self, row: sqlite3.Row) -> dict[str, Any]:
+        combo_id = str(row["id"])
+        state = self._parse_state(row["state_json"])
+        prefix_mode = str(state.get("prefixMode") or "provider")
+        if prefix_mode not in {"provider", "auto"}:
+            prefix_mode = "provider"
+        token = self._ensure_delivery_token(row)
+        sub_ids = self._parse_sub_ids(row["subscription_ids"])
+        pool_info = self.pool_summary(combo_id)
+        return {
+            "id": combo_id,
+            "ownerId": int(row["owner_id"] or 0),
+            "owner": str(row["owner_name"] or ""),
+            "name": str(row["name"]),
+            "subscriptionIds": sub_ids,
+            "prefixMode": prefix_mode,
+            "enabled": bool(row["enabled"]),
+            "gatewayEnabled": bool(row["gateway_enabled"]),
+            "lastError": str(row["last_error"] or "") or None,
+            "pool": pool_info,
+            "createdAt": int(row["created_at"] or 0),
+            "updatedAt": int(row["updated_at"] or 0),
+            "deliveryPaths": {
+                "clash": f"/sub/combo/{token}/clash.yaml",
+                "surge": f"/sub/combo/{token}/surge.conf",
+            },
+        }
+
+    def list(self, user: dict[str, Any]) -> list[dict[str, Any]]:
+        with self._database() as connection:
+            if user["role"] == "admin":
+                rows = connection.execute(
+                    """
+                    SELECT rotation_combos.*, COALESCE(users.username, '') AS owner_name
+                    FROM rotation_combos
+                    LEFT JOIN users ON users.id = rotation_combos.owner_id
+                    ORDER BY rotation_combos.gateway_enabled DESC, rotation_combos.created_at
+                    """
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT rotation_combos.*, COALESCE(users.username, '') AS owner_name
+                    FROM rotation_combos
+                    LEFT JOIN users ON users.id = rotation_combos.owner_id
+                    WHERE rotation_combos.owner_id = ?
+                    ORDER BY rotation_combos.created_at
+                    """,
+                    (user["id"],),
+                ).fetchall()
+        return [self._public(row) for row in rows]
+
+    def get(self, combo_id: str, user: dict[str, Any]) -> dict[str, Any]:
+        return self._public(self._authorize(self._row(combo_id), user))
+
+    def create(self, user: dict[str, Any], name: str, subscription_ids: list[str], prefix_mode: str = "provider") -> dict[str, Any]:
+        valid_ids = self._validate_member_subscriptions(user, subscription_ids)
+        combo_id = secrets.token_hex(8)
+        now = int(time.time())
+        owner_id = 0 if user["role"] == "admin" else int(user["id"])
+        # Keep owner_id = 0 when admin creates a cross-user combo, or admin's id if all belong to admin
+        if user["role"] == "admin":
+            with self._database() as connection:
+                placeholders = ",".join("?" for _ in valid_ids)
+                owners = {
+                    int(r["owner_id"])
+                    for r in connection.execute(
+                        f"SELECT owner_id FROM subscriptions WHERE id IN ({placeholders})",
+                        valid_ids,
+                    ).fetchall()
+                }
+            owner_id = int(user["id"]) if owners == {int(user["id"])} else 0
+        state = {"prefixMode": prefix_mode if prefix_mode in {"provider", "auto"} else "provider"}
+        token = secrets.token_urlsafe(24)
+        with self._database() as connection:
+            connection.execute(
+                """
+                INSERT INTO rotation_combos(
+                    id, name, subscription_ids, strategy, rotate_interval_seconds,
+                    cross_region_interval_seconds, enabled, gateway_enabled,
+                    rotation_prefs, state_json, last_error, owner_id, delivery_token,
+                    created_at, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    combo_id,
+                    name.strip(),
+                    json.dumps(valid_ids, separators=(",", ":")),
+                    "smart",
+                    0,
+                    0,
+                    1,
+                    0,
+                    "[]",
+                    json.dumps(state, separators=(",", ":")),
+                    "",
+                    owner_id,
+                    token,
+                    now,
+                    now,
+                ),
+            )
+        return self.get(combo_id, user)
+
+    def update(self, combo_id: str, user: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+        row = self._authorize(self._row(combo_id), user)
+        assignments: list[str] = []
+        values: list[Any] = []
+        if "name" in updates and updates["name"] is not None:
+            assignments.append("name = ?")
+            values.append(str(updates["name"]).strip())
+        if "subscriptionIds" in updates and updates["subscriptionIds"] is not None:
+            valid_ids = self._validate_member_subscriptions(user, list(updates["subscriptionIds"]))
+            assignments.append("subscription_ids = ?")
+            values.append(json.dumps(valid_ids, separators=(",", ":")))
+            if user["role"] == "admin":
+                with self._database() as connection:
+                    placeholders = ",".join("?" for _ in valid_ids)
+                    owners = {
+                        int(r["owner_id"])
+                        for r in connection.execute(
+                            f"SELECT owner_id FROM subscriptions WHERE id IN ({placeholders})",
+                            valid_ids,
+                        ).fetchall()
+                    }
+                if len(owners) > 1 or (owners and owners != {int(row["owner_id"] or 0)}):
+                    assignments.append("owner_id = ?")
+                    values.append(0)
+        if "prefixMode" in updates and updates["prefixMode"] is not None:
+            state = self._parse_state(row["state_json"])
+            state["prefixMode"] = str(updates["prefixMode"])
+            assignments.append("state_json = ?")
+            values.append(json.dumps(state, separators=(",", ":")))
+        if assignments:
+            assignments.extend(("last_error = ''", "updated_at = ?"))
+            values.extend((int(time.time()), combo_id))
+            with self._database() as connection:
+                connection.execute(f"UPDATE rotation_combos SET {', '.join(assignments)} WHERE id = ?", values)
+        return self.get(combo_id, user)
+
+    def delete(self, combo_id: str, user: dict[str, Any]) -> bool:
+        row = self._authorize(self._row(combo_id), user)
+        was_gateway = bool(row["gateway_enabled"])
+        with self._database() as connection:
+            connection.execute("DELETE FROM rotation_combos WHERE id = ?", (combo_id,))
+        return was_gateway
+
+    def rotate_token(self, combo_id: str, user: dict[str, Any]) -> dict[str, Any]:
+        self._authorize(self._row(combo_id), user)
+        with self._database() as connection:
+            connection.execute(
+                "UPDATE rotation_combos SET delivery_token = ?, updated_at = ? WHERE id = ?",
+                (secrets.token_urlsafe(24), int(time.time()), combo_id),
+            )
+        return self.get(combo_id, user)
+
+    def activate(self, combo_id: str) -> None:
+        row = self._row(combo_id)
+        if row is None:
+            raise KeyError(combo_id)
+        nodes, _ = self.resolve_nodes(combo_id)
+        if not nodes:
+            raise ValueError("组合节点池为空，请先刷新成员订阅")
+        now = int(time.time())
+        with self._database() as connection:
+            connection.execute("UPDATE subscriptions SET gateway_enabled = 0")
+            connection.execute("UPDATE rotation_combos SET gateway_enabled = 0")
+            connection.execute(
+                "UPDATE rotation_combos SET gateway_enabled = 1, enabled = 1, last_error = '', updated_at = ? WHERE id = ?",
+                (now, combo_id),
+            )
+
+    def deactivate(self, combo_id: str) -> None:
+        with self._database() as connection:
+            result = connection.execute(
+                "UPDATE rotation_combos SET gateway_enabled = 0, updated_at = ? WHERE id = ?",
+                (int(time.time()), combo_id),
+            )
+        if result.rowcount != 1:
+            raise KeyError(combo_id)
+
+    def gateway_combo(self) -> sqlite3.Row | None:
+        with self._database() as connection:
+            return connection.execute(
+                "SELECT * FROM rotation_combos WHERE gateway_enabled = 1 LIMIT 1"
+            ).fetchone()
+
+    def gateway_id(self) -> str | None:
+        row = self.gateway_combo()
+        return str(row["id"]) if row else None
+
+    def contains_in_gateway(self, subscription_id: str) -> bool:
+        row = self.gateway_combo()
+        if row is None:
+            return False
+        return str(subscription_id) in self._parse_sub_ids(row["subscription_ids"])
+
+    def prune_subscription(self, subscription_id: str) -> bool:
+        """Remove a deleted subscription from all combos. Returns True if active gateway combo changed."""
+        target = str(subscription_id)
+        affected_gateway = False
+        now = int(time.time())
+        with self._database() as connection:
+            rows = connection.execute("SELECT id, subscription_ids, gateway_enabled FROM rotation_combos").fetchall()
+            for row in rows:
+                sub_ids = self._parse_sub_ids(row["subscription_ids"])
+                if target not in sub_ids:
+                    continue
+                remaining = [sid for sid in sub_ids if sid != target]
+                disable_gw = bool(row["gateway_enabled"]) and not remaining
+                if row["gateway_enabled"]:
+                    affected_gateway = True
+                connection.execute(
+                    "UPDATE rotation_combos SET subscription_ids = ?, gateway_enabled = ?, updated_at = ? WHERE id = ?",
+                    (
+                        json.dumps(remaining, separators=(",", ":")),
+                        0 if disable_gw else int(row["gateway_enabled"]),
+                        now,
+                        str(row["id"]),
+                    ),
+                )
+        if affected_gateway:
+            active = self.gateway_combo()
+            if active is not None:
+                nodes, _ = self.resolve_nodes(str(active["id"]))
+                if not nodes:
+                    with self._database() as connection:
+                        connection.execute(
+                            "UPDATE rotation_combos SET gateway_enabled = 0, updated_at = ? WHERE id = ?",
+                            (now, str(active["id"])),
+                        )
+        return affected_gateway
+
+    def delivery(self, token: str, client: str, managed_url: str | None = None) -> str:
+        with self._database() as connection:
+            row = connection.execute(
+                "SELECT id, name FROM rotation_combos WHERE delivery_token = ?",
+                (token,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(token)
+        nodes, _ = self.resolve_nodes(str(row["id"]))
+        if not nodes:
+            raise ValueError("组合节点池为空")
+        if client == "clash":
+            return _clash_delivery(str(row["name"]), nodes)
+        if client == "surge":
+            return _surge_delivery(str(row["name"]), nodes, managed_url)
+        raise KeyError(client)
+
+
 subscriptions = SubscriptionStore()
+combos = ComboStore()
 g94_store = G94Store(_db)
 g94_supervisor = G94Supervisor(
     g94_store,
@@ -1748,6 +2272,41 @@ class RuleWorkspace:
             self._touch(workspace)
             self._save(workspace)
         return target
+
+    @_serialized_rule_operation
+    def reorder_rule_sets(self, ordered_ids: list[str]) -> list[str]:
+        workspace = self._load()
+        assert workspace is not None
+        existing = workspace.get("ruleSets") or []
+        by_id = {str(item.get("id")): item for item in existing}
+        if len(ordered_ids) != len(existing) or set(ordered_ids) != set(by_id.keys()):
+            raise ValueError("规则集排序列表与当前规则集不匹配")
+        current_order = [str(item.get("id")) for item in existing]
+        if ordered_ids != current_order:
+            workspace["ruleSets"] = [by_id[rule_set_id] for rule_set_id in ordered_ids]
+            self._touch(workspace)
+            self._save(workspace)
+        return ordered_ids
+
+    @_serialized_rule_operation
+    def move_custom_rule(self, rule_id: str, direction: str) -> int:
+        workspace = self._load()
+        assert workspace is not None
+        rules = workspace.get("customRules") or []
+        index = next((i for i, item in enumerate(rules) if item.get("id") == rule_id), -1)
+        if index < 0:
+            raise KeyError(rule_id)
+        placement = str(rules[index].get("placement") or "before")
+        same_indices = [i for i, item in enumerate(rules) if str(item.get("placement") or "before") == placement]
+        pos = same_indices.index(index)
+        target_pos = pos - 1 if direction == "up" else pos + 1
+        target_pos = max(0, min(target_pos, len(same_indices) - 1))
+        target_index = same_indices[target_pos]
+        if target_index != index:
+            rules[index], rules[target_index] = rules[target_index], rules[index]
+            self._touch(workspace)
+            self._save(workspace)
+        return target_pos
 
     @_serialized_rule_operation
     def add_custom_rule(self, content: str, placement: str, note: str) -> dict[str, Any]:
@@ -3536,17 +4095,22 @@ async def _subscription_refresh_loop() -> None:
         for subscription_id in await asyncio.to_thread(subscriptions.due):
             try:
                 item = await subscriptions.refresh(subscription_id)
-                if item["gatewayEnabled"]:
+                if item["gatewayEnabled"] or await asyncio.to_thread(combos.contains_in_gateway, subscription_id):
                     await rule_workspace.apply()
             except Exception:
                 logger.exception("scheduled subscription refresh failed", extra={"subscription_id": subscription_id})
 
 
 def _active_subscription_ids() -> set[str]:
-    """当前在 mihomo 中生效的订阅 id 集合。"""
+    """当前在 mihomo 中生效的订阅 id 集合（单订阅或活动组合的成员订阅）。"""
     with _db() as connection:
         row = connection.execute("SELECT id FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1").fetchone()
-    return {str(row["id"])} if row else set()
+    if row is not None:
+        return {str(row["id"])}
+    active_combo = combos.gateway_combo()
+    if active_combo is not None:
+        return set(ComboStore._parse_sub_ids(active_combo["subscription_ids"]))
+    return set()
 
 
 def _check_db_health() -> bool:
@@ -3564,14 +4128,18 @@ def _active_subscription_node_map() -> tuple[str | None, str | None, dict[str, l
         row = connection.execute(
             "SELECT id, name, payload_json FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1"
         ).fetchone()
-    if row is None:
-        return None, None, {}
-    try:
-        nodes = json.loads(row["payload_json"] or "[]")
-    except (TypeError, ValueError):
-        nodes = []
-    names = [str(node["name"]) for node in nodes if isinstance(node, dict) and node.get("name")]
-    return str(row["name"]), "subscription", {str(row["id"]): names}
+    if row is not None:
+        try:
+            nodes = json.loads(row["payload_json"] or "[]")
+        except (TypeError, ValueError):
+            nodes = []
+        names = [str(node["name"]) for node in nodes if isinstance(node, dict) and node.get("name")]
+        return str(row["name"]), "subscription", {str(row["id"]): names}
+    active_combo = combos.gateway_combo()
+    if active_combo is not None:
+        _, by_sub = combos.resolve_nodes(str(active_combo["id"]))
+        return f"组合 · {active_combo['name']}", "combo", by_sub
+    return None, None, {}
 
 
 health_monitor = HealthMonitor(
@@ -4279,8 +4847,10 @@ async def update_subscription(subscription_id: str, request: SubscriptionUpdateR
 async def delete_subscription(subscription_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, bool]:
     try:
         was_gateway = await asyncio.to_thread(subscriptions.delete, subscription_id, user)
-        if was_gateway:
+        affected_combo = await asyncio.to_thread(combos.prune_subscription, subscription_id)
+        if was_gateway or affected_combo:
             await rule_workspace.apply()
+            asyncio.create_task(health_monitor.probe_after_source_change())
         return {"ok": True}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="订阅不存在或无权访问") from exc
@@ -4292,7 +4862,7 @@ async def delete_subscription(subscription_id: str, user: dict[str, Any] = Depen
 async def refresh_subscription(subscription_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
     try:
         item = await subscriptions.refresh(subscription_id, user)
-        if item["gatewayEnabled"]:
+        if item["gatewayEnabled"] or await asyncio.to_thread(combos.contains_in_gateway, subscription_id):
             await rule_workspace.apply()
             asyncio.create_task(health_monitor.probe_after_source_change())
         return {"subscription": item}
@@ -4370,7 +4940,8 @@ async def update_subscription_filter(
             filter_config,
             request.source,
         )
-        if item["gatewayEnabled"]:
+        in_gateway = item["gatewayEnabled"] or await asyncio.to_thread(combos.contains_in_gateway, subscription_id)
+        if in_gateway:
             try:
                 await rule_workspace.apply()
             except Exception:
@@ -4441,7 +5012,8 @@ async def rotate_subscription_token(subscription_id: str, user: dict[str, Any] =
 
 @app.post("/api/subscriptions/{subscription_id}/activate")
 async def activate_subscription(subscription_id: str, admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
-    previous = await asyncio.to_thread(subscriptions.gateway_id)
+    previous_sub = await asyncio.to_thread(subscriptions.gateway_id)
+    previous_combo = await asyncio.to_thread(combos.gateway_id)
     try:
         await asyncio.to_thread(subscriptions.activate, subscription_id)
         result = await rule_workspace.apply()
@@ -4452,9 +5024,11 @@ async def activate_subscription(subscription_id: str, admin: dict[str, Any] = De
         raise HTTPException(status_code=404, detail="订阅不存在") from exc
     except (ValueError, httpx.HTTPError) as exc:
         try:
-            if previous and previous != subscription_id:
-                await asyncio.to_thread(subscriptions.activate, previous)
-            elif previous != subscription_id:
+            if previous_sub and previous_sub != subscription_id:
+                await asyncio.to_thread(subscriptions.activate, previous_sub)
+            elif previous_combo:
+                await asyncio.to_thread(combos.activate, previous_combo)
+            elif previous_sub != subscription_id:
                 await asyncio.to_thread(subscriptions.deactivate, subscription_id)
             await rule_workspace.apply(restoring=True)
         except Exception:
@@ -4512,6 +5086,220 @@ async def surge_subscription_delivery(token: str, request: Request) -> PlainText
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="订阅不存在、尚未刷新或已停用") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/combos")
+async def combo_list(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    items = await asyncio.to_thread(combos.list, user)
+    probes = health_monitor.all_subscription_probes()
+    for item in items:
+        item["health"] = evaluate_combo_health(
+            item,
+            probes,
+            active_in_gateway=bool(item.get("gatewayEnabled")),
+        )
+    return {"combos": items}
+
+
+@app.post("/api/combos", status_code=201)
+async def create_combo(request: ComboRequest, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    try:
+        item = await asyncio.to_thread(combos.create, user, request.name, request.subscriptionIds, request.prefixMode)
+        probes = health_monitor.all_subscription_probes()
+        item["health"] = evaluate_combo_health(item, probes, active_in_gateway=bool(item.get("gatewayEnabled")))
+        await asyncio.to_thread(_record_audit, user["id"], "create", "combo", item["id"])
+        return {"combo": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.patch("/api/combos/{combo_id}")
+async def update_combo(combo_id: str, request: ComboUpdateRequest, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    try:
+        previous = await asyncio.to_thread(combos.get, combo_id, user)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或无权访问") from exc
+    updates = request.model_dump(exclude_none=True)
+    try:
+        item = await asyncio.to_thread(combos.update, combo_id, user, updates)
+        if item["gatewayEnabled"]:
+            try:
+                await rule_workspace.apply()
+                asyncio.create_task(health_monitor.probe_after_source_change())
+            except Exception:
+                await asyncio.to_thread(
+                    combos.update,
+                    combo_id,
+                    user,
+                    {
+                        "name": previous["name"],
+                        "subscriptionIds": previous["subscriptionIds"],
+                        "prefixMode": previous["prefixMode"],
+                    },
+                )
+                raise
+        probes = health_monitor.all_subscription_probes()
+        item["health"] = evaluate_combo_health(item, probes, active_in_gateway=bool(item.get("gatewayEnabled")))
+        await asyncio.to_thread(_record_audit, user["id"], "update", "combo", combo_id)
+        return {"combo": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="组合修改已回滚，因为 mihomo 拒绝了新节点配置") from exc
+
+
+@app.delete("/api/combos/{combo_id}")
+async def delete_combo(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, bool]:
+    try:
+        was_gateway = await asyncio.to_thread(combos.delete, combo_id, user)
+        if was_gateway:
+            await rule_workspace.apply()
+            asyncio.create_task(health_monitor.probe_after_source_change())
+        await asyncio.to_thread(_record_audit, user["id"], "delete", "combo", combo_id)
+        return {"ok": True}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或无权访问") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="组合已删除，但网关恢复基础节点配置失败") from exc
+
+
+@app.post("/api/combos/{combo_id}/rotate-token")
+async def rotate_combo_token(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    try:
+        item = await asyncio.to_thread(combos.rotate_token, combo_id, user)
+        probes = health_monitor.all_subscription_probes()
+        item["health"] = evaluate_combo_health(item, probes, active_in_gateway=bool(item.get("gatewayEnabled")))
+        return {"combo": item}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或无权访问") from exc
+
+
+@app.post("/api/combos/{combo_id}/activate")
+async def activate_combo(combo_id: str, admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    previous_sub = await asyncio.to_thread(subscriptions.gateway_id)
+    previous_combo = await asyncio.to_thread(combos.gateway_id)
+    try:
+        await asyncio.to_thread(combos.activate, combo_id)
+        result = await rule_workspace.apply()
+        asyncio.create_task(health_monitor.probe_after_source_change())
+        await asyncio.to_thread(_record_audit, admin["id"], "activate", "combo", combo_id)
+        return {"ok": True, "gatewayCombo": combo_id, "revision": result["revision"]}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在") from exc
+    except (ValueError, httpx.HTTPError) as exc:
+        try:
+            if previous_combo and previous_combo != combo_id:
+                await asyncio.to_thread(combos.activate, previous_combo)
+            elif previous_sub:
+                await asyncio.to_thread(subscriptions.activate, previous_sub)
+            elif previous_combo != combo_id:
+                await asyncio.to_thread(combos.deactivate, combo_id)
+            await rule_workspace.apply(restoring=True)
+        except Exception:
+            logger.exception("failed to restore gateway source after combo activation error")
+        status = 422 if isinstance(exc, ValueError) else 502
+        detail = str(exc) if isinstance(exc, ValueError) else "mihomo 拒绝了组合节点配置，原网关配置保持不变"
+        raise HTTPException(status_code=status, detail=detail) from exc
+
+
+@app.post("/api/combos/{combo_id}/deactivate")
+async def deactivate_combo(combo_id: str, admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    previous_combo = await asyncio.to_thread(combos.gateway_id)
+    try:
+        await asyncio.to_thread(combos.deactivate, combo_id)
+        result = await rule_workspace.apply()
+        asyncio.create_task(health_monitor.probe_after_source_change())
+        await asyncio.to_thread(_record_audit, admin["id"], "deactivate", "combo", combo_id)
+        return {"ok": True, "revision": result["revision"]}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在") from exc
+    except (ValueError, httpx.HTTPError) as exc:
+        try:
+            if previous_combo:
+                await asyncio.to_thread(combos.activate, previous_combo)
+                await rule_workspace.apply(restoring=True)
+        except Exception:
+            logger.exception("failed to restore gateway combo after deactivation error")
+        status = 422 if isinstance(exc, ValueError) else 502
+        detail = str(exc) if isinstance(exc, ValueError) else "网关恢复基础节点配置失败"
+        raise HTTPException(status_code=status, detail=detail) from exc
+
+
+@app.post("/api/combos/{combo_id}/refresh")
+async def refresh_combo(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    try:
+        combo_item = await asyncio.to_thread(combos.get, combo_id, user)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或无权访问") from exc
+    refreshed = 0
+    skipped = 0
+    errors: list[str] = []
+    for sub_id in combo_item["subscriptionIds"]:
+        try:
+            sub = await asyncio.to_thread(subscriptions.get, sub_id, user)
+        except KeyError:
+            skipped += 1
+            continue
+        if not sub["enabled"] or not sub["urlRepeatable"]:
+            skipped += 1
+            continue
+        try:
+            await subscriptions.refresh(sub_id, user)
+            refreshed += 1
+        except Exception as exc:
+            errors.append(f"{sub['name']}: {exc}")
+    updated = await asyncio.to_thread(combos.get, combo_id, user)
+    if refreshed > 0 and updated["gatewayEnabled"]:
+        await rule_workspace.apply()
+        asyncio.create_task(health_monitor.probe_after_source_change())
+    probes = health_monitor.all_subscription_probes()
+    updated["health"] = evaluate_combo_health(updated, probes, active_in_gateway=bool(updated.get("gatewayEnabled")))
+    return {"combo": updated, "refreshed": refreshed, "skipped": skipped, "errors": errors}
+
+
+@app.post("/api/combos/{combo_id}/health-check")
+async def check_combo_health(combo_id: str, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    try:
+        item = await asyncio.to_thread(combos.get, combo_id, user)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或无权访问") from exc
+    is_active = bool(item.get("gatewayEnabled"))
+    if is_active:
+        await health_monitor.probe_active_subscriptions()
+    probes = health_monitor.all_subscription_probes()
+    combo_health = evaluate_combo_health(item, probes, active_in_gateway=is_active)
+    return {"combo": {**item, "health": combo_health}, "health": combo_health}
+
+
+@app.get("/sub/combo/{token}/clash.yaml", response_class=PlainTextResponse)
+@app.get("/sub/combo/{token}/mihomo.yaml", response_class=PlainTextResponse, include_in_schema=False)
+async def clash_combo_delivery(token: str) -> PlainTextResponse:
+    try:
+        payload = await asyncio.to_thread(combos.delivery, token, "clash")
+        return PlainTextResponse(
+            payload,
+            media_type="application/yaml",
+            headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="egresscope-combo-clash.yaml"'},
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或链接已失效") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/sub/combo/{token}/surge.conf", response_class=PlainTextResponse)
+async def surge_combo_delivery(token: str, request: Request) -> PlainTextResponse:
+    try:
+        payload = await asyncio.to_thread(combos.delivery, token, "surge", str(request.url))
+        return PlainTextResponse(
+            payload,
+            media_type="text/plain; charset=utf-8",
+            headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="egresscope-combo-surge.conf"'},
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="组合订阅不存在或链接已失效") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5850,6 +6638,15 @@ async def delete_rule_set(rule_set_id: str, _: dict[str, Any] = Depends(admin_us
         raise HTTPException(status_code=404, detail="规则集不存在") from exc
 
 
+@app.post("/api/rules/rule-sets/reorder")
+async def reorder_rule_sets(request: RuleSetReorderRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    try:
+        ids = await asyncio.to_thread(rule_workspace.reorder_rule_sets, request.ids)
+        return {"ok": True, "ids": ids}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/rules/rule-sets/{rule_set_id}/move")
 async def move_rule_set(rule_set_id: str, request: RuleMoveRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
     try:
@@ -5890,6 +6687,15 @@ async def delete_custom_rule(rule_id: str, _: dict[str, Any] = Depends(admin_use
     try:
         await asyncio.to_thread(rule_workspace.delete_custom_rule, rule_id)
         return {"ok": True}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="自定义规则不存在") from exc
+
+
+@app.post("/api/rules/custom/{rule_id}/move")
+async def move_custom_rule(rule_id: str, request: RuleMoveRequest, _: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    try:
+        index = await asyncio.to_thread(rule_workspace.move_custom_rule, rule_id, request.direction)
+        return {"ok": True, "index": index}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="自定义规则不存在") from exc
 

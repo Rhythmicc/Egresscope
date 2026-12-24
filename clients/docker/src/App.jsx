@@ -2,9 +2,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowClockwise,
+  ArrowDown,
   ArrowsDownUp,
+  ArrowUp,
   CaretDown,
   CheckCircle,
+  CircleNotch,
   CloudArrowDown,
   Copy,
   DotsThreeVertical,
@@ -47,6 +50,8 @@ import {
 } from "recharts";
 import { api, subscribeLive } from "./api";
 import { ProxyAccessPanel } from "./features/gateway/ProxyAccessPanel";
+import { GatewayRuntimePanel } from "./features/gateway/GatewayRuntimePanel";
+import { RulesPage } from "./features/rules/RulesPage";
 import { canOpenPage, PAGE_TITLES, pageDefinition } from "./app/page-map";
 import { PageRenderer } from "./app/PageRenderer";
 import { LoginScreen, ServiceUnavailable } from "./components/AuthScreens";
@@ -434,112 +439,28 @@ function StrategiesPage({ strategies, onChanged, canManage }) {
   );
 }
 
-const emptyRuleSet = { name: "", url: "", policy: "", enabled: true, interval: 86400, behavior: "classical", format: "text" };
-const demoRuleWorkspace = {
-  revision: 1, appliedRevision: 0, dirty: true, counts: { ruleSets: 37, enabledRuleSets: 37, customRules: 0 },
-  availablePolicies: ["🚀 节点选择", "🇺🇸 美国", "🇯🇵 日本", "🎯 全球直连", "🛑 全球拦截", "💬 Ai平台", "DIRECT"],
-  fallbackRules: [{ type: "GEOIP", policy: "🎯 全球直连", content: "GEOIP,CN,🎯 全球直连" }, { type: "MATCH", policy: "🐟 漏网之鱼", content: "MATCH,🐟 漏网之鱼" }],
-  customRules: [],
-  ruleSets: [
-    ["legacy-us", "美国域名", "us.list", "🇺🇸 美国"], ["legacy-gfw", "GFW 列表", "ProxyGFWlist.list", "🚀 节点选择"], ["legacy-download", "下载工具", "Download.list", "🎯 全球直连"], ["legacy-apple-cn", "苹果中国", "Apple.list", "🎯 全球直连"], ["legacy-jp", "日本域名", "jp.list", "🇯🇵 日本"], ["legacy-direct", "直连域名", "direct.list", "DIRECT"], ["legacy-lan", "局域网", "LocalAreaNetwork.list", "🎯 全球直连"], ["legacy-ad", "广告拦截", "BanAD.list", "🛑 全球拦截"], ["legacy-ai", "AI 平台", "AI.list", "💬 Ai平台"],
-  ].map(([id,name,path,policy]) => ({ id, providerId: `demo-${id}`, name, url: `https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/${path}`, policy, enabled: true, interval: 86400, behavior: "classical", format: "text" })),
-};
-
-function RulesPage({ canManage }) {
-  const [workspace, setWorkspace] = useState(null);
-  const [query, setQuery] = useState("");
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [setEditor, setSetEditor] = useState(null);
-  const [customEditor, setCustomEditor] = useState(null);
-  const [github, setGithub] = useState(null);
-  const [githubEditor, setGithubEditor] = useState(null);
-  const [syncBusy, setSyncBusy] = useState(false);
-  const load = async () => {
-    try { setWorkspace(await api.ruleWorkspace()); }
-    catch (error) { if (DEMO_MODE) setWorkspace(demoRuleWorkspace); else setMessage(error.message); }
-  };
-  useEffect(() => { load(); api.githubSync().then(setGithub).catch(() => {}); }, []);
-  const openGithubEditor = () => setGithubEditor({ repo: github?.repo || "", branch: github?.branch || "", path: github?.path || "", token: "", tokenConfigured: Boolean(github?.tokenConfigured) });
-  const saveGithubConfig = async (event) => {
-    event.preventDefault();
-    setSyncBusy(true); setMessage("");
-    try {
-      const result = await api.saveGithubSync({ repo: githubEditor.repo, branch: githubEditor.branch, path: githubEditor.path, token: githubEditor.token || undefined });
-      setGithub(result);
-      setGithubEditor(null);
-      setMessage("GitHub 同步配置已保存。");
-    } catch (error) { setMessage(error.message); }
-    finally { setSyncBusy(false); }
-  };
-  const runGithubSync = async (action, confirmText) => {
-    const prompt = confirmText || (action === "push" ? "推送会用本地自定义规则覆盖 GitHub 文件，继续吗？" : "");
-    if (prompt && !window.confirm(prompt)) return;
-    setSyncBusy(true); setMessage("");
-    try {
-      const result = action === "push" ? await api.githubSyncPush() : await api.githubSyncPull();
-      await load();
-      setGithub(await api.githubSync());
-      setGithubEditor(null);
-      setMessage(action === "push"
-        ? `已推送到 GitHub：${result.branch} @ ${result.commitSha || "—"}，共 ${result.count} 条规则。`
-        : `已从 GitHub 拉取 ${result.customRules} 条规则，点击「应用更改」后生效。`);
-    } catch (error) { setMessage(error.message); }
-    finally { setSyncBusy(false); }
-  };
-  const run = async (action, success) => {
-    setBusy(true); setMessage("");
-    try { await action(); await load(); setMessage(success); return true; }
-    catch (error) { setMessage(error.message); return false; }
-    finally { setBusy(false); }
-  };
-  const saveSet = async (event) => {
-    event.preventDefault();
-    const { id, providerId, ...payload } = setEditor;
-    if (await run(() => id ? api.updateRuleSet(id, payload) : api.createRuleSet(payload), id ? "规则集已更新，应用后生效。" : "规则集已添加，应用后生效。")) setSetEditor(null);
-  };
-  const saveCustom = async (event) => {
-    event.preventDefault();
-    const { id, ...payload } = customEditor;
-    if (await run(() => id ? api.updateCustomRule(id, payload) : api.createCustomRule(payload), id ? "自定义规则已更新。" : "自定义规则已添加。")) setCustomEditor(null);
-  };
-  const sourceHost = (url) => { try { return new URL(url).hostname; } catch { return "无效地址"; } };
-  const sets = (workspace?.ruleSets || []).filter(item => !query || `${item.name} ${item.url} ${item.policy}`.toLowerCase().includes(query.toLowerCase()));
-  return <div className="page-content rules-page">
-    <div className="rules-hero"><h2>规则管理</h2><div className="rules-actions">{canManage && <button className="filter-button" disabled={busy} onClick={() => setSetEditor({ ...emptyRuleSet, policy: workspace?.availablePolicies?.[0] || "" })}>添加规则集</button>}{canManage && <button className="filter-button" disabled={busy} onClick={() => setCustomEditor({ content: "DOMAIN-SUFFIX,example.com,DIRECT", placement: "before", note: "", enabled: true })}>添加单条规则</button>}{canManage && <button className="filter-button" disabled={busy || !workspace?.appliedRevision} onClick={() => run(() => Promise.all((workspace?.ruleSets || []).filter(item => item.enabled).map(item => api.refreshRuleSet(item.id))), "所有已启用规则集均已刷新。")}>刷新规则源</button>}{canManage && <button className="filter-button" disabled={syncBusy} onClick={openGithubEditor}>GitHub 同步</button>}{canManage && <button className="primary-button" disabled={busy || !workspace?.dirty} onClick={() => run(api.applyRules, "规则已校验并热重载到网关。")}>{busy ? "处理中…" : workspace?.dirty ? "应用更改" : "已应用"}</button>}</div></div>
-    {message && <div className="inline-message">{message}</div>}
-    <div className="rule-stat-grid"><div><span>规则集</span><strong>{workspace?.counts?.ruleSets ?? "—"}</strong></div><div><span>自定义规则</span><strong>{workspace?.counts?.customRules ?? "—"}</strong></div><div><span>工作区版本</span><strong>r{workspace?.revision ?? "—"}</strong></div><div><span>安全兜底</span><strong>{workspace?.fallbackRules?.at(-1)?.policy || "—"}</strong></div></div>
-    <section className="panel rule-set-panel"><div className="rule-toolbar"><h3>有序规则集</h3><label className="search-box"><MagnifyingGlass /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索名称、来源或目标策略" />{query && <button onClick={() => setQuery("")}><X /></button>}</label></div><div className="rule-set-head"><span>顺序 / 状态</span><span>规则集</span><span>目标策略</span><span>更新周期</span><span>操作</span></div><div className="rule-set-list">{sets.map((item, visibleIndex) => { const index = workspace.ruleSets.findIndex(row => row.id === item.id); return <div className={`rule-set-row ${!item.enabled ? "disabled" : ""}`} key={item.id}><span className="rule-order"><b>{String(index + 1).padStart(2,"0")}</b><label className="rule-switch"><input type="checkbox" disabled={!canManage || busy} checked={item.enabled} onChange={event => run(() => api.updateRuleSet(item.id, { enabled: event.target.checked }), event.target.checked ? "规则集已启用，应用后生效。" : "规则集已停用，应用后生效。")} /><i /></label></span><span className="rule-set-name"><strong>{item.name}</strong><small>{sourceHost(item.url)} · {item.behavior}/{item.format}</small></span><span><b className="policy-chip">{item.policy}</b></span><span className="rule-interval">{Math.round(item.interval / 3600)} 小时</span><span className="rule-row-actions">{canManage && <><button disabled={busy || index === 0 || query} title="上移" onClick={() => run(() => api.moveRuleSet(item.id,"up"), "顺序已调整，应用后生效。")}>↑</button><button disabled={busy || index === workspace.ruleSets.length - 1 || query} title="下移" onClick={() => run(() => api.moveRuleSet(item.id,"down"), "顺序已调整，应用后生效。")}>↓</button><button onClick={() => setSetEditor({ ...item })}>编辑</button><button className="danger-link" onClick={() => confirm(`删除规则集「${item.name}」？`) && run(() => api.deleteRuleSet(item.id), "规则集已删除，应用后生效。")}>删除</button></>}</span></div>; })}</div></section>
-    <section className="panel custom-rules-panel"><div className="panel-heading"><h2>自定义覆盖规则</h2></div>{workspace?.customRules?.length ? <div className="custom-rule-list">{workspace.customRules.map(rule => <div className={!rule.enabled ? "disabled" : ""} key={rule.id}><label className="rule-switch"><input type="checkbox" disabled={!canManage} checked={rule.enabled} onChange={event => run(() => api.updateCustomRule(rule.id,{ enabled:event.target.checked }), "规则状态已更新。")}/><i /></label><span className="rule-placement">{rule.placement === "after" ? "后置" : "前置"}</span><code>{rule.content}</code><span className="policy-chip">{rule.policy}</span>{canManage && <span className="rule-row-actions"><button onClick={() => setCustomEditor({ ...rule })}>编辑</button><button className="danger-link" onClick={() => confirm("删除这条自定义规则？") && run(() => api.deleteCustomRule(rule.id), "自定义规则已删除。")}>删除</button></span>}</div>)}</div> : <div className="empty-rules">还没有自定义规则</div>}</section>
-    {setEditor && <div className="modal-backdrop" onMouseDown={() => setSetEditor(null)}><form className="user-modal rule-modal" role="dialog" aria-modal="true" aria-labelledby="rule-set-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={saveSet}><div className="modal-heading"><div><span className="eyebrow">规则集</span><h3 id="rule-set-editor-title">{setEditor.id ? "编辑规则集" : "添加规则集"}</h3></div><button type="button" aria-label="关闭规则集编辑器" onClick={() => setSetEditor(null)}><X /></button></div><label>名称<input required autoFocus value={setEditor.name} onChange={event => setSetEditor({...setEditor,name:event.target.value})}/></label><label>远程地址<input required type="url" value={setEditor.url} onChange={event => setSetEditor({...setEditor,url:event.target.value})}/></label><label>目标策略<select value={setEditor.policy} onChange={event => setSetEditor({...setEditor,policy:event.target.value})}>{workspace.availablePolicies.map(policy => <option key={policy} value={policy}>{policy}</option>)}</select></label><div className="modal-fields"><label>更新周期（秒）<input type="number" min="300" value={setEditor.interval} onChange={event => setSetEditor({...setEditor,interval:Number(event.target.value)})}/></label><label>内容格式<select value={setEditor.format} onChange={event => setSetEditor({...setEditor,format:event.target.value})}><option value="text">text</option><option value="yaml">yaml</option><option value="mrs">mrs</option></select></label></div><button className="primary-button modal-submit" disabled={busy}>保存到工作区</button></form></div>}
-    {customEditor && <div className="modal-backdrop" onMouseDown={() => setCustomEditor(null)}><form className="user-modal rule-modal" role="dialog" aria-modal="true" aria-labelledby="custom-rule-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={saveCustom}><div className="modal-heading"><div><span className="eyebrow">请求匹配</span><h3 id="custom-rule-editor-title">{customEditor.id ? "编辑自定义规则" : "添加自定义规则"}</h3></div><button type="button" aria-label="关闭自定义规则编辑器" onClick={() => setCustomEditor(null)}><X /></button></div><label>规则内容<input required autoFocus value={customEditor.content} onChange={event => setCustomEditor({...customEditor,content:event.target.value})} placeholder="DOMAIN-SUFFIX,example.com,节点选择"/><small>使用 mihomo 规则语法；保存后会解析并在应用时校验策略引用。</small></label><label>位置<select value={customEditor.placement} onChange={event => setCustomEditor({...customEditor,placement:event.target.value})}><option value="before">规则集之前（高优先级）</option><option value="after">规则集之后（低优先级）</option></select></label><label>备注<input value={customEditor.note || ""} onChange={event => setCustomEditor({...customEditor,note:event.target.value})}/></label><button className="primary-button modal-submit" disabled={busy}>保存到工作区</button></form></div>}
-    {githubEditor && <div className="modal-backdrop" onMouseDown={() => setGithubEditor(null)}><form className="user-modal rule-modal" role="dialog" aria-modal="true" aria-labelledby="github-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={saveGithubConfig}><div className="modal-heading"><div><span className="eyebrow">自定义规则</span><h3 id="github-editor-title">GitHub 同步</h3></div><button type="button" aria-label="关闭 GitHub 同步" onClick={() => setGithubEditor(null)}><X /></button></div><label>仓库<input autoFocus value={githubEditor.repo} onChange={event => setGithubEditor({...githubEditor,repo:event.target.value})} placeholder="例如 Rhythmicc/ACL4SSR" required/></label><label>分支<input value={githubEditor.branch} onChange={event => setGithubEditor({...githubEditor,branch:event.target.value})} placeholder="留空使用仓库默认分支"/></label><label>文件路径<input value={githubEditor.path} onChange={event => setGithubEditor({...githubEditor,path:event.target.value})} placeholder="例如 Clash/egresscope-custom-rules.json" required/></label><label>Personal Access Token<input type="password" autoComplete="new-password" value={githubEditor.token || ""} onChange={event => setGithubEditor({...githubEditor,token:event.target.value})} placeholder={githubEditor.tokenConfigured ? "已配置；留空表示保留" : "需要 repo 写权限的 Token"}/></label>{github?.lastError && <div className="subscription-error"><WarningCircle />{github.lastError}</div>}<div className="modal-actions-row"><button type="submit" className="primary-button modal-submit" disabled={syncBusy}>{syncBusy ? "处理中…" : "保存配置"}</button><button type="button" className="filter-button" disabled={syncBusy || !github?.tokenConfigured} onClick={() => runGithubSync("pull", "拉取会用 GitHub 上的规则替换本地自定义规则，继续吗？")}>从 GitHub 拉取</button><button type="button" className="filter-button" disabled={syncBusy || !github?.tokenConfigured} onClick={() => runGithubSync("push")}>推送到 GitHub</button></div>{github?.lastSyncAt ? <div className="github-sync-status">上次同步 {shanghaiTime(github.lastSyncAt)}</div> : <div className="github-sync-status">尚未同步</div>}</form></div>}
-  </div>;
-}
-
 const shanghaiTime = (timestamp) => timestamp ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(timestamp * 1000)) : "尚无记录";
 const shanghaiDateTime = (timestamp) => timestamp ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date(timestamp * 1000)) : "—";
-const runtimeDuration = (seconds = 0) => {
-  const value = Math.max(0, Number(seconds) || 0);
-  const days = Math.floor(value / 86400);
-  const hours = Math.floor(value % 86400 / 3600);
-  const minutes = Math.floor(value % 3600 / 60);
-  return `${days ? `${days} 天 ` : ""}${hours} 小时 ${minutes} 分钟`;
-};
 
 const DEMO_GATEWAY = {
   runtime: {
-    startedAt: Date.parse("2026-08-10T05:30:23+08:00") / 1000, uptimeSeconds: 252557, online: true, version: "1.19.29",
+    startedAt: Date.parse("2026-08-10T05:30:23+08:00") / 1000, uptimeSeconds: 57180, online: true, version: "1.10.0",
     health: demoDashboard.status.health,
-    total: 13.24 * 1024 ** 3, activeExits: 4,
+    total: 6.3 * 1024 ** 4, activeExits: 6,
     access: [
-      { id: "gateway", name: "透明网关", up: 1.24 * 1024 ** 3, down: 4.63 * 1024 ** 3, total: 5.87 * 1024 ** 3, currentUpRate: 3400, currentDownRate: 128000, peakUpRate: 12.5 * 1024 ** 2, peakDownRate: 31.7 * 1024 ** 2, devices: ["workstation", "compute-node", "storage-node"] },
-      { id: "proxy", name: "显式代理", up: 1.61 * 1024 ** 3, down: 5.76 * 1024 ** 3, total: 7.37 * 1024 ** 3, currentUpRate: 1200, currentDownRate: 44000, peakUpRate: 9.8 * 1024 ** 2, peakDownRate: 24.1 * 1024 ** 2, devices: ["9462"] },
+      { id: "gateway", name: "透明网关", up: 1.7 * 1024 ** 4, down: 2.2 * 1024 ** 4, total: 3.9 * 1024 ** 4, currentUpRate: 7680, currentDownRate: 270336, peakUpRate: 112 * 1024 ** 2, peakDownRate: 112 * 1024 ** 2, devices: ["workstation", "compute-a", "compute-b", "nas-storage", "login-1"] },
+      { id: "proxy", name: "显式代理", up: 0.7 * 1024 ** 3, down: 1.6 * 1024 ** 3, total: 2.3 * 1024 ** 3, currentUpRate: 1200, currentDownRate: 44000, peakUpRate: 9.8 * 1024 ** 2, peakDownRate: 24.1 * 1024 ** 2, devices: ["laptop-1", "laptop-2", "mobile-1", "mobile-2", "dev-box", "build-runner"] },
+      { id: "unknown", name: "未识别来源", up: 1.1 * 1024 ** 4, down: 1.3 * 1024 ** 4, total: 2.4 * 1024 ** 4, currentUpRate: 0, currentDownRate: 0, peakUpRate: 42 * 1024 ** 2, peakDownRate: 68 * 1024 ** 2, devices: [] },
     ],
     exits: [
-      { name: "DIRECT", up: 2.85 * 1024 ** 3, down: 9.54 * 1024 ** 3, total: 12.39 * 1024 ** 3, currentUpRate: 0, currentDownRate: 0, peakUpRate: 22.5 * 1024 ** 2, peakDownRate: 45.7 * 1024 ** 2, activeConnections: 8 },
-      { name: "🇺🇸 奶昔-美国西雅图 04", up: 2.1 * 1024 ** 2, down: 5.6 * 1024 ** 2, total: 7.7 * 1024 ** 2, currentUpRate: 900, currentDownRate: 18200, peakUpRate: 840000, peakDownRate: 3200000, activeConnections: 4 },
-      { name: "🇺🇸 奶昔-美国圣何塞 07", up: 2.8 * 1024 ** 2, down: 6.1 * 1024 ** 2, total: 8.9 * 1024 ** 2, currentUpRate: 540, currentDownRate: 11300, peakUpRate: 620000, peakDownRate: 2700000, activeConnections: 2 },
+      { name: "DIRECT", up: 3.0 * 1024 ** 4, down: 1.9 * 1024 ** 4, total: 4.9 * 1024 ** 4, currentUpRate: 7680, currentDownRate: 270336, peakUpRate: 113 * 1024 ** 2, peakDownRate: 121 * 1024 ** 2, activeConnections: 26 },
+      { name: "🇺🇸 美国西雅图 国际专线", up: 24 * 1024 ** 3, down: 93 * 1024 ** 3, total: 117 * 1024 ** 3, currentUpRate: 2100, currentDownRate: 58200, peakUpRate: 14 * 1024 ** 2, peakDownRate: 46 * 1024 ** 2, activeConnections: 5 },
+      { name: "🇺🇸 美国圣何塞 国际专线", up: 19 * 1024 ** 3, down: 84 * 1024 ** 3, total: 103 * 1024 ** 3, currentUpRate: 1400, currentDownRate: 34200, peakUpRate: 11 * 1024 ** 2, peakDownRate: 39 * 1024 ** 2, activeConnections: 3 },
+      { name: "🇺🇸 美国 12", up: 11.4 * 1024 ** 3, down: 54 * 1024 ** 3, total: 65.4 * 1024 ** 3, currentUpRate: 0, currentDownRate: 0, peakUpRate: 8.2 * 1024 ** 2, peakDownRate: 28 * 1024 ** 2, activeConnections: 0 },
+      { name: "🇺🇸 美国洛杉矶 03", up: 9.6 * 1024 ** 3, down: 52 * 1024 ** 3, total: 61.6 * 1024 ** 3, currentUpRate: 960, currentDownRate: 19400, peakUpRate: 7.5 * 1024 ** 2, peakDownRate: 25 * 1024 ** 2, activeConnections: 4 },
+      { name: "🇯🇵 日本东京 01", up: 8.2 * 1024 ** 3, down: 49.4 * 1024 ** 3, total: 57.6 * 1024 ** 3, currentUpRate: 480, currentDownRate: 12400, peakUpRate: 6.1 * 1024 ** 2, peakDownRate: 22 * 1024 ** 2, activeConnections: 2 },
+      { name: "🇭🇰 香港专线 02", up: 7.0 * 1024 ** 3, down: 39.5 * 1024 ** 3, total: 46.5 * 1024 ** 3, currentUpRate: 310, currentDownRate: 9800, peakUpRate: 5.4 * 1024 ** 2, peakDownRate: 19 * 1024 ** 2, activeConnections: 1 },
+      { name: "🇸🇬 新加坡 04", up: 4.1 * 1024 ** 3, down: 24.9 * 1024 ** 3, total: 29.0 * 1024 ** 3, currentUpRate: 0, currentDownRate: 0, peakUpRate: 3.1 * 1024 ** 2, peakDownRate: 14 * 1024 ** 2, activeConnections: 0 },
     ],
   },
   events: {
@@ -638,46 +559,14 @@ function GatewayPage({ canManage, onCheckHealth, checkingHealth }) {
     </div>
     {message && <div className="inline-message">{message}</div>}
     {tab === "proxy" && canManage && <ProxyAccessPanel />}
-    {tab === "runtime" && <div className="gateway-runtime">
-      {(() => {
-        const health = runtime?.health;
-        const level = health?.level || (runtime?.online ? "healthy" : runtime == null ? "pending" : "offline");
-        const core = health?.checks?.core;
-        const direct = health?.checks?.direct;
-        const proxy = health?.checks?.proxy;
-        const dotClass = (ok, ms, warnMs = 1000) => ok === false ? "is-error" : ok === true ? (ms != null && ms >= warnMs ? "is-degraded" : "is-healthy") : "is-pending";
-        return (
-          <section className="panel gateway-health-strip">
-            <span className={`ghp-badge is-${level}`}><i />{health?.label || (runtime == null ? "探测中" : runtime.online ? "网关正常" : "网关离线")}</span>
-            <div className="ghs-items">
-              <div className="ghs-item">
-                <span className={`ghp-dot ${dotClass(core?.ok ?? runtime?.online, null)}`} />
-                <small>内核</small>
-                <strong>{(core?.ok ?? runtime?.online) ? (core?.version || runtime?.version || "在线") : "离线"}</strong>
-              </div>
-              <div className="ghs-item">
-                <span className={`ghp-dot ${dotClass(direct?.ok, direct?.delayMs, 500)}`} />
-                <small>直连</small>
-                <strong>{direct?.ok === true ? `${direct.delayMs} ms` : direct?.ok === false ? "超时" : "待检测"}</strong>
-              </div>
-              <div className="ghs-item">
-                <span className={`ghp-dot ${dotClass(proxy?.ok, proxy?.delayMs, 1200)}`} />
-                <small>代理出口</small>
-                <strong>{proxy?.ok === true ? `${proxy.delayMs} ms` : proxy?.ok === false ? "超时" : "待检测"}</strong>
-                {proxy?.exitNode && <em title={proxy.exitNode}>{proxy.exitNode}</em>}
-              </div>
-            </div>
-            <button type="button" className="filter-button" disabled={healthBusy || checkingHealth} onClick={runHealthCheck}>
-              <ArrowClockwise className={(healthBusy || checkingHealth) ? "spinning" : ""} />
-              {(healthBusy || checkingHealth) ? "检测中" : "立即检测"}
-            </button>
-          </section>
-        );
-      })()}
-      <section className="panel runtime-summary"><div><span>启动时间</span><strong>{shanghaiDateTime(runtime?.startedAt)}</strong></div><div><span>运行时长</span><strong>{runtimeDuration(runtime?.uptimeSeconds)}</strong></div><div><span>累计流量</span><strong>{bytes(runtime?.total)}</strong></div><div><span>活跃出口</span><strong>{runtime?.activeExits ?? "—"}</strong></div></section>
-      <section className="runtime-section"><div className="runtime-section-title"><h3>接入方式</h3><span className={runtime?.online ? "runtime-online" : "runtime-offline"}>{runtime == null ? "状态未获取" : runtime.online ? `mihomo ${runtime.version || ""}` : "网关离线"}</span></div><div className="panel runtime-list">{(runtime?.access || []).map(item => statRow(item, "access"))}</div></section>
-      <section className="runtime-section"><div className="runtime-section-title"><h3>出口与节点</h3><span>{runtime?.exits?.length || 0} 个已记录出口</span></div><div className="panel runtime-list">{(runtime?.exits || []).map(item => statRow(item, "exit"))}</div></section>
-    </div>}
+    {tab === "runtime" && (
+      <GatewayRuntimePanel
+        runtime={runtime}
+        healthBusy={healthBusy}
+        checkingHealth={checkingHealth}
+        onRunHealthCheck={runHealthCheck}
+      />
+    )}
     {tab === "events" && <div className="gateway-events"><div className="event-toolbar"><div className="range-tabs">{[["all","全部"],["info","信息"],["warning","警告"],["error","错误"]].map(([value,label]) => <button key={value} className={eventLevel === value ? "active" : ""} onClick={() => setEventLevel(value)}>{label}</button>)}</div><form className="event-search" onSubmit={event => { event.preventDefault(); loadEvents(); }}><MagnifyingGlass /><input value={eventQuery} onChange={event => setEventQuery(event.target.value)} placeholder="搜索事件" /></form></div><section className="panel event-list">{events.events.length ? events.events.map(item => <article className={`event-row ${item.level}`} key={item.id}><span className="event-level">{item.level === "error" ? "错误" : item.level === "warning" ? "警告" : "信息"}</span><div><strong>{item.title}</strong>{item.message && <p>{item.message}</p>}<time>{shanghaiDateTime(item.createdAt)}</time></div></article>) : <div className="event-empty">没有符合条件的事件</div>}</section></div>}
     {tab === "devices" && <><section className="panel gateway-summary"><div><span>默认网关</span><strong>192.168.31.190</strong></div><div><span>透明 DNS</span><strong>198.18.0.2</strong></div><div><span>运行模式</span><strong>TUN + 显式代理</strong></div></section><section className="panel managed-devices"><div className="panel-heading"><h2>已识别设备</h2></div><div className="device-editor-head"><span>来源 IP</span><span>设备名称</span><span>接入方式</span><span>活跃连接</span><span>最后活动</span></div>{known.map(device => <div className="device-editor-row" key={device.ip}><code>{device.ip}</code><input disabled={!canManage} value={aliases[device.ip] ?? device.name ?? ""} onChange={event => setAliases(current => ({ ...current, [device.ip]: event.target.value }))} /><span className={`device-source ${device.sourceType || "unknown"}`}><i />{device.sourceType === "proxy" ? "显式代理" : device.sourceType === "gateway" ? "局域网网关" : "未知"}</span><span className={device.active ? "device-active" : "device-idle"}>{device.active || 0}</span><time>{device.active ? "正在活动" : shanghaiTime(device.lastSeen)}</time></div>)}</section></>}
     {tab === "regions" && <div className="gateway-kernel">
@@ -720,9 +609,48 @@ const DEMO_SUBSCRIPTIONS = {
     },
     deliveryPaths: { surge: "#demo-surge", clash: "#demo-clash" },
   }],
-  summary: { count: 1, nodes: 16, healthy: 1, healthyCount: 1, degradedCount: 0, errorCount: 0, pendingCount: 0, gateway: "Example Provider" },
+  summary: { count: 2, nodes: 32, healthy: 2, healthyCount: 2, degradedCount: 0, errorCount: 0, pendingCount: 0, gateway: "组合 · 主力双线路池" },
   ai: { provider: "deepseek", providerLabel: "DeepSeek", model: "deepseek-chat", configured: true },
 };
+
+const DEMO_COMBOS = [{
+  id: "demo-combo-1",
+  ownerId: 1,
+  owner: "demo",
+  name: "主力双线路池",
+  subscriptionIds: ["demo-provider"],
+  prefixMode: "provider",
+  enabled: true,
+  gatewayEnabled: true,
+  lastError: null,
+  pool: {
+    nodeCount: 14,
+    subscriptionCount: 1,
+    countries: [
+      { country: "美国", flag: "🇺🇸", count: 6 },
+      { country: "日本", flag: "🇯🇵", count: 4 },
+      { country: "香港", flag: "🇭🇰", count: 4 },
+    ],
+    members: [
+      { id: "demo-provider", name: "Example Provider", nodeCount: 14, missing: false, lastError: null },
+    ],
+  },
+  health: {
+    level: "healthy",
+    label: "健康",
+    reason: "14/14 可用 · 184 ms",
+    activeInGateway: true,
+    aliveNodes: 14,
+    testedNodes: 14,
+    totalNodes: 14,
+    availability: 1,
+    medianDelayMs: 184,
+    bestDelayMs: 142,
+    checkedAt: Date.parse("2026-08-12T23:16:00+08:00") / 1000,
+    issues: [],
+  },
+  deliveryPaths: { surge: "#demo-combo-surge", clash: "#demo-combo-clash" },
+}];
 
 const filterEditorFrom = (item, workspace = null) => {
   const config = workspace?.filter || item.filter || {};
@@ -827,6 +755,8 @@ function SubscriptionMenuPopover({ anchor, children }) {
 
 function SubscriptionsPage({ user, onStrategiesChanged }) {
   const [data, setData] = useState({ subscriptions: [], summary: { count: 0, nodes: 0, healthy: 0, gateway: null } });
+  const [combos, setCombos] = useState([]);
+  const [comboEditor, setComboEditor] = useState(null);
   const [editor, setEditor] = useState(null);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -835,12 +765,21 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
   const [filterEditor, setFilterEditor] = useState(null);
   const [aiEditor, setAiEditor] = useState(null);
   const [g94Editor, setG94Editor] = useState(null);
+  const loadCombos = async () => {
+    try {
+      const result = await api.combos();
+      setCombos(result.combos || []);
+    } catch {
+      if (DEMO_MODE) setCombos((current) => current.length ? current : DEMO_COMBOS);
+    }
+  };
   const load = async () => {
     try { setData(await api.subscriptions()); setError(false); }
     catch (caught) {
       if (DEMO_MODE) { setData(DEMO_SUBSCRIPTIONS); setMessage(""); setError(false); }
       else { setMessage(caught.message); setError(true); }
     }
+    await loadCombos();
   };
   useEffect(() => { load(); }, []);
   useEffect(() => {
@@ -1039,6 +978,97 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
       else { setMessage(caught.message); setError(true); }
     } finally { setBusy(""); }
   };
+  const saveCombo = async (event) => {
+    event.preventDefault();
+    if (!comboEditor?.subscriptionIds?.length) {
+      setMessage("请至少选择一个成员订阅。");
+      setError(true);
+      return;
+    }
+    const payload = {
+      name: comboEditor.name.trim(),
+      subscriptionIds: comboEditor.subscriptionIds,
+      prefixMode: comboEditor.prefixMode || "provider",
+    };
+    const ok = await run(
+      comboEditor.id ? `combo-save-${comboEditor.id}` : "combo-create",
+      async () => {
+        if (DEMO_MODE) {
+          const members = payload.subscriptionIds.map((sid) => {
+            const found = (data.subscriptions || []).find((s) => s.id === sid);
+            return { id: sid, name: found?.name || sid, nodeCount: found?.nodeCount || 0, missing: false };
+          });
+          const totalNodes = members.reduce((sum, m) => sum + m.nodeCount, 0);
+          const next = {
+            id: comboEditor.id || `demo-combo-${Date.now()}`,
+            owner: user?.username || "demo",
+            name: payload.name,
+            subscriptionIds: payload.subscriptionIds,
+            prefixMode: payload.prefixMode,
+            enabled: true,
+            gatewayEnabled: Boolean(comboEditor.gatewayEnabled),
+            pool: { nodeCount: totalNodes, subscriptionCount: members.length, countries: [{ country: "美国", flag: "🇺🇸", count: Math.max(1, Math.floor(totalNodes / 2)) }, { country: "日本", flag: "🇯🇵", count: Math.max(1, totalNodes - Math.floor(totalNodes / 2)) }], members },
+            health: { level: "healthy", label: "备用就绪", reason: `${totalNodes} 节点 · 备用`, activeInGateway: Boolean(comboEditor.gatewayEnabled), testedNodes: 0, totalNodes, issues: [] },
+            deliveryPaths: { surge: "#demo-combo-surge", clash: "#demo-combo-clash" },
+          };
+          setCombos((cur) => comboEditor.id ? cur.map((c) => c.id === comboEditor.id ? { ...c, ...next } : c) : [...cur, next]);
+          return { combo: next };
+        }
+        return comboEditor.id ? api.updateCombo(comboEditor.id, payload) : api.createCombo(payload);
+      },
+      comboEditor.id ? "组合订阅已更新。" : "组合订阅已创建，可直接设为网关节点源或复制交付链接。",
+    );
+    if (ok) {
+      if (onStrategiesChanged && comboEditor.gatewayEnabled) await onStrategiesChanged();
+      setComboEditor(null);
+    }
+  };
+  const checkComboHealth = async (combo) => {
+    setBusy(`combo-health-${combo.id}`); setMessage(""); setError(false);
+    try {
+      const result = await api.checkComboHealth(combo.id);
+      if (result?.combo) {
+        setCombos((cur) => cur.map((row) => row.id === combo.id ? result.combo : row));
+      }
+      const reason = result?.health?.reason;
+      setMessage(reason ? `组合「${combo.name}」测活完成：${reason}` : `组合「${combo.name}」测活完成。`);
+    } catch (caught) {
+      if (DEMO_MODE) setMessage(`组合「${combo.name}」测活完成：${combo.pool?.nodeCount || 0} 节点在线`);
+      else { setMessage(caught.message); setError(true); }
+    } finally { setBusy(""); }
+  };
+  const comboGatewayToggle = async (combo) => {
+    const activating = !combo.gatewayEnabled;
+    const ok = await run(
+      `combo-gateway-${combo.id}`,
+      () => activating ? api.activateCombo(combo.id) : api.deactivateCombo(combo.id),
+      activating ? `组合「${combo.name}」已成为网关节点源，节点已汇入各地区智能/最佳/均衡策略组。` : "已停用组合订阅覆盖，网关恢复基础节点配置。",
+    );
+    if (ok && onStrategiesChanged) await onStrategiesChanged();
+  };
+  const toggleComboMember = (subId) => {
+    setComboEditor((current) => {
+      if (!current) return current;
+      const exists = current.subscriptionIds.includes(subId);
+      return {
+        ...current,
+        subscriptionIds: exists
+          ? current.subscriptionIds.filter((id) => id !== subId)
+          : [...current.subscriptionIds, subId],
+      };
+    });
+  };
+  const moveComboMember = (subId, direction) => {
+    setComboEditor((current) => {
+      if (!current) return current;
+      const list = [...current.subscriptionIds];
+      const idx = list.indexOf(subId);
+      const target = direction === "up" ? idx - 1 : idx + 1;
+      if (idx < 0 || target < 0 || target >= list.length) return current;
+      [list[idx], list[target]] = [list[target], list[idx]];
+      return { ...current, subscriptionIds: list };
+    });
+  };
   const fallbackSubHealth = (item) => {
     if (item.health) return item.health;
     if (item.lastError) return { level: "error", label: "刷新失败", reason: "刷新失败", activeInGateway: Boolean(item.gatewayEnabled), testedNodes: 0, totalNodes: item.nodeCount || 0, issues: ["刷新失败"] };
@@ -1053,7 +1083,7 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
     || items.filter(item => ["degraded", "error"].includes(fallbackSubHealth(item).level)).length;
   const nowSec = Date.now() / 1000;
   return <div className="page-content subscriptions-page">
-    <div className="subscriptions-hero"><h2>订阅与节点来源</h2><div className="subscription-hero-actions">{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openG94Settings}><WifiHigh weight="bold" /> G94 接入</button>}{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openAISettings}><Lightning weight="fill" /> AI 模型</button>}<button className="primary-button" onClick={() => setEditor({ name: "", url: "", interval: 21600, enabled: true, urlRepeatable: false })}><Plus weight="bold" /> 添加订阅</button></div></div>
+    <div className="subscriptions-hero"><h2>订阅与节点来源</h2><div className="subscription-hero-actions">{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openG94Settings}><WifiHigh weight="bold" /> G94 接入</button>}{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openAISettings}><Lightning weight="fill" /> AI 模型</button>}<button className="filter-button" disabled={Boolean(busy) || !items.length} onClick={() => setComboEditor({ name: "", subscriptionIds: items.slice(0, 2).map(s => s.id), prefixMode: "provider" })}><Stack weight="bold" /> 新建组合订阅</button><button className="primary-button" onClick={() => setEditor({ name: "", url: "", interval: 21600, enabled: true, urlRepeatable: false })}><Plus weight="bold" /> 添加订阅</button></div></div>
     {message && <div className={`inline-message ${error ? "is-error" : ""}`}>{error ? <WarningCircle /> : <CheckCircle />}{message}</div>}
     {user?.role === "admin" && (g94?.configured || g94?.mantleNodeCount > 0) && <section className={`subscription-ai-strip ${g94?.runtime?.mantleRunning ? "configured" : ""}`}><span className="subscription-ai-icon"><WifiHigh weight="bold" /></span><div><strong>G94 Nexus 专线桥接</strong><b>{g94?.runtime?.mantleRunning ? `Mantle 运行中 · ${g94.mantleNodeCount} 条专线` : !g94?.gatewayActive ? `已休眠（当前非网关源） · ${g94?.mantleNodeCount || 0} 条专线` : `Mantle 未运行 · ${g94?.mantleNodeCount || 0} 条专线`}{g94?.tunnelEnabled && g94?.gatewayActive ? ` · 隧道 ${g94?.runtime?.tunnelState === "connected" ? "已连接" : g94?.runtime?.nexusdRunning ? "连接中" : "未启动"}` : ""}</b></div><p>{g94?.lastError ? `最近错误：${g94.lastError}` : !g94?.gatewayActive ? "已切换至其他订阅，mantle-core 与 nexusd 隧道已自动停止，无后台网络活动。" : "官方 mantle-core 本地 SOCKS5 专线桥接与独立控制器同步。"}</p><button type="button" className="filter-button" disabled={Boolean(busy)} onClick={() => run("g94-sync", () => api.syncG94(), "G94 节点与内核状态已同步。")}><ArrowClockwise className={busy === "g94-sync" ? "spinning" : ""} /> 同步</button></section>}
     <section className={`subscription-ai-strip ${data.ai?.configured ? "configured" : ""}`}><span className="subscription-ai-icon"><Lightning weight="fill" /></span><div><strong>节点过滤助手</strong><b>{data.ai?.configured ? `${data.ai.providerLabel} · ${data.ai.model}` : "等待管理员配置模型"}</b></div><p>AI 只接收节点名称与协议，不会收到服务器、密码或订阅地址。</p></section>
@@ -1078,8 +1108,8 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
           <div className={`subscription-quota ${quotaState}`}><div className="subscription-quota-value"><strong>{total ? bytes(used) : "—"}</strong><span>{total ? `已用 / ${bytes(total)}` : "来源未提供配额"}</span></div><i><u style={{ width: `${percent}%` }} /></i>{total > 0 && <b>{percent.toFixed(1)}%</b>}<div className="subscription-lifecycle"><span><b>到期时间</b><time className={expireState}>{expire ? shanghaiTime(expire) : "未提供"}</time></span><span><b>更新时间</b><time>{item.lastError ? "刷新失败" : shanghaiTime(item.fetchedAt)}</time></span></div></div>
           <div className="subscription-card-actions">
             <div className="subscription-card-toolbar">
-              {(health.activeInGateway || item.gatewayEnabled) && <button type="button" className="filter-button sub-probe-btn" disabled={Boolean(busy)} onClick={() => checkSubHealth(item)} title="探测该订阅在网关中的实时节点可用性"><Pulse className={busy === `health-${item.id}` ? "spinning" : ""} />{busy === `health-${item.id}` ? "测活中" : "测活"}</button>}
               {user?.role === "admin" ? <button className={`subscription-gateway-status ${item.gatewayEnabled ? "active" : ""}`} disabled={Boolean(busy) || (!item.gatewayEnabled && !item.nodeCount)} onClick={() => run(`gateway-${item.id}`, () => item.gatewayEnabled ? api.deactivateSubscription(item.id) : api.activateSubscription(item.id), item.gatewayEnabled ? "已停用订阅覆盖，网关恢复基础节点配置。" : "订阅已成为网关节点源，并已热重载。") }><span />{item.gatewayEnabled ? "网关使用中" : "用于网关"}</button> : <span className={`subscription-gateway-status ${item.gatewayEnabled ? "active" : ""}`}><span />{item.gatewayEnabled ? "网关使用中" : "个人订阅"}</span>}
+              {(health.activeInGateway || item.gatewayEnabled) && <button type="button" className={`filter-button sub-probe-btn ${busy === `health-${item.id}` ? "is-busy" : ""}`} disabled={Boolean(busy)} onClick={() => checkSubHealth(item)} title="探测该订阅在网关中的实时节点可用性">{busy === `health-${item.id}` ? <CircleNotch className="spinning" weight="bold" /> : <Pulse weight="bold" />}<span>{busy === `health-${item.id}` ? "测活中" : "测活"}</span></button>}
               <div className="subscription-menu">
                 <button className="subscription-menu-trigger" aria-label={`管理 ${item.name}`} aria-expanded={openMenu?.id === item.id} onClick={event => { event.stopPropagation(); const anchor = event.currentTarget; setOpenMenu(current => current?.id === item.id ? null : { id: item.id, anchor }); }}><DotsThreeVertical weight="bold" /></button>
                 {openMenu?.id === item.id && <SubscriptionMenuPopover anchor={openMenu.anchor}>
@@ -1103,6 +1133,233 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
         </article>;
       })}</div> : <div className="subscription-empty"><CloudArrowDown /><h3>还没有订阅</h3><p>添加节点来源后，可定时刷新、生成隔离交付地址；管理员还可以把它设为网关节点源。</p><button className="primary-button" onClick={() => setEditor({ name: "", url: "", interval: 21600, enabled: true })}>添加第一个订阅</button></div>}
     </section>
+    <section className="panel combo-panel">
+      <div className="combo-panel-head">
+        <div>
+          <h3>组合订阅 <span className="rules-count-badge">{combos.length}</span></h3>
+          <p>合并多个订阅的已过滤节点池，自动按国家汇入「智能 / 最佳 / 均衡」策略组，并生成独立交付链接。</p>
+        </div>
+        <button
+          type="button"
+          className="filter-button"
+          disabled={Boolean(busy) || !items.length}
+          onClick={() => setComboEditor({ name: "", subscriptionIds: items.slice(0, 2).map(s => s.id), prefixMode: "provider" })}
+        >
+          <Plus weight="bold" /> 新建组合
+        </button>
+      </div>
+      {combos.length ? (
+        <div className="combo-list">
+          {combos.map((combo) => {
+            const health = combo.health || { level: combo.pool?.nodeCount ? "healthy" : "error", label: combo.gatewayEnabled ? "健康" : "备用就绪", reason: `${combo.pool?.nodeCount || 0} 节点`, activeInGateway: Boolean(combo.gatewayEnabled), testedNodes: 0, totalNodes: combo.pool?.nodeCount || 0, issues: [] };
+            const availPct = health.testedNodes > 0 ? Math.round((health.aliveNodes / health.testedNodes) * 100) : 0;
+            const availTone = health.testedNodes > 0 ? (health.aliveNodes === 0 ? "is-error" : availPct < 70 ? "is-degraded" : "is-healthy") : "";
+            const menuKey = `combo:${combo.id}`;
+            const probing = busy === `combo-health-${combo.id}`;
+            return (
+              <article className={`combo-card ${combo.gatewayEnabled ? "is-gateway" : ""}`} key={combo.id}>
+                <div className="combo-card-top">
+                  <div className="combo-card-main">
+                    <div className="combo-title">
+                      <h3>{combo.name}</h3>
+                      <em className={`sub-health-pill is-${health.level}`} title={health.reason}><i />{health.label}</em>
+                      {combo.gatewayEnabled && <b>网关节点源</b>}
+                      <em>{combo.prefixMode === "auto" ? "冲突时加前缀" : "来源前缀"}</em>
+                      {user?.role === "admin" && combo.owner && combo.owner !== user.username && <em>{combo.owner}</em>}
+                    </div>
+                    <div className="combo-members-row">
+                      {(combo.pool?.members || []).map((member) => (
+                        <span key={member.id} className={`combo-member-chip ${member.missing ? "is-missing" : ""}`}>
+                          {member.name} <small>{member.missing ? "已删除" : `${member.nodeCount}`}</small>
+                        </span>
+                      ))}
+                    </div>
+                    <div className="combo-meta">
+                      <span><HardDrives /><strong>{combo.pool?.nodeCount ?? 0}</strong> 个合并节点</span>
+                      {health.activeInGateway && health.testedNodes > 0 ? (
+                        <span className={`sub-liveness ${availTone}`}>
+                          <i className="sub-liveness-bar"><u style={{ width: `${availPct}%` }} /></i>
+                          <b>{health.aliveNodes}/{health.testedNodes} 可用</b>
+                          {health.medianDelayMs != null && <em className={`sub-delay-chip ${delayTone(health.medianDelayMs)}`}>{health.medianDelayMs} ms</em>}
+                        </span>
+                      ) : null}
+                      <div className="combo-country-chips">
+                        {(combo.pool?.countries || []).slice(0, 8).map((c) => (
+                          <span key={c.country} className="combo-country-pill">{c.flag} {c.country} <b>{c.count}</b></span>
+                        ))}
+                        {(combo.pool?.countries?.length || 0) > 8 && (
+                          <span className="combo-country-pill muted">+{combo.pool.countries.length - 8} 地区</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="subscription-card-actions combo-card-actions">
+                    <div className="subscription-card-toolbar">
+                      {user?.role === "admin" ? (
+                        <button
+                          type="button"
+                          className={`subscription-gateway-status ${combo.gatewayEnabled ? "active" : ""}`}
+                          disabled={Boolean(busy) || (!combo.gatewayEnabled && !combo.pool?.nodeCount)}
+                          onClick={() => comboGatewayToggle(combo)}
+                        >
+                          <span />{combo.gatewayEnabled ? "网关使用中" : "用于网关"}
+                        </button>
+                      ) : (
+                        <span className={`subscription-gateway-status ${combo.gatewayEnabled ? "active" : ""}`}>
+                          <span />{combo.gatewayEnabled ? "网关使用中" : "个人组合"}
+                        </span>
+                      )}
+                      {combo.gatewayEnabled && (
+                        <button
+                          type="button"
+                          className={`filter-button sub-probe-btn ${probing ? "is-busy" : ""}`}
+                          disabled={Boolean(busy)}
+                          onClick={() => checkComboHealth(combo)}
+                          title="探测该组合在网关中的实时节点可用性"
+                        >
+                          {probing ? <CircleNotch className="spinning" weight="bold" /> : <Pulse weight="bold" />}
+                          <span>{probing ? "测活中" : "测活"}</span>
+                        </button>
+                      )}
+                      <div className="subscription-menu">
+                        <button
+                          type="button"
+                          className="subscription-menu-trigger"
+                          aria-label={`管理组合 ${combo.name}`}
+                          aria-expanded={openMenu?.id === menuKey}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const anchor = event.currentTarget;
+                            setOpenMenu((current) => current?.id === menuKey ? null : { id: menuKey, anchor });
+                          }}
+                        >
+                          <DotsThreeVertical weight="bold" />
+                        </button>
+                        {openMenu?.id === menuKey && (
+                          <SubscriptionMenuPopover anchor={openMenu.anchor}>
+                            {combo.gatewayEnabled && (
+                              <button role="menuitem" disabled={Boolean(busy)} onClick={() => { setOpenMenu(null); checkComboHealth(combo); }}>
+                                <Pulse />节点测活
+                              </button>
+                            )}
+                            <button
+                              role="menuitem"
+                              disabled={Boolean(busy)}
+                              onClick={() => {
+                                setOpenMenu(null);
+                                run(
+                                  `combo-refresh-${combo.id}`,
+                                  () => api.refreshCombo(combo.id),
+                                  (res) => res.errors?.length ? `已刷新 ${res.refreshed} 个成员，${res.errors.length} 个失败。` : `已刷新 ${res.refreshed} 个可重复成员订阅（跳过 ${res.skipped} 个一次性/已停用）。`,
+                                );
+                              }}
+                            >
+                              <ArrowClockwise />刷新成员订阅
+                            </button>
+                            <button
+                              role="menuitem"
+                              disabled={Boolean(busy)}
+                              onClick={() => {
+                                setOpenMenu(null);
+                                setComboEditor({
+                                  id: combo.id,
+                                  name: combo.name,
+                                  subscriptionIds: [...(combo.subscriptionIds || [])],
+                                  prefixMode: combo.prefixMode || "provider",
+                                  gatewayEnabled: Boolean(combo.gatewayEnabled),
+                                });
+                              }}
+                            >
+                              <PencilSimple />编辑组合
+                            </button>
+                            <button
+                              role="menuitem"
+                              disabled={Boolean(busy)}
+                              onClick={() => {
+                                setOpenMenu(null);
+                                if (confirm(`轮换组合「${combo.name}」的交付链接？旧链接会立即失效。`)) {
+                                  run(`combo-rotate-${combo.id}`, () => api.rotateComboToken(combo.id), "组合交付链接已轮换。");
+                                }
+                              }}
+                            >
+                              <LinkSimple />轮换交付链接
+                            </button>
+                            <button
+                              role="menuitem"
+                              className="danger"
+                              disabled={Boolean(busy)}
+                              onClick={() => {
+                                setOpenMenu(null);
+                                if (confirm(`删除组合「${combo.name}」？不影响原订阅，但组合交付链接将失效。`)) {
+                                  run(`combo-delete-${combo.id}`, () => api.deleteCombo(combo.id), "组合订阅已删除。");
+                                }
+                              }}
+                            >
+                              <Trash />删除组合
+                            </button>
+                          </SubscriptionMenuPopover>
+                        )}
+                      </div>
+                    </div>
+                    <div className="subscription-deliveries" aria-label={`${combo.name} 组合配置链接`}>
+                      <div className="subscription-delivery"><AppleLogo weight="fill" /><span>Surge 配置</span><button title="复制 Surge 配置链接" onClick={() => copyDelivery(combo, "surge")}><Copy /></button><a title="打开 Surge 配置" href={combo.deliveryPaths?.surge} target="_blank" rel="noreferrer"><DownloadSimple /></a></div>
+                      <div className="subscription-delivery"><FileCode weight="fill" /><span>Clash / Mihomo</span><button title="复制 Clash/Mihomo 配置链接" onClick={() => copyDelivery(combo, "clash")}><Copy /></button><a title="打开 Clash/Mihomo 配置" href={combo.deliveryPaths?.clash} target="_blank" rel="noreferrer"><DownloadSimple /></a></div>
+                    </div>
+                  </div>
+                </div>
+                {combo.lastError && <div className="subscription-error"><WarningCircle />{combo.lastError}</div>}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="combo-empty">
+          <Stack />
+          <span>尚未创建组合订阅；可将多家机场合并为一个节点池，直接交给智能选路与客户端交付。</span>
+        </div>
+      )}
+    </section>
+    {comboEditor && <div className="modal-backdrop" onMouseDown={() => setComboEditor(null)}><form className="user-modal subscription-modal" role="dialog" aria-modal="true" aria-labelledby="combo-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={saveCombo}>
+      <div className="modal-heading"><div><span className="eyebrow">组合订阅</span><h3 id="combo-editor-title">{comboEditor.id ? "编辑组合订阅" : "新建组合订阅"}</h3></div><button type="button" aria-label="关闭组合编辑器" onClick={() => setComboEditor(null)}><X /></button></div>
+      <label>组合名称<input required autoFocus value={comboEditor.name} onChange={event => setComboEditor({ ...comboEditor, name: event.target.value })} placeholder="例如 主力混合节点池" /></label>
+      <div className="combo-picker-section">
+        <div className="combo-picker-head">
+          <span>选择成员订阅（已选 {comboEditor.subscriptionIds.length} 个 · 预计 {comboEditor.subscriptionIds.reduce((sum, sid) => sum + (items.find(s => s.id === sid)?.nodeCount || 0), 0)} 个节点）</span>
+        </div>
+        <div className="combo-subscription-picker">
+          {items.map((sub) => {
+            const selectedIdx = comboEditor.subscriptionIds.indexOf(sub.id);
+            const checked = selectedIdx >= 0;
+            return (
+              <div className={`combo-pick-row ${checked ? "is-selected" : ""}`} key={sub.id}>
+                <label className="combo-pick-main">
+                  <input type="checkbox" checked={checked} onChange={() => toggleComboMember(sub.id)} />
+                  <span>{sub.name}</span>
+                  <small>{sub.nodeCount || 0} 节点</small>
+                </label>
+                {checked && comboEditor.subscriptionIds.length > 1 && (
+                  <span className="combo-pick-order">
+                    <b>#{selectedIdx + 1}</b>
+                    <button type="button" disabled={selectedIdx === 0} title="上移" onClick={() => moveComboMember(sub.id, "up")}><ArrowUp /></button>
+                    <button type="button" disabled={selectedIdx === comboEditor.subscriptionIds.length - 1} title="下移" onClick={() => moveComboMember(sub.id, "down")}><ArrowDown /></button>
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <label className="subscription-link-type">
+        节点命名方式
+        <span className="subscription-link-toggle">
+          <button type="button" className={comboEditor.prefixMode !== "auto" ? "active" : ""} onClick={() => setComboEditor({ ...comboEditor, prefixMode: "provider" })}>添加来源前缀（推荐）</button>
+          <button type="button" className={comboEditor.prefixMode === "auto" ? "active" : ""} onClick={() => setComboEditor({ ...comboEditor, prefixMode: "auto" })}>仅重名时加前缀</button>
+        </span>
+      </label>
+      <p className="subscription-onetime-hint">保留国旗前缀以确保地区分类与同城锚定准确；激活后各地区智能 / 最佳 / 均衡组将自动纳入全部合并节点。</p>
+      <button className="primary-button modal-submit" disabled={Boolean(busy) || !comboEditor.subscriptionIds.length}>{busy ? "正在保存…" : comboEditor.id ? "保存组合" : "创建组合"}</button>
+    </form></div>}
     {editor && <div className="modal-backdrop" onMouseDown={() => setEditor(null)}><form className="user-modal subscription-modal" role="dialog" aria-modal="true" aria-labelledby="subscription-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={save}><div className="modal-heading"><div><span className="eyebrow">节点来源</span><h3 id="subscription-editor-title">{editor.id ? "编辑订阅" : "添加订阅"}</h3></div><button type="button" aria-label="关闭订阅编辑器" onClick={() => setEditor(null)}><X /></button></div><label>名称<input required autoFocus value={editor.name} onChange={event => setEditor({ ...editor, name: event.target.value })} placeholder="例如 Example Provider" /></label><label>订阅地址<input required={!editor.id} type="url" value={editor.url} onChange={event => setEditor({ ...editor, url: event.target.value })} placeholder={editor.id ? "留空表示保留当前地址" : "https://example.com/subscribe"} /><small>地址视为凭据保存，不会在列表或 API 响应中明文返回。</small></label><label className="subscription-link-type">链接类型<span className="subscription-link-toggle"><button type="button" className={!editor.urlRepeatable ? "active" : ""} onClick={() => setEditor({ ...editor, urlRepeatable: false, enabled: true })}>一次性</button><button type="button" className={editor.urlRepeatable ? "active" : ""} onClick={() => setEditor({ ...editor, urlRepeatable: true })}>可重复</button></span></label>{editor.urlRepeatable ? <div className="modal-fields"><label>刷新周期<select value={editor.interval} onChange={event => setEditor({ ...editor, interval: Number(event.target.value) })}><option value={3600}>1 小时</option><option value={21600}>6 小时</option><option value={43200}>12 小时</option><option value={86400}>24 小时</option><option value={604800}>7 天</option></select></label><label className="subscription-enabled">自动刷新<span><input type="checkbox" checked={editor.enabled} onChange={event => setEditor({ ...editor, enabled: event.target.checked })} />启用</span></label></div> : <p className="subscription-onetime-hint">一次性链接：导入时拉取一次，之后不自动刷新；更新节点请重新获取订阅链接后再次导入。</p>}<button className="primary-button modal-submit" disabled={Boolean(busy)}>{busy ? "正在保存与解析…" : "保存订阅"}</button></form></div>}
     {filterEditor && <div className="modal-backdrop" onMouseDown={() => !filterEditor.aiBusy && setFilterEditor(null)}><form className="user-modal subscription-filter-modal" role="dialog" aria-modal="true" aria-labelledby="filter-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={saveFilter}>
       <div className="modal-heading"><div><span className="eyebrow">节点过滤</span><h3 id="filter-editor-title">{filterEditor.name}</h3></div><button type="button" aria-label="关闭节点过滤" disabled={filterEditor.aiBusy} onClick={() => setFilterEditor(null)}><X /></button></div>

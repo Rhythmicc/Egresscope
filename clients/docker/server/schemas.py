@@ -52,6 +52,36 @@ class SubscriptionUpdateRequest(BaseModel):
     urlRepeatable: bool | None = None
 
 
+class ComboRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    subscriptionIds: list[str] = Field(min_length=1, max_length=20)
+    prefixMode: str = Field(default="provider", pattern="^(provider|auto)$")
+
+    @field_validator("subscriptionIds")
+    @classmethod
+    def validate_subscription_ids(cls, values: list[str]) -> list[str]:
+        normalized = list(dict.fromkeys(str(value).strip() for value in values if str(value).strip()))
+        if not normalized:
+            raise ValueError("组合至少需要选择一个订阅")
+        return normalized
+
+
+class ComboUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    subscriptionIds: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    prefixMode: str | None = Field(default=None, pattern="^(provider|auto)$")
+
+    @field_validator("subscriptionIds")
+    @classmethod
+    def validate_subscription_ids(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        normalized = list(dict.fromkeys(str(value).strip() for value in values if str(value).strip()))
+        if not normalized:
+            raise ValueError("组合至少需要选择一个订阅")
+        return normalized
+
+
 class NodeRenameRule(BaseModel):
     pattern: str = Field(min_length=1, max_length=240)
     replacement: str = Field(default="", max_length=240)
@@ -119,6 +149,10 @@ class RuleSetUpdateRequest(BaseModel):
 
 class RuleMoveRequest(BaseModel):
     direction: str = Field(pattern="^(up|down)$")
+
+
+class RuleSetReorderRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class CustomRuleRequest(BaseModel):
