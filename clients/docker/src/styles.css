@@ -1748,6 +1748,7 @@ body { font-size: 15px; }
   .system-page > .strategy-intro,
   .system-page > .system-message { flex: 0 0 auto; }
   .proxy-groups { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-right: 4px; }
+  .smart-eval-workspace { min-height: 0; flex: 1 1 auto; align-content: start; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 4px 20px 0; }
 
   .rule-set-panel { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; overflow: hidden; }
   .rule-toolbar,
@@ -1757,11 +1758,15 @@ body { font-size: 15px; }
   .custom-rules-panel .compact-panel-head { flex: 0 0 auto; }
   .custom-rule-list { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 
-  .subscriptions-page { overflow-y: auto; overscroll-behavior: contain; }
-  .subscription-panel { flex: 0 0 auto; display: flex; flex-direction: column; overflow: visible; }
+  .main-content > .page-content.subscriptions-page { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .subscription-panel,
+  .combo-panel { flex: 0 0 auto; display: flex; flex-direction: column; overflow: visible; }
+  .subscriptions-page::after { content: ""; display: block; flex: 0 0 24px; }
   .subscription-panel-head { flex: 0 0 auto; }
   .subscription-list { flex: 0 0 auto; align-content: start; overflow: visible; }
 
+  .gateway-page > .proxy-access,
+  .gateway-page > .gateway-kernel { min-height: 0; flex: 1 1 auto; align-content: start; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
   .gateway-runtime,
   .gateway-events { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-right: 4px; }
   .gateway-events { display: flex; flex-direction: column; overflow: hidden; }
