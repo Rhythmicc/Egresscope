@@ -198,6 +198,13 @@ SUBSCRIPTION_URL="https://www.g94cloud.com/api/subscription/users/get_subscripti
             store.save(subscription_id="sub-g94")
             self.assertFalse(store.is_gateway_active())
 
+            # Disabling G94 bridge clears mantle nodes and stops direct-rule injection.
+            disabled_pub = store.save(enabled=False, tunnel_enabled=False, mantle_nodes=[])
+            self.assertFalse(disabled_pub["enabled"])
+            self.assertEqual(disabled_pub["mantleNodeCount"], 0)
+            raw_after = store.get_raw()
+            self.assertFalse(bool(raw_after["enabled"] and raw_after["mantleNodes"]))
+
             with db_ctx() as c:
                 c.execute("UPDATE subscriptions SET gateway_enabled = 0 WHERE id = 'sub-other'")
                 c.execute("UPDATE subscriptions SET gateway_enabled = 1 WHERE id = 'sub-g94'")

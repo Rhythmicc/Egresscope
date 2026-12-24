@@ -1427,7 +1427,7 @@ class SubscriptionStore:
                 content, usage = await _download_subscription(sub_url, user_agent=ua)
                 source_format, raw_nodes = _parse_subscription(content)
                 resolved_mantle: list[dict[str, Any]] = []
-                if is_g94:
+                if is_g94 and bool(g94_raw.get("enabled")):
                     mantle_nodes = await _download_g94_mantle_nodes(sub_url)
                     if mantle_nodes:
                         raw_nodes, resolved_mantle = merge_g94_mantle_nodes(raw_nodes, mantle_nodes)
@@ -1582,7 +1582,7 @@ class SubscriptionStore:
 
     def overlay_config(self, config: dict[str, Any]) -> dict[str, Any]:
         g94_raw = g94_store.get_raw()
-        has_g94 = bool(g94_raw["enabled"] or g94_raw["mantleNodes"])
+        has_g94 = bool(g94_raw["enabled"] and g94_raw["mantleNodes"])
         nodes, _, _ = self.resolve_gateway_nodes()
         if not nodes:
             active_combo = combos.gateway_combo()
@@ -4901,16 +4901,18 @@ async def update_g94_settings(request: G94SettingsRequest, admin: dict[str, Any]
         sub_url: str | None = None
         if request.subscriptionUrl:
             sub_url = await _validate_subscription_url(request.subscriptionUrl)
-        await asyncio.to_thread(
-            g94_store.save,
-            enabled=request.enabled,
-            tunnel_enabled=request.tunnelEnabled,
-            api_base_url=api_base_url,
-            gateway_url=request.gatewayUrl,
-            nexus_uuid=request.nexusUuid,
-            nexus_secret=request.nexusSecret if request.nexusSecret else None,
-            subscription_url=sub_url,
-        )
+        save_kwargs: dict[str, Any] = {
+            "enabled": request.enabled,
+            "tunnel_enabled": request.tunnelEnabled,
+            "api_base_url": api_base_url,
+            "gateway_url": request.gatewayUrl,
+            "nexus_uuid": request.nexusUuid,
+            "nexus_secret": request.nexusSecret if request.nexusSecret else None,
+            "subscription_url": sub_url,
+        }
+        if not request.enabled:
+            save_kwargs["mantle_nodes"] = []
+        await asyncio.to_thread(g94_store.save, **save_kwargs)
         status = await g94_supervisor.sync()
         await asyncio.to_thread(_record_audit, admin["id"], "update", "g94_settings", "1")
         return {"g94": status}
