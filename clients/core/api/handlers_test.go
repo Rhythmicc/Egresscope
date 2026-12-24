@@ -21,8 +21,9 @@ import (
 )
 
 type fakeCore struct {
-	running   bool
-	applyErr  error
+	running      bool
+	proxyRunning bool
+	applyErr     error
 	applyFn   func(config.AppState) error
 	applied   []config.AppState
 	proxies   map[string]core.ProxyNode
@@ -48,10 +49,10 @@ type fakeCore struct {
 }
 
 func (f *fakeCore) Status() core.RuntimeStatus {
-	return core.RuntimeStatus{Running: f.running, CoreVersion: "v1.19.34", PID: 999}
+	return core.RuntimeStatus{Running: f.running, ProxyRunning: f.running && f.proxyRunning, CoreVersion: "v1.19.34", PID: 999}
 }
 func (f *fakeCore) Start(_ context.Context) error { f.running = true; return nil }
-func (f *fakeCore) Stop(_ context.Context) error  { f.running = false; return nil }
+func (f *fakeCore) Stop(_ context.Context) error  { f.running = false; f.proxyRunning = false; return nil }
 func (f *fakeCore) ApplyState(_ context.Context, next config.AppState, forceRestart bool) error {
 	f.applied = append(f.applied, next)
 	if forceRestart {
@@ -66,6 +67,7 @@ func (f *fakeCore) ApplyState(_ context.Context, next config.AppState, forceRest
 		return f.applyErr
 	}
 	f.running = true
+	f.proxyRunning = next.Settings.ProxyEnabled
 	return nil
 }
 func (f *fakeCore) ReloadRenderedConfig(_ context.Context, next config.AppState) error {
@@ -1466,5 +1468,159 @@ func TestMultiProfileToggleAndSetActive(t *testing.T) {
 	}
 	if got := store.GetState().EffectiveActiveProfileIDs(); len(got) != 2 || got[0] != profB.ID || got[1] != profA.ID {
 		t.Fatalf("expected [%s %s], got %v", profB.ID, profA.ID, got)
+	}
+}
+
+func TestTailscaleIndependentEnableAndDisableWithZeroProfiles(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := &fakeCore{}
+	fs := &fakeSysproxy{}
+	router := NewRouter(Dependencies{
+		Store:      store,
+		Core:       fc,
+		Sysproxy:   fs,
+		Fetcher:    &fakeFetcher{},
+		Mode:       "service",
+		Privileged: true,
+		IPCToken:   "tok-ts-only",
+	})
+
+	putTS := func(enabled bool) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(map[string]any{"enabled": enabled})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/tailscale", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer tok-ts-only")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Enable Tailscale with 0 profiles and TUNEnabled=false -> legal, starts core.
+	rec := putTS(true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling Tailscale with 0 profiles, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !fc.running || !store.GetState().Settings.Tailscale.Enabled {
+		t.Fatalf("expected core running and tailscale enabled, running=%v ts=%v", fc.running, store.GetState().Settings.Tailscale.Enabled)
+	}
+	var stResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &stResp); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stResp["tunScope"]; !ok {
+		t.Fatalf("expected tunScope in status response, got %v", stResp)
+	}
+
+	// Disable Tailscale with 0 profiles -> cleanly stops core back to standby.
+	rec = putTS(false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling Tailscale with 0 profiles, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if fc.running || store.GetState().Settings.Tailscale.Enabled {
+		t.Fatalf("expected core stopped back to standby, running=%v ts=%v", fc.running, store.GetState().Settings.Tailscale.Enabled)
+	}
+}
+
+func TestOrthogonalProxyAndTailscaleWithSavedProfiles(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := &fakeCore{}
+	fs := &fakeSysproxy{}
+	router := NewRouter(Dependencies{
+		Store:      store,
+		Core:       fc,
+		Sysproxy:   fs,
+		Fetcher:    &fakeFetcher{},
+		Mode:       "service",
+		Privileged: true,
+		IPCToken:   "tok-ortho",
+	})
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Authorization", "Bearer tok-ortho")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Import 2 subscriptions into hybrid pool, then stop proxy so we start from (Proxy=OFF, TS=OFF) with 2 saved profiles.
+	rec := doReq(http.MethodPost, "/api/v1/profiles", map[string]any{
+		"name": "G94Cloud", "kind": "local_yaml",
+		"yaml": "proxies:\n  - {name: '🇭🇰 HK-1', type: ss, server: 198.51.100.1, port: 443}\n",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add profile 1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/profiles", map[string]any{
+		"name": "Nexitally", "kind": "local_yaml",
+		"yaml": "proxies:\n  - {name: '🇺🇸 US-1', type: ss, server: 198.51.100.2, port: 443}\n",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add profile 2 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/core/stop", nil)
+	if rec.Code != http.StatusOK || fc.running || fc.proxyRunning {
+		t.Fatalf("expected stopped after core/stop with TS off: code=%d running=%v proxyRunning=%v", rec.Code, fc.running, fc.proxyRunning)
+	}
+	if len(store.GetState().EffectiveActiveProfileIDs()) != 2 {
+		t.Fatalf("expected 2 saved active profiles preserved, got %v", store.GetState().EffectiveActiveProfileIDs())
+	}
+
+	// 1. Enable Tailscale while Proxy=OFF -> engine runs for Tailscale ONLY, proxyRunning=false, 2 profiles preserved.
+	rec = doReq(http.MethodPut, "/api/v1/tailscale", map[string]any{"enabled": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/tailscale true failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !fc.running || fc.proxyRunning || store.GetState().Settings.ProxyEnabled || !store.GetState().Settings.Tailscale.Enabled {
+		t.Fatalf("expected Tailscale-only state: running=%v proxyRunning=%v proxyEnabled=%v ts=%v",
+			fc.running, fc.proxyRunning, store.GetState().Settings.ProxyEnabled, store.GetState().Settings.Tailscale.Enabled)
+	}
+	if fs.enabled {
+		t.Fatalf("sysproxy must stay off when Proxy=OFF")
+	}
+
+	// 2. Start Proxy (POST /api/v1/core/start) -> (Proxy=ON, TS=ON).
+	rec = doReq(http.MethodPost, "/api/v1/core/start", nil)
+	if rec.Code != http.StatusOK || !fc.running || !fc.proxyRunning || !store.GetState().Settings.ProxyEnabled {
+		t.Fatalf("expected Proxy=ON + TS=ON: code=%d running=%v proxyRunning=%v", rec.Code, fc.running, fc.proxyRunning)
+	}
+
+	// 3. Stop Proxy (POST /api/v1/core/stop) -> MUST NOT kill Tailscale! (Proxy=OFF, TS=ON), 2 profiles still preserved.
+	rec = doReq(http.MethodPost, "/api/v1/core/stop", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/core/stop failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !fc.running || fc.proxyRunning || store.GetState().Settings.ProxyEnabled || !store.GetState().Settings.Tailscale.Enabled {
+		t.Fatalf("stopping proxy must keep Tailscale alive: running=%v proxyRunning=%v proxyEnabled=%v ts=%v",
+			fc.running, fc.proxyRunning, store.GetState().Settings.ProxyEnabled, store.GetState().Settings.Tailscale.Enabled)
+	}
+	if len(store.GetState().EffectiveActiveProfileIDs()) != 2 {
+		t.Fatalf("expected 2 saved profiles preserved after stopping proxy")
+	}
+
+	// 4. Simulate core stopped with Tailscale enabled -> POST /api/v1/tailscale/connect must recover and start core!
+	fc.running = false
+	rec = doReq(http.MethodPost, "/api/v1/tailscale/connect", nil)
+	if rec.Code != http.StatusOK || !fc.running || fc.proxyRunning {
+		t.Fatalf("tailscale/connect from stopped must bring Tailscale up without proxy: code=%d running=%v proxyRunning=%v",
+			rec.Code, fc.running, fc.proxyRunning)
+	}
+
+	// 5. Turn Tailscale OFF while Proxy=OFF -> cleanly returns to standby (running=false).
+	rec = doReq(http.MethodPut, "/api/v1/tailscale", map[string]any{"enabled": false})
+	if rec.Code != http.StatusOK || fc.running || fc.proxyRunning {
+		t.Fatalf("expected full standby when both OFF: code=%d running=%v proxyRunning=%v", rec.Code, fc.running, fc.proxyRunning)
 	}
 }

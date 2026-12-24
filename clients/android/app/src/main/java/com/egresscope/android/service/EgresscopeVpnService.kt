@@ -16,6 +16,7 @@ import com.egresscope.android.R
 import com.egresscope.android.core.DaemonController
 import com.egresscope.android.core.NativeBridge
 import com.egresscope.android.core.SocketProtector
+import com.egresscope.android.data.DaemonClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -118,12 +119,37 @@ class EgresscopeVpnService : VpnService() {
             override fun protect(fd: Int): Boolean = this@EgresscopeVpnService.protect(fd)
         })
 
+        val status = runCatching { DaemonClient(info.port, info.token).getStatus() }.getOrNull()
+        val tailscaleOnly = status != null && !status.hasActiveProfile && status.tailscale.enabled
+
         val builder = Builder()
             .setSession("Egresscope")
             .setMtu(9000)
             .addAddress("198.18.0.1", 30)
-            .addRoute("0.0.0.0", 0)
             .addDnsServer("198.18.0.2")
+
+        if (tailscaleOnly && status != null) {
+            builder.addRoute("100.64.0.0", 10)
+            builder.addRoute("100.100.100.100", 32)
+            builder.addRoute("198.18.0.2", 32)
+            val extraCidrs = status.tailscale.peers.flatMap { it.routes } + status.settings.tailscale.extraRoutes
+            extraCidrs.map { it.trim() }.distinct().forEach { entry ->
+                val parts = entry.split("/")
+                val ip = parts[0]
+                if (!ip.contains(':') && ip.matches(Regex("""^\d{1,3}(\.\d{1,3}){3}$"""))) {
+                    val prefix = if (parts.size == 2) parts[1].toIntOrNull() ?: 32 else 32
+                    if (prefix in 1..32) {
+                        runCatching { builder.addRoute(ip, prefix) }
+                    }
+                }
+            }
+            builder.addSearchDomain("ts.net")
+            if (status.tailscale.magicDnsSuffix.isNotBlank()) {
+                builder.addSearchDomain(status.tailscale.magicDnsSuffix.trim('.'))
+            }
+        } else {
+            builder.addRoute("0.0.0.0", 0)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -153,7 +179,7 @@ class EgresscopeVpnService : VpnService() {
         }
 
         DaemonController.setVpnState(active = true, busy = false)
-        updateNotification("已连接 · 代理与内置 Tailscale 运行中")
+        updateNotification(if (tailscaleOnly) "已连接 · 仅 Tailscale 组网运行中" else "已连接 · 代理与内置 Tailscale 运行中")
         return true
     }
 

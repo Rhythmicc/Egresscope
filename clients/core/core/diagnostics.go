@@ -162,7 +162,7 @@ func (m *Manager) buildProbeClient() (*http.Client, bool) {
 			Timeout: 3 * time.Second,
 		}).DialContext,
 	}
-	if running && st.Settings.MixedPort > 0 {
+	if running && st.Settings.ProxyEnabled && st.Settings.MixedPort > 0 {
 		proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", st.Settings.MixedPort))
 		if err == nil {
 			transport.Proxy = http.ProxyURL(proxyURL)
@@ -184,7 +184,7 @@ func (m *Manager) CachedEgress() EgressInfo {
 	cached := m.egressCache
 	probing := m.egressProbing
 	stale := cached.CheckedAt == nil || (cached.IP == "" && cached.Error == "") || time.Since(*cached.CheckedAt) >= egressCacheTTL
-	shouldRefresh := stale && !probing && m.Status().Running
+	shouldRefresh := stale && !probing && m.Status().ProxyRunning
 	if shouldRefresh {
 		m.egressProbing = true
 	}
@@ -429,7 +429,7 @@ func (m *Manager) CachedServices() ServiceProbesSnapshot {
 	cached := cloneServicesSnapshot(m.servicesCache)
 	probing := m.servicesProbing
 	stale := cached.CheckedAt == nil || len(cached.Services) == 0 || time.Since(*cached.CheckedAt) >= servicesCacheTTL
-	shouldRefresh := stale && !probing && m.Status().Running
+	shouldRefresh := stale && !probing && m.Status().ProxyRunning
 	if shouldRefresh {
 		m.servicesProbing = true
 	}

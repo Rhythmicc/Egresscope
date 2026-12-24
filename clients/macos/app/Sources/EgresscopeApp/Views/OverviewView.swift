@@ -67,11 +67,14 @@ struct OverviewView: View {
                     outboundModeCard
                         .frame(maxWidth: .infinity)
                     HStack(spacing: gap) {
+                        let proxyOn = appState.status.proxyRunning
+                        let sysProxyOn = proxyOn && appState.status.settings.systemProxy
+                        let fullTunOn = proxyOn && appState.status.settings.tunEnabled
                         toggleCard(
                             title: "系统代理",
                             symbol: "shuffle",
-                            isOn: appState.status.settings.systemProxy,
-                            subtitle: appState.status.settings.systemProxy ? "已开启" : "已关闭"
+                            isOn: sysProxyOn,
+                            subtitle: sysProxyOn ? "已开启" : "已关闭"
                         ) { next in
                             Task { await appState.setSystemProxy(next) }
                         }
@@ -80,9 +83,9 @@ struct OverviewView: View {
                         toggleCard(
                             title: "虚拟网卡",
                             symbol: "shield.lefthalf.filled",
-                            isOn: appState.status.settings.tunEnabled,
+                            isOn: fullTunOn,
                             subtitle: tunToggleSubtitle,
-                            accentIcon: true
+                            accentIcon: fullTunOn || (appState.status.tunInterfaceActive && appState.status.tunScope == "tailscale")
                         ) { next in
                             Task { await appState.setTUNEnabled(next) }
                         }
@@ -126,29 +129,71 @@ struct OverviewView: View {
     // MARK: - Row 1: Hero Connection Card
 
     private var tunToggleSubtitle: String {
-        if appState.status.settings.tunEnabled {
+        if appState.status.proxyRunning && appState.status.settings.tunEnabled {
             if appState.status.tunInterfaceActive {
-                if !appState.status.tunDevice.isEmpty {
-                    return "已开启 · \(appState.status.tunDevice)"
+                let dev = appState.status.tunDevice.isEmpty ? "utun" : appState.status.tunDevice
+                if appState.status.tunScope == "tailscale" {
+                    return "仅 Tailscale · \(dev)"
                 }
-                return "已开启"
+                return "已开启 · \(dev)"
             }
-            return appState.status.running ? "开启失败" : "待启动"
+            return "开启失败"
+        }
+        if appState.status.tunInterfaceActive && appState.status.tunScope == "tailscale" {
+            let dev = appState.status.tunDevice.isEmpty ? "utun" : appState.status.tunDevice
+            return "独立组网 · \(dev)"
         }
         return appState.status.privileged ? "已关闭" : "需授权"
     }
 
     private var heroConnectionCard: some View {
         let running = appState.status.running
+        let proxyRunning = appState.status.proxyRunning
+        let ts = appState.status.tailscale
+        let tsEnabled = appState.status.settings.tailscale.enabled
+        let tsConnected = tsEnabled && ts.state == "connected"
+        let tsStandalone = !proxyRunning && running && tsEnabled
         let egress = appState.status.egress
         let dark = colorScheme == .dark
-        let hasIP = !(egress?.ip.isEmpty ?? true)
-        let displayIP = hasIP ? (egress?.ip ?? "") : (running ? "探测中..." : "未连接")
-        let flag = hasIP ? EgressFormat.flagEmoji(for: egress?.countryCode ?? "") : "🌐"
+        let hasProxyIP = proxyRunning && !(egress?.ip.isEmpty ?? true)
+        let tsIP = ts.selfPeer?.primaryIPv4 ?? ts.tailscaleIp
+        let copyableValue = hasProxyIP ? (egress?.ip ?? "") : (tsConnected ? tsIP : "")
+        let displayHeadline: String = {
+            if proxyRunning {
+                return hasProxyIP ? (egress?.ip ?? "") : "探测中..."
+            }
+            if tsConnected {
+                return tsIP.isEmpty ? "Tailscale 已连接" : tsIP
+            }
+            if tsStandalone {
+                return ts.state == "needs_login" ? "Tailscale 待登录" : "Tailscale 连接中..."
+            }
+            return "未连接"
+        }()
+        let flag = hasProxyIP ? EgressFormat.flagEmoji(for: egress?.countryCode ?? "") : (tsStandalone ? "🔗" : "🌐")
         let orgText: String = {
-            if let org = egress?.org, !org.isEmpty { return org }
-            if let node = appState.activeSelectedNodeName, !node.isEmpty { return node }
-            return running ? "—" : "核心已停止"
+            if proxyRunning {
+                if let org = egress?.org, !org.isEmpty { return org }
+                if let node = appState.activeSelectedNodeName, !node.isEmpty { return node }
+                return "—"
+            }
+            if tsConnected {
+                return "未启用网络代理 · 公网直连"
+            }
+            if tsStandalone {
+                return "仅运行 Tailscale 组网"
+            }
+            return "核心已停止"
+        }()
+        let statusBadgeText: String = {
+            if proxyRunning { return "代理运行中" }
+            if tsStandalone { return "代理已关闭" }
+            return "已停止"
+        }()
+        let statusBadgeColor: Color = {
+            if proxyRunning { return Color.green }
+            if tsStandalone { return Color.secondary }
+            return Color.orange
         }()
 
         return HStack(alignment: .center, spacing: 14) {
@@ -163,39 +208,41 @@ struct OverviewView: View {
                         Circle()
                             .fill(Color.white)
                             .frame(width: 5.5, height: 5.5)
-                        Text(running ? "运行中" : "已停止")
+                        Text(statusBadgeText)
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8.5)
                     .padding(.vertical, 2.5)
                     .background(
-                        (running ? Color.green : Color.orange).opacity(dark ? 0.85 : 0.92),
+                        statusBadgeColor.opacity(dark ? 0.85 : 0.92),
                         in: Capsule()
                     )
 
-                    if appState.status.settings.tailscale.enabled {
-                        let ts = appState.status.tailscale
+                    if tsEnabled {
                         Button {
                             appState.selectedTab = .mesh
                         } label: {
                             HStack(spacing: 4) {
                                 Circle()
-                                    .fill(ts.state == "connected" ? Color.green : (ts.state == "needs_login" ? EgressTheme.accent : Color.orange))
+                                    .fill(tsConnected ? Color.green : (ts.state == "needs_login" ? EgressTheme.accent : Color.orange))
                                     .frame(width: 5.5, height: 5.5)
-                                Text(ts.state == "needs_login" ? "Tailscale 待登录" : "Tailscale")
+                                Text(tsConnected ? "Tailscale 已连接" : (ts.state == "needs_login" ? "Tailscale 待登录" : "Tailscale"))
                                     .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(EgressTheme.secondaryText)
+                                    .foregroundStyle(tsConnected ? Color.green : EgressTheme.secondaryText)
                             }
                             .padding(.horizontal, 7.5)
                             .padding(.vertical, 2.5)
-                            .background(EgressTheme.bentoInsetSurface, in: Capsule())
+                            .background(
+                                (tsConnected ? Color.green.opacity(0.12) : EgressTheme.bentoInsetSurface),
+                                in: Capsule()
+                            )
                         }
                         .buttonStyle(.plain)
                     }
                 }
 
-                // Middle exit IP + flag + tags
+                // Middle exit IP (or standalone Tailscale IP) + flag + tags
                 HStack(alignment: .center, spacing: 11) {
                     Text(flag)
                         .font(.system(size: 32))
@@ -205,50 +252,69 @@ struct OverviewView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Button {
-                                if hasIP {
-                                    copyText(displayIP)
+                                if !copyableValue.isEmpty {
+                                    copyText(copyableValue)
                                     copiedEgressIP = true
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedEgressIP = false }
                                 }
                             } label: {
-                                Text(copiedEgressIP ? "已复制 IP" : displayIP)
+                                Text(copiedEgressIP ? "已复制 IP" : displayHeadline)
                                     .font(.system(size: 19, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(EgressTheme.primaryText)
                                     .lineLimit(1)
                             }
                             .buttonStyle(.plain)
 
-                            Button {
-                                Task { await appState.refreshEgress() }
-                            } label: {
-                                if appState.refreshingEgress {
-                                    ProgressView().controlSize(.mini)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(EgressTheme.tertiaryText)
+                            if proxyRunning {
+                                Button {
+                                    Task { await appState.refreshEgress() }
+                                } label: {
+                                    if appState.refreshingEgress {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(EgressTheme.tertiaryText)
+                                    }
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("刷新出口 IP")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("刷新出口 IP")
                         }
 
                         HStack(spacing: 5) {
-                            if let ispType = egress?.ispType, !ispType.isEmpty {
-                                Text(ispType)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(EgressTheme.secondaryText)
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                            if let via = egress?.viaProxy, hasIP {
-                                Text(via ? "代理" : "直连")
+                            if proxyRunning {
+                                if let ispType = egress?.ispType, !ispType.isEmpty {
+                                    Text(ispType)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(EgressTheme.secondaryText)
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                                if let via = egress?.viaProxy, hasProxyIP {
+                                    Text(via ? "代理" : "直连")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .background((via ? Color.orange : Color.green).opacity(0.9), in: Capsule())
+                                }
+                            } else if tsConnected {
+                                Text("独立组网")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 6.5)
                                     .padding(.vertical, 2)
-                                    .background((via ? Color.orange : Color.green).opacity(0.9), in: Capsule())
+                                    .background(EgressTheme.teal.opacity(0.92), in: Capsule())
+                                if appState.status.tunInterfaceActive && !appState.status.tunDevice.isEmpty {
+                                    Text(appState.status.tunDevice)
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(EgressTheme.secondaryText)
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
                             }
                         }
                     }
@@ -282,10 +348,11 @@ struct OverviewView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            LiquidGlassPowerButton(isRunning: running) {
+            LiquidGlassPowerButton(isRunning: proxyRunning) {
                 Task { await appState.toggleCoreRunning() }
             }
             .disabled(!appState.connected)
+            .help(proxyRunning ? "关闭网络代理（不影响 Tailscale 组网）" : "开启网络代理")
             .padding(.trailing, 4)
         }
         .padding(.horizontal, 18)

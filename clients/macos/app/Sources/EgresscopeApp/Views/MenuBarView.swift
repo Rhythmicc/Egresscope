@@ -93,19 +93,32 @@ struct MenuBarView: View {
     }
 
     private var togglesSection: some View {
-        VStack(spacing: 8) {
+        let proxyOn = appState.status.proxyRunning
+        let ts = appState.status.tailscale
+        let tsEnabled = appState.status.settings.tailscale.enabled
+        let tsSubtitle: String = {
+            if !tsEnabled { return "已关闭" }
+            if ts.state == "connected" {
+                let ip = ts.selfPeer?.primaryIPv4 ?? ts.tailscaleIp
+                let prefix = proxyOn ? "已连接" : "独立组网"
+                return ip.isEmpty ? prefix : "\(prefix) · \(ip)"
+            }
+            if ts.state == "needs_login" { return "待浏览器登录" }
+            return "连接中..."
+        }()
+        return VStack(spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("系统代理")
                         .font(.system(size: 14.5, weight: .medium))
                         .foregroundStyle(EgressTheme.primaryText)
-                    Text("127.0.0.1:\(String(appState.status.settings.mixedPort))")
+                    Text(proxyOn && appState.status.settings.systemProxy ? "127.0.0.1:\(String(appState.status.settings.mixedPort))" : "已关闭")
                         .font(.caption2.monospaced())
                         .foregroundStyle(EgressTheme.secondaryText)
                 }
                 Spacer()
                 Toggle("系统代理", isOn: Binding(
-                    get: { appState.status.settings.systemProxy },
+                    get: { proxyOn && appState.status.settings.systemProxy },
                     set: { enabled in Task { await appState.setSystemProxy(enabled) } }
                 ))
                 .toggleStyle(.egressSwitch(showsLabel: false))
@@ -127,14 +140,39 @@ struct MenuBarView: View {
                                 .foregroundStyle(.orange)
                         }
                     }
-                    Text(appState.status.privileged ? appState.status.settings.tunStack : "未授权")
+                    Text(
+                        appState.status.tunScope == "tailscale" && appState.status.tunInterfaceActive
+                            ? "独立组网运行中（未接管公网）"
+                            : (appState.status.privileged ? appState.status.settings.tunStack : "未授权")
+                    )
                         .font(.caption2)
                         .foregroundStyle(EgressTheme.secondaryText)
                 }
                 Spacer()
                 Toggle("TUN 虚拟网卡", isOn: Binding(
-                    get: { appState.status.settings.tunEnabled },
+                    get: { proxyOn && appState.status.settings.tunEnabled },
                     set: { enabled in Task { await appState.setTUNEnabled(enabled) } }
+                ))
+                .toggleStyle(.egressSwitch(showsLabel: false))
+            }
+
+            Rectangle()
+                .fill(EgressTheme.divider)
+                .frame(height: 1)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Tailscale 组网")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(EgressTheme.primaryText)
+                    Text(tsSubtitle)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(tsEnabled && ts.state == "connected" ? EgressTheme.teal : EgressTheme.secondaryText)
+                }
+                Spacer()
+                Toggle("Tailscale 组网", isOn: Binding(
+                    get: { tsEnabled },
+                    set: { enabled in Task { await appState.setTailscaleEnabled(enabled) } }
                 ))
                 .toggleStyle(.egressSwitch(showsLabel: false))
             }
@@ -190,7 +228,7 @@ struct MenuBarView: View {
             Button {
                 Task { await appState.toggleCoreRunning() }
             } label: {
-                Text(appState.status.running ? "停止" : "启动")
+                Text(appState.status.proxyRunning ? "停止代理" : "启动代理")
             }
             .secondaryGlassButton()
 

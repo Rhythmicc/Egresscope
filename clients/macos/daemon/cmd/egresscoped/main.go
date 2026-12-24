@@ -70,6 +70,7 @@ func main() {
 
 	coreMgr := core.NewManager(store, resolvedCoreDir, *ownerUID, *ownerGID)
 	coreMgr.SetAndroidMode(false)
+	coreMgr.SetPrivileged(privileged)
 	coreMgr.SetEmbeddedEngine(mihomoengine.New(mihomoengine.Options{
 		AndroidMode:   false,
 		SmartEngine:   coreMgr.SmartEngine(),
@@ -110,19 +111,19 @@ func main() {
 		},
 	})
 
-	if initSt := store.GetState(); len(initSt.EffectiveActiveProfileIDs()) > 0 || initSt.Settings.Tailscale.Enabled {
+	if initSt := store.GetState(); initSt.Settings.ProxyEnabled || initSt.Settings.Tailscale.Enabled {
 		if err := coreMgr.Start(ctx); err != nil {
 			coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("initial core start failed: %v", err))
 		} else {
 			st := store.GetState()
-			if st.Settings.SystemProxy {
+			if st.Settings.ProxyEnabled && st.Settings.SystemProxy {
 				if _, spErr := sysProxyMgr.Enable(ctx, st.Settings.MixedPort); spErr != nil {
 					coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("apply initial system proxy failed: %v", spErr))
 				}
 			}
 		}
 	} else {
-		coreMgr.AppendLog("daemon", "info", "standby: awaiting subscription import before starting core")
+		coreMgr.AppendLog("daemon", "info", "standby: neither network proxy nor Tailscale enabled")
 	}
 
 	rtInfo := config.RuntimeInfo{

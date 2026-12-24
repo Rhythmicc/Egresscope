@@ -151,7 +151,7 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 		}
 	}
 
-	if len(initState.EffectiveActiveProfileIDs()) > 0 || initState.Settings.Tailscale.Enabled {
+	if initState.Settings.ProxyEnabled || initState.Settings.Tailscale.Enabled {
 		startCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := mgr.Start(startCtx); err != nil {
@@ -213,6 +213,7 @@ func attachVpnFd(masterFD int) string {
 	}
 	_, _ = store.Update(func(s *config.AppState) error {
 		s.Settings.TUNEnabled = true
+		s.Settings.ProxyEnabled = len(s.EffectiveActiveProfileIDs()) > 0
 		return nil
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

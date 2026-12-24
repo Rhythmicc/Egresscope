@@ -134,20 +134,37 @@ struct SettingsView: View {
                 }
 
                 settingRow("网卡状态") {
+                    let dev = appState.status.tunDevice.isEmpty ? "utun" : appState.status.tunDevice
                     let tunLabel: String = {
                         if appState.status.tunInterfaceActive {
-                            return appState.status.tunDevice.isEmpty ? "utun 活跃" : "\(appState.status.tunDevice) 活跃"
+                            if appState.status.tunScope == "tailscale" {
+                                return "\(dev) 仅 Tailscale 组网"
+                            }
+                            return "\(dev) 全局代理"
                         }
                         return appState.status.settings.tunEnabled && appState.status.running ? "启动失败" : "未激活"
+                    }()
+                    let tunTone: Color = {
+                        if appState.status.tunInterfaceActive {
+                            return appState.status.tunScope == "tailscale" ? EgressTheme.teal : .green
+                        }
+                        return appState.status.settings.tunEnabled && appState.status.running ? .red : EgressTheme.secondaryText
                     }()
                     StatusPill(
                         label: tunLabel,
                         symbol: appState.status.tunInterfaceActive ? "checkmark.shield.fill" : "shield.slash",
-                        tone: appState.status.tunInterfaceActive ? .green : (appState.status.settings.tunEnabled && appState.status.running ? .red : EgressTheme.secondaryText)
+                        tone: tunTone
                     )
                 }
 
-                if appState.status.externalTailscaleDetected && !appState.status.settings.tailscale.enabled {
+                if appState.status.tunInterfaceActive && appState.status.tunScope == "tailscale" {
+                    settingRow("组网共存") {
+                        Text("当前仅接管 100.64.0.0/10 与 MagicDNS，常规公网流量与 Surge 等其他代理不受影响")
+                            .font(.caption)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .multilineTextAlignment(.trailing)
+                    }
+                } else if appState.status.externalTailscaleDetected && !appState.status.settings.tailscale.enabled {
                     settingRow("Tailscale 共存") {
                         Text("已检测到系统官方 Tailscale（\(appState.status.externalTailscaleIface)），TUN 已自动放行 100.64.0.0/10")
                             .font(.caption)
@@ -166,7 +183,7 @@ struct SettingsView: View {
                     SectionHeading(title: "内核网络")
                     Spacer()
                     GlassCluster(spacing: 8) {
-                        Button(appState.status.running ? "停止" : "启动") {
+                        Button(appState.status.proxyRunning ? "停止代理" : "启动代理") {
                             Task { await appState.toggleCoreRunning() }
                         }
                         .secondaryGlassButton()

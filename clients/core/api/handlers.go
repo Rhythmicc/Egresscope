@@ -155,13 +155,14 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		sysproxyServices = []string{}
 	}
 
-	tunInterfaceActive := coreSt.Running && st.Settings.TUNEnabled && h.canEnableTUN()
+	tunInterfaceActive := coreSt.Running && ((st.Settings.ProxyEnabled && st.Settings.TUNEnabled) || st.Settings.Tailscale.Enabled) && h.canEnableTUN()
 	if coreSt.TUNKnown {
 		tunInterfaceActive = coreSt.TUNActive
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"running":                   coreSt.Running,
+		"proxyRunning":              coreSt.ProxyRunning,
 		"mode":                      h.deps.Mode,
 		"privileged":                h.deps.Privileged,
 		"serviceInstalled":          svcSt.Installed,
@@ -185,6 +186,7 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"sysproxyServices":          sysproxyServices,
 		"tunInterfaceActive":        tunInterfaceActive,
 		"tunDevice":                 coreSt.TUNDevice,
+		"tunScope":                  coreSt.TUNScope,
 		"externalTailscaleDetected": coreSt.ExternalTailscale,
 		"externalTailscaleIface":    coreSt.ExternalTailscaleIface,
 		"geoip":                     h.deps.Core.GeoIPStatus(),
@@ -197,17 +199,35 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) handleCoreStart(w http.ResponseWriter, r *http.Request) {
-	st := h.deps.Store.GetState()
-	if st.Settings.TUNEnabled && !h.canEnableTUN() {
+	prevState := h.deps.Store.GetState()
+	if prevState.Settings.TUNEnabled && !h.canEnableTUN() {
 		writeError(w, http.StatusConflict, "service_required", "TUN mode requires privileged Service Mode (LaunchDaemon)")
 		return
 	}
-	if err := h.deps.Core.Start(r.Context()); err != nil {
+	wasRunning := h.deps.Core.Status().Running
+	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
+		s.Settings.ProxyEnabled = true
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "state_save_failed", err.Error())
+		return
+	}
+	if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
+		_, _ = h.deps.Store.Update(func(s *config.AppState) error {
+			s.Settings.ProxyEnabled = prevState.Settings.ProxyEnabled
+			return nil
+		})
+		if !wasRunning && !prevState.Settings.Tailscale.Enabled {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			_ = h.deps.Core.Stop(ctx)
+		}
 		writeError(w, http.StatusInternalServerError, "core_start_failed", err.Error())
 		return
 	}
-	if st.Settings.SystemProxy {
-		if _, err := h.deps.Sysproxy.Enable(r.Context(), st.Settings.MixedPort); err != nil {
+	if nextState.Settings.SystemProxy {
+		if _, err := h.deps.Sysproxy.Enable(r.Context(), nextState.Settings.MixedPort); err != nil {
 			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
 			return
 		}
@@ -217,16 +237,31 @@ func (h *handler) handleCoreStart(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) handleCoreStop(w http.ResponseWriter, r *http.Request) {
 	_ = h.deps.Sysproxy.Disable(r.Context())
-	if err := h.deps.Core.Stop(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "core_stop_failed", err.Error())
+	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
+		s.Settings.ProxyEnabled = false
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "state_save_failed", err.Error())
 		return
+	}
+	if nextState.Settings.Tailscale.Enabled {
+		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
+			writeError(w, http.StatusInternalServerError, "core_stop_failed", err.Error())
+			return
+		}
+	} else {
+		if err := h.deps.Core.Stop(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, "core_stop_failed", err.Error())
+			return
+		}
 	}
 	h.handleStatus(w, r)
 }
 
 func (h *handler) handleCoreRestart(w http.ResponseWriter, r *http.Request) {
 	st := h.deps.Store.GetState()
-	if st.Settings.TUNEnabled && !h.canEnableTUN() {
+	if st.Settings.ProxyEnabled && st.Settings.TUNEnabled && !h.canEnableTUN() {
 		writeError(w, http.StatusConflict, "service_required", "TUN mode requires privileged Service Mode (LaunchDaemon)")
 		return
 	}
@@ -234,7 +269,7 @@ func (h *handler) handleCoreRestart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "core_restart_failed", err.Error())
 		return
 	}
-	if st.Settings.SystemProxy {
+	if st.Settings.ProxyEnabled && st.Settings.SystemProxy {
 		if _, err := h.deps.Sysproxy.Enable(r.Context(), st.Settings.MixedPort); err != nil {
 			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
 			return
@@ -364,15 +399,18 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 
 	var previousActive string
 	var previousActiveIDs []string
+	var previousProxyEnabled bool
 	nextState, err := h.deps.Store.Update(func(st *config.AppState) error {
 		previousActive = st.ActiveProfileID
 		previousActiveIDs = append([]string(nil), st.EffectiveActiveProfileIDs()...)
+		previousProxyEnabled = st.Settings.ProxyEnabled
 		st.Profiles = append(st.Profiles, prof)
 		if activate || len(previousActiveIDs) == 0 {
 			nextIDs := append([]string(nil), previousActiveIDs...)
 			nextIDs = append(nextIDs, prof.ID)
 			st.ActiveProfileIDs = nextIDs
 			st.ActiveProfileID = nextIDs[0]
+			st.Settings.ProxyEnabled = true
 		}
 		return nil
 	})
@@ -391,6 +429,7 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 				}
 				st.ActiveProfileIDs = previousActiveIDs
 				st.ActiveProfileID = previousActive
+				st.Settings.ProxyEnabled = previousProxyEnabled
 				return nil
 			})
 			if restoreErr == nil {
@@ -697,6 +736,7 @@ func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) 
 	id := r.PathValue("id")
 	var previousActive string
 	var previousActiveIDs []string
+	var previousProxyEnabled bool
 	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
 		idx := findProfileIndex(s.Profiles, id)
 		if idx < 0 {
@@ -704,8 +744,10 @@ func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) 
 		}
 		previousActive = s.ActiveProfileID
 		previousActiveIDs = append([]string(nil), s.EffectiveActiveProfileIDs()...)
+		previousProxyEnabled = s.Settings.ProxyEnabled
 		s.ActiveProfileIDs = []string{id}
 		s.ActiveProfileID = id
+		s.Settings.ProxyEnabled = true
 		return nil
 	})
 	if err != nil {
@@ -721,6 +763,7 @@ func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) 
 		if restored, restoreErr := h.deps.Store.Update(func(s *config.AppState) error {
 			s.ActiveProfileIDs = previousActiveIDs
 			s.ActiveProfileID = previousActive
+			s.Settings.ProxyEnabled = previousProxyEnabled
 			return nil
 		}); restoreErr == nil {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
@@ -730,7 +773,7 @@ func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "core_apply_failed", "切换配置失败，已自动回退到先前配置")
 		return
 	}
-	if nextState.Settings.SystemProxy {
+	if nextState.Settings.ProxyEnabled && nextState.Settings.SystemProxy {
 		if _, err := h.deps.Sysproxy.Enable(r.Context(), nextState.Settings.MixedPort); err != nil {
 			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
 			return
@@ -780,6 +823,7 @@ func (h *handler) handleToggleProfile(w http.ResponseWriter, r *http.Request) {
 			if !currentlyActive {
 				nextIDs = append(nextIDs, id)
 			}
+			s.Settings.ProxyEnabled = true
 		} else {
 			for _, existing := range previousActiveIDs {
 				if existing != id {
@@ -790,6 +834,7 @@ func (h *handler) handleToggleProfile(w http.ResponseWriter, r *http.Request) {
 		s.ActiveProfileIDs = nextIDs
 		if len(nextIDs) > 0 {
 			s.ActiveProfileID = nextIDs[0]
+			s.Settings.ProxyEnabled = true
 		} else {
 			s.ActiveProfileID = ""
 		}
@@ -822,7 +867,7 @@ func (h *handler) handleToggleProfile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", "更新节点池失败，已自动回退到先前配置")
 			return
 		}
-		if nextEnabled && nextState.Settings.SystemProxy {
+		if nextEnabled && nextState.Settings.ProxyEnabled && nextState.Settings.SystemProxy {
 			if _, err := h.deps.Sysproxy.Enable(r.Context(), nextState.Settings.MixedPort); err != nil {
 				writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
 				return
@@ -863,6 +908,7 @@ func (h *handler) handleSetActiveProfiles(w http.ResponseWriter, r *http.Request
 		s.ActiveProfileIDs = nextIDs
 		if len(nextIDs) > 0 {
 			s.ActiveProfileID = nextIDs[0]
+			s.Settings.ProxyEnabled = true
 		} else {
 			s.ActiveProfileID = ""
 		}
@@ -894,7 +940,7 @@ func (h *handler) handleSetActiveProfiles(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", "更新节点池失败，已自动回退到先前配置")
 			return
 		}
-		if len(nextState.EffectiveActiveProfileIDs()) > 0 && nextState.Settings.SystemProxy {
+		if len(nextState.EffectiveActiveProfileIDs()) > 0 && nextState.Settings.ProxyEnabled && nextState.Settings.SystemProxy {
 			if _, err := h.deps.Sysproxy.Enable(r.Context(), nextState.Settings.MixedPort); err != nil {
 				writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
 				return
@@ -928,6 +974,7 @@ func (h *handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		s.ActiveProfileIDs = nextIDs
 		if len(nextIDs) > 0 {
 			s.ActiveProfileID = nextIDs[0]
+			s.Settings.ProxyEnabled = true
 		} else {
 			s.ActiveProfileID = ""
 		}
@@ -992,6 +1039,11 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if (nextSettings.TUNEnabled && !prevState.Settings.TUNEnabled) ||
+		(nextSettings.SystemProxy && !prevState.Settings.SystemProxy) {
+		nextSettings.ProxyEnabled = true
+	}
+
 	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
 		s.Settings = nextSettings
 		return nil
@@ -1008,15 +1060,22 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if h.deps.Core.Status().Running || nextSettings.TUNEnabled || nextSettings.SystemProxy || nextSettings.Tailscale.Enabled {
+	wasRunning := h.deps.Core.Status().Running
+	if nextSettings.ProxyEnabled || nextSettings.Tailscale.Enabled {
 		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
 			rollback()
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
 			return
 		}
+	} else if wasRunning {
+		if err := h.deps.Core.Stop(r.Context()); err != nil {
+			rollback()
+			writeError(w, http.StatusInternalServerError, "core_stop_failed", err.Error())
+			return
+		}
 	}
 
-	if nextSettings.SystemProxy {
+	if nextSettings.ProxyEnabled && nextSettings.SystemProxy {
 		if _, err := h.deps.Sysproxy.Enable(r.Context(), nextSettings.MixedPort); err != nil {
 			rollback()
 			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
@@ -1082,7 +1141,7 @@ func (h *handler) handlePutTailscale(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wasRunning := h.deps.Core.Status().Running
-	if wasRunning || nextState.Settings.Tailscale.Enabled {
+	if nextState.Settings.Tailscale.Enabled {
 		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
 			_, _ = h.deps.Store.Update(func(s *config.AppState) error {
 				s.Settings = prevState.Settings
@@ -1096,14 +1155,37 @@ func (h *handler) handlePutTailscale(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
 			return
 		}
+	} else if wasRunning {
+		if !nextState.Settings.ProxyEnabled {
+			// Neither proxy nor Tailscale are active: return cleanly to standby.
+			if err := h.deps.Core.Stop(r.Context()); err != nil {
+				writeError(w, http.StatusInternalServerError, "core_stop_failed", err.Error())
+				return
+			}
+		} else if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
+			_, _ = h.deps.Store.Update(func(s *config.AppState) error {
+				s.Settings = prevState.Settings
+				return nil
+			})
+			writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
+			return
+		}
 	}
 
 	h.handleStatus(w, r)
 }
 
 func (h *handler) handleConnectTailscale(w http.ResponseWriter, r *http.Request) {
-	if h.deps.Core.Status().Running {
-		go h.deps.Core.KickstartTailscale()
+	st := h.deps.Store.GetState()
+	if st.Settings.Tailscale.Enabled {
+		if !h.deps.Core.Status().Running {
+			if err := h.deps.Core.ApplyState(r.Context(), st, false); err != nil {
+				writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
+				return
+			}
+		} else {
+			go h.deps.Core.KickstartTailscale()
+		}
 	}
 	h.handleStatus(w, r)
 }

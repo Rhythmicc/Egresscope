@@ -506,6 +506,7 @@ struct ProfilesResponse: Codable {
 }
 
 struct Settings: Codable, Equatable {
+    var proxyEnabled: Bool
     var mode: String
     var mixedPort: Int
     var allowLan: Bool
@@ -519,11 +520,12 @@ struct Settings: Codable, Equatable {
     var tailscale: TailscaleConfig
 
     enum CodingKeys: String, CodingKey {
-        case mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
+        case proxyEnabled, mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
         case geoAutoUpdate, geoUpdateInterval, tailscale
     }
 
     init(
+        proxyEnabled: Bool = false,
         mode: String,
         mixedPort: Int,
         allowLan: Bool,
@@ -536,6 +538,7 @@ struct Settings: Codable, Equatable {
         geoUpdateInterval: Int = 24,
         tailscale: TailscaleConfig = .default
     ) {
+        self.proxyEnabled = proxyEnabled
         self.mode = mode
         self.mixedPort = mixedPort
         self.allowLan = allowLan
@@ -551,6 +554,7 @@ struct Settings: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        proxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyEnabled) ?? false
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "rule"
         mixedPort = try c.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 7890
         allowLan = try c.decodeIfPresent(Bool.self, forKey: .allowLan) ?? false
@@ -565,6 +569,7 @@ struct Settings: Codable, Equatable {
     }
 
     static let `default` = Settings(
+        proxyEnabled: false,
         mode: "rule",
         mixedPort: 7890,
         allowLan: false,
@@ -636,6 +641,7 @@ struct TrafficSample: Codable, Identifiable, Equatable {
 
 struct DaemonStatus: Codable, Equatable {
     var running: Bool
+    var proxyRunning: Bool
     var mode: String
     var privileged: Bool
     var serviceInstalled: Bool
@@ -658,6 +664,7 @@ struct DaemonStatus: Codable, Equatable {
     var sysproxyServices: [String]
     var tunInterfaceActive: Bool
     var tunDevice: String
+    var tunScope: String
     var externalTailscaleDetected: Bool
     var externalTailscaleIface: String
     var geoip: GeoIPStatus
@@ -669,15 +676,16 @@ struct DaemonStatus: Codable, Equatable {
     var services: ServiceProbesSnapshot?
 
     enum CodingKeys: String, CodingKey {
-        case running, mode, privileged, serviceInstalled, serviceLoaded, daemonVersion, daemonPid, corePid
+        case running, proxyRunning, mode, privileged, serviceInstalled, serviceLoaded, daemonVersion, daemonPid, corePid
         case coreVersion, coreStartedAt, lastError, settings, activeProfile, activeProfileIds, activeProfiles, traffic, trafficHistory
-        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunDevice
+        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunDevice, tunScope
         case externalTailscaleDetected, externalTailscaleIface, geoip
         case lanIp, tailscale, rulesSummary, egress, services
     }
 
     init(
         running: Bool,
+        proxyRunning: Bool? = nil,
         mode: String,
         privileged: Bool,
         serviceInstalled: Bool,
@@ -700,6 +708,7 @@ struct DaemonStatus: Codable, Equatable {
         sysproxyServices: [String],
         tunInterfaceActive: Bool,
         tunDevice: String = "",
+        tunScope: String = "none",
         externalTailscaleDetected: Bool = false,
         externalTailscaleIface: String = "",
         geoip: GeoIPStatus = .empty,
@@ -711,6 +720,7 @@ struct DaemonStatus: Codable, Equatable {
         services: ServiceProbesSnapshot? = nil
     ) {
         self.running = running
+        self.proxyRunning = proxyRunning ?? (running && settings.proxyEnabled)
         self.mode = mode
         self.privileged = privileged
         self.serviceInstalled = serviceInstalled
@@ -734,6 +744,7 @@ struct DaemonStatus: Codable, Equatable {
         self.sysproxyServices = sysproxyServices
         self.tunInterfaceActive = tunInterfaceActive
         self.tunDevice = tunDevice
+        self.tunScope = tunScope
         self.externalTailscaleDetected = externalTailscaleDetected
         self.externalTailscaleIface = externalTailscaleIface
         self.geoip = geoip
@@ -748,6 +759,8 @@ struct DaemonStatus: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        let decodedSettings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
+        proxyRunning = try c.decodeIfPresent(Bool.self, forKey: .proxyRunning) ?? (running && decodedSettings.proxyEnabled)
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "user"
         privileged = try c.decodeIfPresent(Bool.self, forKey: .privileged) ?? false
         serviceInstalled = try c.decodeIfPresent(Bool.self, forKey: .serviceInstalled) ?? false
@@ -758,7 +771,7 @@ struct DaemonStatus: Codable, Equatable {
         coreVersion = try c.decodeIfPresent(String.self, forKey: .coreVersion) ?? ""
         coreStartedAt = try c.decodeIfPresent(Date.self, forKey: .coreStartedAt)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
-        settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
+        settings = decodedSettings
         activeProfile = try c.decodeIfPresent(Profile.self, forKey: .activeProfile)
         let decodedProfiles = try c.decodeIfPresent([Profile].self, forKey: .activeProfiles) ?? []
         let decodedIds = try c.decodeIfPresent([String].self, forKey: .activeProfileIds) ?? []
@@ -783,6 +796,7 @@ struct DaemonStatus: Codable, Equatable {
         sysproxyServices = try c.decodeIfPresent([String].self, forKey: .sysproxyServices) ?? []
         tunInterfaceActive = try c.decodeIfPresent(Bool.self, forKey: .tunInterfaceActive) ?? false
         tunDevice = try c.decodeIfPresent(String.self, forKey: .tunDevice) ?? ""
+        tunScope = try c.decodeIfPresent(String.self, forKey: .tunScope) ?? "none"
         externalTailscaleDetected = try c.decodeIfPresent(Bool.self, forKey: .externalTailscaleDetected) ?? false
         externalTailscaleIface = try c.decodeIfPresent(String.self, forKey: .externalTailscaleIface) ?? ""
         geoip = try c.decodeIfPresent(GeoIPStatus.self, forKey: .geoip) ?? .empty

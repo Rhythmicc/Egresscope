@@ -49,6 +49,7 @@ type Profile struct {
 
 // Settings holds persisted daemon and core preferences.
 type Settings struct {
+	ProxyEnabled      bool            `json:"proxyEnabled"`
 	Mode              string          `json:"mode"`
 	MixedPort         int             `json:"mixedPort"`
 	AllowLAN          bool            `json:"allowLan"`
@@ -235,6 +236,7 @@ func (s *Store) ProfilePath(id string) (string, error) {
 // DefaultSettings returns default client settings.
 func DefaultSettings() Settings {
 	return Settings{
+		ProxyEnabled:      false,
 		Mode:              "rule",
 		MixedPort:         7890,
 		AllowLAN:          false,
@@ -350,7 +352,18 @@ func (s *Store) Load() (AppState, error) {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return AppState{}, fmt.Errorf("parse state.json: %w", err)
 	}
+	var rawEnvelope struct {
+		Settings map[string]json.RawMessage `json:"settings"`
+	}
+	hasProxyEnabledKey := false
+	if err := json.Unmarshal(raw, &rawEnvelope); err == nil && rawEnvelope.Settings != nil {
+		_, hasProxyEnabledKey = rawEnvelope.Settings["proxyEnabled"]
+	}
 	changed := normalizeStateDefaults(&st)
+	if !hasProxyEnabledKey {
+		st.Settings.ProxyEnabled = len(st.EffectiveActiveProfileIDs()) > 0 && (st.Settings.SystemProxy || st.Settings.TUNEnabled)
+		changed = true
+	}
 	if changed {
 		if saveErr := s.saveLocked(st); saveErr != nil {
 			return AppState{}, saveErr

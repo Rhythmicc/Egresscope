@@ -1216,3 +1216,136 @@ func TestMultiProfileMergeAndLegacyMigration(t *testing.T) {
 		t.Fatalf("expected legacy migration to [p1], got ids=%v id=%s", st.EffectiveActiveProfileIDs(), st.ActiveProfileID)
 	}
 }
+
+func TestScopedTailscaleTUNOrthogonalAndSurgeSafe(t *testing.T) {
+	settings := DefaultSettings()
+	settings.TUNEnabled = false
+	settings.Mode = "direct"
+	settings.Tailscale.Enabled = true
+	settings.Tailscale.AcceptDNS = true
+	settings.Tailscale.ExtraRoutes = []string{"10.20.0.0/16", "0.0.0.0/0", "::/0", "internal.example"}
+
+	opts := TailscaleRenderOpts{
+		BridgePort:              12345,
+		DNSPort:                 12346,
+		PeerRoutes:              []string{"192.168.31.0/24"},
+		MagicDNSSuffix:          "tail.example.ts.net",
+		AllowScopedTailscaleTUN: true,
+	}
+
+	if got := ResolveTUNScope(settings, false, true, opts); got != TUNScopeTailscale {
+		t.Fatalf("expected tunScope=tailscale, got %q", got)
+	}
+
+	rendered, err := RenderMihomoConfigForProfiles(nil, settings, RulesConfig{}, "sec", opts)
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigForProfiles scoped failed: %v", err)
+	}
+	var parsed struct {
+		Mode  string         `yaml:"mode"`
+		Tun   map[string]any `yaml:"tun"`
+		DNS   map[string]any `yaml:"dns"`
+		Rules []string       `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(rendered, &parsed); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if parsed.Mode != "rule" {
+		t.Fatalf("expected mode=rule when Tailscale is ON with direct mode, got %q", parsed.Mode)
+	}
+	if len(parsed.Rules) == 0 || parsed.Rules[len(parsed.Rules)-1] != "MATCH,DIRECT" {
+		t.Fatalf("expected trailing MATCH,DIRECT rule, got %v", parsed.Rules)
+	}
+	if parsed.Tun["enable"] != true || parsed.Tun["strict-route"] != false {
+		t.Fatalf("unexpected tun flags: %+v", parsed.Tun)
+	}
+	hijack := toStringSlice(parsed.Tun["dns-hijack"])
+	if slices.Contains(hijack, "any:53") || !slices.Contains(hijack, "100.100.100.100:53") {
+		t.Fatalf("unexpected scoped dns-hijack: %v", hijack)
+	}
+	if parsed.DNS["enhanced-mode"] != "redir-host" || parsed.DNS["fake-ip-range"] != ScopedTailscaleTUNRange {
+		t.Fatalf("expected redir-host and disjoint fake-ip-range %s, got %+v", ScopedTailscaleTUNRange, parsed.DNS)
+	}
+	routes := toStringSlice(parsed.Tun["route-address"])
+	for _, want := range []string{"100.64.0.0/10", "100.100.100.100/32", "fd7a:115c:a1e0::/48", "192.168.31.0/24", "10.20.0.0/16"} {
+		if !slices.Contains(routes, want) {
+			t.Fatalf("missing %q in scoped route-address %v", want, routes)
+		}
+	}
+	for _, forbid := range []string{"0.0.0.0/0", "::/0", "internal.example"} {
+		if slices.Contains(routes, forbid) {
+			t.Fatalf("unexpected %q in scoped route-address %v", forbid, routes)
+		}
+	}
+
+	// Upgrading to TUNEnabled=true + proxy nodes selects full TUN scope.
+	settings.TUNEnabled = true
+	if got := ResolveTUNScope(settings, true, true, opts); got != TUNScopeFull {
+		t.Fatalf("expected tunScope=full when proxy TUN + nodes are active, got %q", got)
+	}
+	// Turning proxy nodes off gracefully keeps scoped Tailscale TUN active.
+	if got := ResolveTUNScope(settings, false, true, opts); got != TUNScopeTailscale {
+		t.Fatalf("expected tunScope=tailscale when 0 proxy nodes are active, got %q", got)
+	}
+	// Turning Tailscale off with TUNEnabled=false and 0 proxy nodes selects none.
+	settings.TUNEnabled = false
+	if got := ResolveTUNScope(settings, false, false, opts); got != TUNScopeNone {
+		t.Fatalf("expected tunScope=none when neither proxy nodes nor Tailscale are active, got %q", got)
+	}
+}
+
+func TestRenderProxyDisabledTailscaleOnlyOmitsMixedPortAndNodes(t *testing.T) {
+	subA := []byte(`proxies:
+  - {name: "🇺🇸 US-1", type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p1}
+`)
+	settings := DefaultSettings()
+	settings.MixedPort = 7890
+	settings.AllowLAN = true
+	settings.TUNEnabled = true
+	settings.SystemProxy = true
+	settings.Tailscale.Enabled = true
+	settings.Tailscale.AcceptDNS = true
+
+	opts := TailscaleRenderOpts{
+		BridgePort:              12345,
+		DNSPort:                 12346,
+		AllowScopedTailscaleTUN: true,
+		ProxyDisabled:           true,
+	}
+	rendered, err := RenderMihomoConfigForProfiles(
+		[]NamedProfileYAML{{Profile: Profile{ID: "p1", Name: "SubA"}, RawYAML: subA}},
+		settings,
+		RulesConfig{},
+		"sec",
+		opts,
+	)
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigForProfiles ProxyDisabled failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(rendered, &parsed); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if _, hasMixedPort := parsed["mixed-port"]; hasMixedPort {
+		t.Fatalf("expected mixed-port to be omitted when ProxyDisabled=true, got %v", parsed["mixed-port"])
+	}
+	if parsed["allow-lan"] != false {
+		t.Fatalf("expected allow-lan=false when ProxyDisabled=true, got %v", parsed["allow-lan"])
+	}
+	// Only the Tailscale bridge proxy should be present, zero subscription nodes.
+	proxies, _ := parsed["proxies"].([]any)
+	for _, item := range proxies {
+		m, _ := item.(map[string]any)
+		if name := stringField(m["name"]); name == "🇺🇸 US-1" {
+			t.Fatalf("subscription proxy node must not be loaded when ProxyDisabled=true")
+		}
+	}
+	tunMap, _ := parsed["tun"].(map[string]any)
+	if tunMap["enable"] != true || tunMap["strict-route"] != false {
+		t.Fatalf("expected scoped Tailscale TUN when ProxyDisabled=true, got %+v", tunMap)
+	}
+	dnsMap, _ := parsed["dns"].(map[string]any)
+	if dnsMap["fake-ip-range"] != ScopedTailscaleTUNRange {
+		t.Fatalf("expected Surge-disjoint fake-ip-range %s, got %v", ScopedTailscaleTUNRange, dnsMap["fake-ip-range"])
+	}
+}

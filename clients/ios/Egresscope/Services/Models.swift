@@ -656,6 +656,7 @@ struct DaemonStatus: Codable, Equatable {
     var activeConnections: Int
     var sysproxyServices: [String]
     var tunInterfaceActive: Bool
+    var tunScope: String
     var geoip: GeoIPStatus
     var coreStartedAt: Date?
     var lanIp: String
@@ -667,7 +668,7 @@ struct DaemonStatus: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case running, mode, privileged, serviceInstalled, serviceLoaded, daemonPid, corePid
         case coreVersion, coreStartedAt, lastError, settings, activeProfile, activeProfileIds, activeProfiles, traffic, trafficHistory
-        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, geoip
+        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunScope, geoip
         case lanIp, tailscale, rulesSummary, egress, services
     }
 
@@ -693,6 +694,7 @@ struct DaemonStatus: Codable, Equatable {
         activeConnections: Int = 0,
         sysproxyServices: [String],
         tunInterfaceActive: Bool,
+        tunScope: String = "none",
         geoip: GeoIPStatus = .empty,
         coreStartedAt: Date? = nil,
         lanIp: String = "",
@@ -723,6 +725,7 @@ struct DaemonStatus: Codable, Equatable {
         self.activeConnections = activeConnections
         self.sysproxyServices = sysproxyServices
         self.tunInterfaceActive = tunInterfaceActive
+        self.tunScope = tunScope
         self.geoip = geoip
         self.coreStartedAt = coreStartedAt
         self.lanIp = lanIp
@@ -764,6 +767,7 @@ struct DaemonStatus: Codable, Equatable {
         activeConnections = try c.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
         sysproxyServices = try c.decodeIfPresent([String].self, forKey: .sysproxyServices) ?? []
         tunInterfaceActive = try c.decodeIfPresent(Bool.self, forKey: .tunInterfaceActive) ?? false
+        tunScope = try c.decodeIfPresent(String.self, forKey: .tunScope) ?? "none"
         geoip = try c.decodeIfPresent(GeoIPStatus.self, forKey: .geoip) ?? .empty
         lanIp = try c.decodeIfPresent(String.self, forKey: .lanIp) ?? ""
         tailscale = try c.decodeIfPresent(TailscaleRuntime.self, forKey: .tailscale) ?? .empty

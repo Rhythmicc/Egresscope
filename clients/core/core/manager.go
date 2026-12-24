@@ -69,6 +69,7 @@ type TailscalePingResult = tailscale.PingResult
 // RuntimeStatus summarizes Mihomo supervisor state.
 type RuntimeStatus struct {
 	Running                bool
+	ProxyRunning           bool
 	CoreVersion            string
 	PID                    int
 	LastError              string
@@ -76,6 +77,7 @@ type RuntimeStatus struct {
 	TUNKnown               bool
 	TUNActive              bool
 	TUNDevice              string
+	TUNScope               string
 	ExternalTailscale      bool
 	ExternalTailscaleIface string
 }
@@ -101,6 +103,8 @@ type Manager struct {
 	mu                sync.Mutex
 	embedded          EmbeddedEngine
 	androidMode       bool
+	privileged        bool
+	tunScope          string
 	masterTunFD       int
 	activeTunFD       int
 	activeTunDev      uint64
@@ -122,6 +126,7 @@ type Manager struct {
 	externalTailscaleIface string
 
 	ts                *tailscale.Service
+	resolverMgr       *tailscale.ResolverManager
 	smart             *smart.Engine
 	tsUpstreamPort    int
 	routesReloadMu    sync.Mutex
@@ -154,6 +159,7 @@ func NewManager(store *config.Store, sourceCoreDir string, ownerUID, ownerGID in
 		geoIPURL:      DefaultGeoIPURL,
 	}
 	m.ts = tailscale.NewService(store, m.AppendLog, m.handleTailscaleRoutesChanged)
+	m.resolverMgr = tailscale.NewResolverManager(tailscale.DefaultResolverDir, m.AppendLog)
 	m.smart = smart.NewEngine(smart.EngineOptions{
 		StatePath: filepath.Join(store.DataDir(), "smart_state.json"),
 	})
@@ -222,6 +228,14 @@ func (m *Manager) SetAndroidMode(enabled bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.androidMode = enabled
+}
+
+// SetPrivileged records whether the daemon is running with root/LaunchDaemon privileges
+// so Tailscale can automatically open a scoped utun and manage /etc/resolver on macOS.
+func (m *Manager) SetPrivileged(privileged bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.privileged = privileged
 }
 
 // TUNFD returns the currently active duplicated TUN file descriptor (0 when inactive).
@@ -368,6 +382,7 @@ func (m *Manager) Status() RuntimeStatus {
 	startedAtTime := m.startedAt
 	extTS := m.externalTailscale
 	extTSIface := m.externalTailscaleIface
+	tunScope := m.tunScope
 	m.mu.Unlock()
 
 	var startedAt *time.Time
@@ -375,12 +390,17 @@ func (m *Manager) Status() RuntimeStatus {
 		t := startedAtTime.UTC()
 		startedAt = &t
 	}
+	if !running {
+		tunScope = config.TUNScopeNone
+	}
 	st := RuntimeStatus{
 		Running:                running,
+		ProxyRunning:           running && m.store.GetState().Settings.ProxyEnabled,
 		CoreVersion:            coreVersion,
 		PID:                    pid,
 		LastError:              lastError,
 		StartedAt:              startedAt,
+		TUNScope:               tunScope,
 		ExternalTailscale:      extTS,
 		ExternalTailscaleIface: extTSIface,
 	}
@@ -393,6 +413,8 @@ func (m *Manager) Status() RuntimeStatus {
 			st.TUNActive = running && reporter.TUNActive()
 			if st.TUNActive {
 				st.TUNDevice = reporter.TUNDeviceName()
+			} else {
+				st.TUNScope = config.TUNScopeNone
 			}
 		}
 	}
@@ -404,13 +426,15 @@ func (m *Manager) syncTailscaleTUNState() {
 		return
 	}
 	st := m.Status()
-	tunActive := st.Running && st.TUNActive
+	// Only force physical IP_BOUND_IF bypass during Full Proxy TUN; scoped Tailscale TUN
+	// does not capture public IPs, keeping Surge/LAN coexistence clean.
+	fullTUNActive := st.Running && st.TUNActive && st.TUNScope == config.TUNScopeFull
 	if !st.TUNKnown {
 		m.mu.Lock()
-		tunActive = m.running && m.appliedSettings.TUNEnabled
+		fullTUNActive = m.running && m.tunScope == config.TUNScopeFull
 		m.mu.Unlock()
 	}
-	m.ts.SetTUNActive(tunActive)
+	m.ts.SetTUNActive(fullTUNActive)
 }
 
 // Logs returns up to the latest maxLogLines buffered log entries.
@@ -525,6 +549,13 @@ func activeProfilesFromState(st config.AppState) []config.Profile {
 	return st.ActiveProfiles()
 }
 
+func activeProxyProfilesFromState(st config.AppState) []config.Profile {
+	if !st.Settings.ProxyEnabled {
+		return nil
+	}
+	return activeProfilesFromState(st)
+}
+
 func activeTailscaleProfileFromState(st config.AppState) *config.Profile {
 	active := activeProfilesFromState(st)
 	if len(active) == 1 {
@@ -534,11 +565,18 @@ func activeTailscaleProfileFromState(st config.AppState) *config.Profile {
 	return nil
 }
 
+func activeTailscaleProfileForRuntime(st config.AppState) *config.Profile {
+	if !st.Settings.ProxyEnabled {
+		return nil
+	}
+	return activeTailscaleProfileFromState(st)
+}
+
 func effectiveTSUpstreamKey(st config.AppState) string {
-	if len(st.EffectiveActiveProfileIDs()) == 0 {
+	if !st.Settings.ProxyEnabled || len(st.EffectiveActiveProfileIDs()) == 0 {
 		return ""
 	}
-	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeTailscaleProfileFromState(st))
+	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeTailscaleProfileForRuntime(st))
 	if !enabled || upstream == "DIRECT" {
 		return ""
 	}
@@ -568,7 +606,7 @@ func (m *Manager) ensureTSUpstreamPort(enabled bool, upstream string, hasProfile
 
 // RenderAndWriteConfig renders `<dataDir>/config.yaml` from store state.
 func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
-	activeProfs := activeProfilesFromState(st)
+	activeProfs := activeProxyProfilesFromState(st)
 	entries := make([]config.NamedProfileYAML, 0, len(activeProfs))
 	for _, prof := range activeProfs {
 		raw, err := m.store.ReadProfileYAML(prof.ID)
@@ -580,17 +618,27 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 			RawYAML: raw,
 		})
 	}
-	activeProf := activeTailscaleProfileFromState(st)
+	activeProf := activeTailscaleProfileForRuntime(st)
 
 	m.mu.Lock()
 	tunFD := m.activeTunFD
 	androidMode := m.androidMode
+	privileged := m.privileged
 	m.mu.Unlock()
+
+	renderSettings := st.Settings
+	if !st.Settings.ProxyEnabled {
+		renderSettings.TUNEnabled = false
+		renderSettings.SystemProxy = false
+		renderSettings.AllowLAN = false
+	}
 
 	var tsOpts config.TailscaleRenderOpts
 	tsOpts.TUNFD = tunFD
 	tsOpts.AndroidMode = androidMode
-	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeProf)
+	tsOpts.AllowScopedTailscaleTUN = privileged && !androidMode && tunFD == 0
+	tsOpts.ProxyDisabled = !st.Settings.ProxyEnabled
+	enabled, upstream := config.ResolveTailscaleEffective(renderSettings, activeProf)
 	hasProfile := len(entries) > 0
 	if enabled && m.ts != nil {
 		tsOpts.BridgePort = m.ts.BridgePort()
@@ -615,13 +663,40 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 		m.mu.Unlock()
 	}
 
-	rendered, err := config.RenderMihomoConfigForProfiles(entries, st.Settings, st.Rules, st.ControllerSecret, tsOpts)
+	nextTUNScope := config.ResolveTUNScope(renderSettings, hasProfile, enabled, tsOpts)
+	rendered, err := config.RenderMihomoConfigForProfiles(entries, renderSettings, st.Rules, st.ControllerSecret, tsOpts)
 	if err != nil {
 		return "", err
 	}
 	cfgPath := m.runtimeConfigPath()
 	if err := m.store.WriteFileAtomic(cfgPath, rendered, 0o600); err != nil {
 		return "", err
+	}
+	m.mu.Lock()
+	m.tunScope = nextTUNScope
+	m.mu.Unlock()
+	if m.resolverMgr != nil {
+		if nextTUNScope == config.TUNScopeTailscale && enabled && st.Settings.Tailscale.AcceptDNS && tsOpts.DNSPort > 0 && !androidMode && tunFD == 0 {
+			domains := []string{"ts.net"}
+			if suffix := strings.TrimSpace(tsOpts.MagicDNSSuffix); suffix != "" {
+				domains = append(domains, suffix)
+			}
+			for _, route := range st.Settings.Tailscale.ExtraRoutes {
+				trimmed := strings.TrimSpace(route)
+				if trimmed == "" || net.ParseIP(trimmed) != nil {
+					continue
+				}
+				if _, _, err := net.ParseCIDR(trimmed); err == nil {
+					continue
+				}
+				domains = append(domains, trimmed)
+			}
+			if rErr := m.resolverMgr.Sync(true, tsOpts.DNSPort, domains); rErr != nil {
+				m.AppendLog("tailscale", "warning", fmt.Sprintf("sync macOS split-DNS resolver failed: %v", rErr))
+			}
+		} else {
+			_ = m.resolverMgr.Cleanup()
+		}
 	}
 	return cfgPath, nil
 }
@@ -732,6 +807,9 @@ func (m *Manager) Stop(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
+	if m.resolverMgr != nil {
+		_ = m.resolverMgr.Cleanup()
+	}
 	if m.ts != nil {
 		m.ts.SetTUNActive(false)
 		m.ts.Stop()
@@ -789,6 +867,9 @@ func (m *Manager) Close() {
 		m.routesReloadTimer = nil
 	}
 	m.routesReloadMu.Unlock()
+	if m.resolverMgr != nil {
+		_ = m.resolverMgr.Cleanup()
+	}
 	if m.ts != nil {
 		m.ts.Close()
 	}
@@ -804,6 +885,7 @@ func (m *Manager) ApplyState(ctx context.Context, nextState config.AppState, for
 	wasRunning := m.running
 	prev := m.appliedSettings
 	prevTSUpstream := m.appliedTSUpstream
+	prevTUNScope := m.tunScope
 	masterFD := m.masterTunFD
 	prevStack := m.activeTunStack
 	m.mu.Unlock()
@@ -832,7 +914,25 @@ func (m *Manager) ApplyState(ctx context.Context, nextState config.AppState, for
 	}
 
 	nextTSUpstream := effectiveTSUpstreamKey(nextState)
+	m.mu.Lock()
+	nextTSOpts := config.TailscaleRenderOpts{
+		TUNFD:                   m.activeTunFD,
+		AndroidMode:             m.androidMode,
+		AllowScopedTailscaleTUN: m.privileged && !m.androidMode && m.activeTunFD == 0,
+		ProxyDisabled:           !nextState.Settings.ProxyEnabled,
+	}
+	m.mu.Unlock()
+	nextRenderSettings := nextState.Settings
+	if !nextState.Settings.ProxyEnabled {
+		nextRenderSettings.TUNEnabled = false
+		nextRenderSettings.SystemProxy = false
+		nextRenderSettings.AllowLAN = false
+	}
+	nextTSEnabled, _ := config.ResolveTailscaleEffective(nextRenderSettings, activeTailscaleProfileForRuntime(nextState))
+	nextTUNScope := config.ResolveTUNScope(nextRenderSettings, len(activeProxyProfilesFromState(nextState)) > 0, nextTSEnabled, nextTSOpts)
 	needsRestart := forceRestart ||
+		prev.ProxyEnabled != nextState.Settings.ProxyEnabled ||
+		prevTUNScope != nextTUNScope ||
 		prev.TUNEnabled != nextState.Settings.TUNEnabled ||
 		prev.TUNStack != nextState.Settings.TUNStack ||
 		prev.MixedPort != nextState.Settings.MixedPort ||
@@ -1130,7 +1230,7 @@ func (m *Manager) reconcileTailscale(st config.AppState) {
 	m.mu.Lock()
 	upstreamPort := m.tsUpstreamPort
 	m.mu.Unlock()
-	m.ts.Reconcile(context.Background(), st, activeTailscaleProfileFromState(st), upstreamPort)
+	m.ts.Reconcile(context.Background(), st, activeTailscaleProfileForRuntime(st), upstreamPort)
 }
 
 func (m *Manager) handleTailscaleRoutesChanged(_ []string) {
@@ -1189,8 +1289,11 @@ func (m *Manager) KickstartTailscale() {
 // TailscaleStatus returns the current live state of the in-process Tailscale service.
 func (m *Manager) TailscaleStatus() TailscaleRuntime {
 	st := m.store.GetState()
-	prof := activeTailscaleProfileFromState(st)
+	prof := activeTailscaleProfileForRuntime(st)
 	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, prof)
+	if !st.Settings.ProxyEnabled {
+		upstream = "DIRECT"
+	}
 	hostname := strings.TrimSpace(st.Settings.Tailscale.Hostname)
 	if hostname == "" {
 		hostname = config.DefaultTailscaleHostname()

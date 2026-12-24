@@ -288,6 +288,7 @@ final class AppState: ObservableObject {
 
     private static func isStructurallyEqual(_ lhs: DaemonStatus, _ rhs: DaemonStatus) -> Bool {
         lhs.running == rhs.running
+            && lhs.proxyRunning == rhs.proxyRunning
             && lhs.mode == rhs.mode
             && lhs.privileged == rhs.privileged
             && lhs.serviceInstalled == rhs.serviceInstalled
@@ -304,6 +305,7 @@ final class AppState: ObservableObject {
             && lhs.sysproxyServices == rhs.sysproxyServices
             && lhs.tunInterfaceActive == rhs.tunInterfaceActive
             && lhs.tunDevice == rhs.tunDevice
+            && lhs.tunScope == rhs.tunScope
             && lhs.externalTailscaleDetected == rhs.externalTailscaleDetected
             && lhs.externalTailscaleIface == rhs.externalTailscaleIface
             && lhs.geoip == rhs.geoip
@@ -491,21 +493,22 @@ final class AppState: ObservableObject {
             if tick % 4 == 0 {
                 await refreshProfiles()
             }
-            if nextStatus.running {
+            if nextStatus.proxyRunning {
                 if selectedTab == .proxies || selectedTab == .overview || isMenuBarVisible || tick % 4 == 0 {
                     await refreshProxies()
                 }
                 if selectedTab == .proxies && tick % 2 == 0 {
                     await refreshSmartStatus()
                 }
+            } else if !proxies.isEmpty {
+                self.proxies = [:]
+                rebuildSortedProxyGroups()
+            }
+            if nextStatus.running {
                 if selectedTab == .connections || (selectedTab == .overview && tick % 2 == 0) {
                     await refreshConnections()
                 }
             } else {
-                if !proxies.isEmpty {
-                    self.proxies = [:]
-                    rebuildSortedProxyGroups()
-                }
                 if !connections.connections.isEmpty || connections.downloadTotal != 0 || connections.uploadTotal != 0 || connections.memory != 0 {
                     self.connections = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
                 }
@@ -532,9 +535,11 @@ final class AppState: ObservableObject {
             }
             await refreshProfiles()
             await refreshRules()
-            if nextStatus.running {
+            if nextStatus.proxyRunning {
                 await refreshProxies()
                 await refreshSmartStatus()
+            }
+            if nextStatus.running {
                 await refreshConnections()
             }
             await refreshLogs()
@@ -637,18 +642,42 @@ final class AppState: ObservableObject {
     }
 
     func toggleCoreRunning() async {
-        busyMessage = status.running ? "正在停止核心..." : "正在启动核心..."
+        busyMessage = status.proxyRunning ? "正在关闭网络代理..." : "正在开启网络代理..."
         defer { busyMessage = nil }
         do {
-            let next = status.running ? try await client.stopCore() : try await client.startCore()
+            let next = status.proxyRunning ? try await client.stopCore() : try await client.startCore()
             applyStatus(next)
             errorBanner = nil
-            await refreshProxies()
+            if next.proxyRunning {
+                await refreshProxies()
+            } else if !proxies.isEmpty {
+                proxies = [:]
+                rebuildSortedProxyGroups()
+            }
         } catch let err as DaemonClientError where err.apiCode == "service_required" {
             showServiceInstallPrompt = true
         } catch {
             errorBanner = error.localizedDescription
         }
+    }
+
+    func setTailscaleEnabled(_ enabled: Bool) async {
+        let cur = status.settings.tailscale
+        let req = TailscaleUpdateRequest(
+            enabled: enabled,
+            hostname: cur.hostname,
+            authKey: nil,
+            clearAuthKey: false,
+            controlUrl: cur.controlUrl,
+            exitNode: cur.exitNode,
+            exitNodeAllowLan: cur.exitNodeAllowLan,
+            acceptRoutes: cur.acceptRoutes,
+            acceptDns: cur.acceptDns,
+            ephemeral: cur.ephemeral,
+            defaultUpstream: cur.defaultUpstream,
+            extraRoutes: cur.extraRoutes
+        )
+        await saveTailscale(req)
     }
 
     var expectedDaemonVersion: String {
@@ -672,6 +701,7 @@ final class AppState: ObservableObject {
         var next = status.settings
         next.systemProxy = enabled
         if enabled {
+            next.proxyEnabled = true
             next.tunEnabled = false
         }
         await applySettings(next)
@@ -685,6 +715,7 @@ final class AppState: ObservableObject {
         var next = status.settings
         next.tunEnabled = enabled
         if enabled {
+            next.proxyEnabled = true
             next.systemProxy = false
         }
         await applySettings(next)

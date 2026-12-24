@@ -398,11 +398,12 @@ private struct SidebarTrafficDock: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 7) {
                 Circle()
-                    .fill(!appState.connected ? Color.red : (appState.status.running ? EgressTheme.teal : Color.orange))
+                    .fill(coreDotColor)
                     .frame(width: 8, height: 8)
                 Text(coreLabel)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(EgressTheme.primaryText)
+                    .lineLimit(1)
                 Spacer()
                 Text(appState.status.coreVersion.isEmpty ? "Mihomo" : appState.status.coreVersion)
                     .font(.system(size: 11.5, design: .monospaced))
@@ -436,9 +437,26 @@ private struct SidebarTrafficDock: View {
         }
     }
 
+    private var coreDotColor: Color {
+        if !appState.connected { return .red }
+        let st = appState.status
+        if st.proxyRunning { return EgressTheme.teal }
+        if st.running && st.tailscale.enabled {
+            return st.tailscale.state == "connected" ? EgressTheme.teal : .orange
+        }
+        return .orange
+    }
+
     private var coreLabel: String {
         if !appState.connected { return "后台已断开" }
-        return appState.status.running ? "核心运行中" : "核心已停止"
+        let st = appState.status
+        let tsConnected = st.tailscale.enabled && st.tailscale.state == "connected"
+        if st.proxyRunning && tsConnected { return "代理 · Tailscale" }
+        if st.proxyRunning { return "代理运行中" }
+        if st.running && st.tailscale.enabled {
+            return tsConnected ? "Tailscale 运行中" : "Tailscale 连接中"
+        }
+        return "已停止"
     }
 }
 

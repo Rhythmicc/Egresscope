@@ -136,6 +136,9 @@ final class EgresscopeAppTests: XCTestCase {
         let multiStatusJSON = """
         {
           "running": true,
+          "proxyRunning": false,
+          "tunScope": "tailscale",
+          "settings": {"proxyEnabled": false, "tunEnabled": false, "systemProxy": false},
           "activeProfile": {"id": "p1", "name": "Alpha", "kind": "subscription", "updatedAt": "2026-12-01T00:00:00Z", "nodeCount": 12},
           "activeProfileIds": ["p1", "p2"],
           "activeProfiles": [
@@ -145,7 +148,11 @@ final class EgresscopeAppTests: XCTestCase {
         }
         """.data(using: .utf8)!
         let st = try decoder.decode(DaemonStatus.self, from: multiStatusJSON)
+        XCTAssertTrue(st.running)
+        XCTAssertFalse(st.proxyRunning)
+        XCTAssertFalse(st.settings.proxyEnabled)
         XCTAssertTrue(st.hasActiveProfile)
+        XCTAssertEqual(st.tunScope, "tailscale")
         XCTAssertEqual(st.activeTotalNodeCount, 20)
         XCTAssertEqual(st.activeProfileSummaryTitle, "混合节点池 · 2 个订阅")
     }

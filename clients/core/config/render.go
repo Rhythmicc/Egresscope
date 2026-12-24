@@ -207,7 +207,7 @@ func RenderMihomoConfig(profileYAML []byte, settings Settings, controllerSecret 
 }
 
 // TailscaleRenderOpts configures how Mihomo bridges to egresscoped's in-process tsnet service
-// and optional Android/iOS TUN file descriptor or external Tailscale coexistence handling.
+// and optional Android/iOS TUN file descriptor, scoped Tailscale TUN, or external Tailscale coexistence handling.
 type TailscaleRenderOpts struct {
 	BridgePort               int
 	DNSPort                  int
@@ -217,6 +217,84 @@ type TailscaleRenderOpts struct {
 	TUNFD                    int
 	AndroidMode              bool
 	ExternalTailscaleCoexist bool
+	AllowScopedTailscaleTUN  bool
+	ProxyDisabled            bool
+}
+
+const (
+	// TUNScopeNone indicates no TUN interface is configured.
+	TUNScopeNone = "none"
+	// TUNScopeTailscale indicates a scoped TUN capturing only Tailscale & subnet routes (no default route / no global fake-ip).
+	TUNScopeTailscale = "tailscale"
+	// TUNScopeFull indicates full system proxy TUN takeover.
+	TUNScopeFull = "full"
+
+	// ScopedTailscaleTUNRange is disjoint from Surge's 198.18.0.0/16 so both can coexist peacefully.
+	ScopedTailscaleTUNRange = "198.19.254.1/24"
+	// ScopedTailscaleTUNIPv6 is the ULA point-to-point IPv6 prefix for scoped Tailscale TUN.
+	ScopedTailscaleTUNIPv6 = "fd7a:115c:a1e0:fe::1/126"
+)
+
+// ResolveTUNScope derives the effective TUN scope ("none", "tailscale", or "full")
+// strictly from orthogonal capability state (no special mode flag).
+func ResolveTUNScope(settings Settings, hasProxyNodes bool, tsEnabled bool, tsOpts TailscaleRenderOpts) string {
+	isMobile := tsOpts.AndroidMode || runtime.GOOS == "android" || runtime.GOOS == "ios"
+	if settings.TUNEnabled && (!isMobile || tsOpts.TUNFD > 0) {
+		// On desktop daemons that support scoped Tailscale TUN, if no proxy nodes are active
+		// while Tailscale is enabled, narrow TUN to Tailscale routes so normal traffic stays direct.
+		if !isMobile && tsOpts.AllowScopedTailscaleTUN && tsEnabled && !hasProxyNodes {
+			return TUNScopeTailscale
+		}
+		return TUNScopeFull
+	}
+	if tsEnabled && (tsOpts.AllowScopedTailscaleTUN || (isMobile && tsOpts.TUNFD > 0)) {
+		return TUNScopeTailscale
+	}
+	return TUNScopeNone
+}
+
+// TailscaleScopedRouteAddresses returns deduplicated Tailscale CIDRs plus valid peer/extra subnet routes
+// for scoped TUN mode. Default routes (0.0.0.0/0, ::/0) and domain names are intentionally excluded.
+func TailscaleScopedRouteAddresses(tsCfg TailscaleConfig, peerRoutes []string) []string {
+	base := []string{
+		"100.64.0.0/10",
+		"100.100.100.100/32",
+		"fd7a:115c:a1e0::/48",
+	}
+	seen := make(map[string]bool, len(base)+len(peerRoutes)+len(tsCfg.ExtraRoutes))
+	out := make([]string, 0, len(base)+len(peerRoutes)+len(tsCfg.ExtraRoutes))
+	add := func(cidr string) {
+		key := strings.ToLower(cidr)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, cidr)
+		}
+	}
+	for _, b := range base {
+		add(b)
+	}
+	for _, raw := range append(append([]string(nil), peerRoutes...), tsCfg.ExtraRoutes...) {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if _, ipNet, err := net.ParseCIDR(entry); err == nil && ipNet != nil {
+			ones, _ := ipNet.Mask.Size()
+			if ones == 0 {
+				continue // Never let a peer route hijack default route inside scoped Tailscale TUN.
+			}
+			add(ipNet.String())
+			continue
+		}
+		if ip := net.ParseIP(entry); ip != nil {
+			if ip.To4() != nil {
+				add(ip.String() + "/32")
+			} else {
+				add(ip.String() + "/128")
+			}
+		}
+	}
+	return out
 }
 
 // RenderMihomoConfigWithProfile renders a Mihomo config including per-profile Tailscale upstream overrides.
@@ -420,21 +498,27 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		rulesPtr = &cp
 	}
 
-	nodes, err := ExtractMergedProxyNodes(entries)
-	if err != nil {
-		return nil, err
-	}
-
+	var nodes []map[string]any
 	var profile *Profile
-	nonEmptyCount := 0
-	for i := range entries {
-		if len(bytes.TrimSpace(entries[i].RawYAML)) > 0 {
-			nonEmptyCount++
-			if nonEmptyCount == 1 {
-				p := entries[i].Profile
-				profile = &p
-			} else {
-				profile = nil
+	if tsOpts.ProxyDisabled {
+		norm.TUNEnabled = false
+		norm.SystemProxy = false
+		norm.AllowLAN = false
+	} else {
+		nodes, err = ExtractMergedProxyNodes(entries)
+		if err != nil {
+			return nil, err
+		}
+		nonEmptyCount := 0
+		for i := range entries {
+			if len(bytes.TrimSpace(entries[i].RawYAML)) > 0 {
+				nonEmptyCount++
+				if nonEmptyCount == 1 {
+					p := entries[i].Profile
+					profile = &p
+				} else {
+					profile = nil
+				}
 			}
 		}
 	}
@@ -446,8 +530,10 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		root["rules"] = emptyProfileRules(rulesPtr, norm)
 	}
 
-	root["mixed-port"] = norm.MixedPort
-	root["allow-lan"] = norm.AllowLAN
+	if !tsOpts.ProxyDisabled && norm.MixedPort > 0 {
+		root["mixed-port"] = norm.MixedPort
+	}
+	root["allow-lan"] = !tsOpts.ProxyDisabled && norm.AllowLAN
 	root["mode"] = norm.Mode
 	root["log-level"] = norm.LogLevel
 	root["external-controller"] = norm.ControllerAddr
@@ -473,14 +559,24 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	profileCfg["store-selected"] = true
 	root["profile"] = profileCfg
 
+	tsEnabled, _ := ResolveTailscaleEffective(norm, profile)
+	if tsEnabled && norm.Mode == "direct" {
+		// Mihomo's `direct` mode bypasses all `rules:`, which would break Tailscale routing.
+		// Render `rule` mode with MATCH,DIRECT so non-Tailscale traffic stays 100% direct.
+		root["mode"] = "rule"
+		root["rules"] = []string{"MATCH,DIRECT"}
+	}
+
 	isMobile := tsOpts.AndroidMode || runtime.GOOS == "android" || runtime.GOOS == "ios"
 	if isMobile {
 		root["find-process-mode"] = "off"
 	}
-	enableTUN := norm.TUNEnabled && (!isMobile || tsOpts.TUNFD > 0)
+	tunScope := ResolveTUNScope(norm, len(nodes) > 0, tsEnabled, tsOpts)
+	enableFullTUN := tunScope == TUNScopeFull
+	enableScopedTUN := tunScope == TUNScopeTailscale
 	defaultAndroidBootstrapDNS := []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
 	defaultAndroidNameserver := append([]string(nil), defaultDirectNameservers...)
-	if enableTUN {
+	if enableFullTUN {
 		dnsCfg := ensureStringMap(root["dns"])
 		dnsCfg["enable"] = true
 		if _, ok := dnsCfg["enhanced-mode"]; !ok {
@@ -544,7 +640,6 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 				"auto-detect-interface": true,
 				"strict-route":          true,
 			}
-			tsEnabled, _ := ResolveTailscaleEffective(norm, profile)
 			if !isMobile && !tsEnabled && tsOpts.ExternalTailscaleCoexist {
 				tunCfg["route-exclude-address"] = []string{
 					"100.64.0.0/10",
@@ -565,6 +660,51 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 				root["rules"] = append(coexistRules, existingRules...)
 			}
 			root["tun"] = tunCfg
+		}
+	} else if enableScopedTUN {
+		// Scoped Tailscale TUN: route only Tailscale + subnet CIDRs, never hijack default route or global DNS.
+		// Use redir-host + 198.19.254.1/24 so Mihomo's derived utun IPv4 address never collides with Surge (198.18.0.0/16).
+		dnsCfg := ensureStringMap(root["dns"])
+		dnsCfg["enable"] = true
+		dnsCfg["enhanced-mode"] = "redir-host"
+		if tsOpts.TUNFD > 0 {
+			dnsCfg["fake-ip-range"] = "198.18.0.1/16"
+		} else {
+			dnsCfg["fake-ip-range"] = ScopedTailscaleTUNRange
+		}
+		dnsCfg["default-nameserver"] = append([]string(nil), defaultAndroidBootstrapDNS...)
+		dnsCfg["direct-nameserver"] = append([]string(nil), defaultDirectNameservers...)
+		dnsCfg["nameserver"] = append([]string(nil), defaultDirectNameservers...)
+		root["dns"] = dnsCfg
+
+		if tsOpts.TUNFD > 0 {
+			mtu := 9000
+			if runtime.GOOS == "ios" {
+				mtu = 4096
+			}
+			root["tun"] = map[string]any{
+				"enable":                true,
+				"stack":                 norm.TUNStack,
+				"mtu":                   mtu,
+				"file-descriptor":       tsOpts.TUNFD,
+				"dns-hijack":            []string{"any:53", "tcp://any:53"},
+				"auto-route":            false,
+				"auto-redirect":         false,
+				"auto-detect-interface": false,
+				"strict-route":          false,
+			}
+		} else {
+			root["tun"] = map[string]any{
+				"enable":                true,
+				"stack":                 norm.TUNStack,
+				"auto-route":            true,
+				"auto-redirect":         false,
+				"auto-detect-interface": true,
+				"strict-route":          false,
+				"inet6-address":         []string{ScopedTailscaleTUNIPv6},
+				"route-address":         TailscaleScopedRouteAddresses(norm.Tailscale, tsOpts.PeerRoutes),
+				"dns-hijack":            []string{"100.100.100.100:53", "tcp://100.100.100.100:53"},
+			}
 		}
 	} else {
 		// Always explicitly override any tun block carried by third-party subscriptions.
@@ -589,7 +729,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		}
 	}
 
-	if enableTUN || isMobile {
+	if enableFullTUN || isMobile {
 		root["sniffer"] = map[string]any{
 			"enable":               true,
 			"force-dns-mapping":    true,

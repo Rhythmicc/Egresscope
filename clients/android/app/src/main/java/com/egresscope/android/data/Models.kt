@@ -200,6 +200,7 @@ data class DaemonStatus(
     val downloadTotal: Long = 0,
     val activeConnections: Int = 0,
     val tunInterfaceActive: Boolean = false,
+    val tunScope: String = "none",
     val geoip: GeoIPStatus = GeoIPStatus(),
     val lanIp: String = "",
     val tailscale: TailscaleRuntime = TailscaleRuntime(),

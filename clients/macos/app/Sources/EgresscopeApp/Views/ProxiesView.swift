@@ -14,9 +14,9 @@ struct ProxiesView: View {
                 .padding(.top, 4)
                 .padding(.horizontal, EgressTheme.inset)
 
-            if !appState.status.running {
-                WorkspaceEmptyState(title: "核心已停止", symbol: "bolt.slash") {
-                    Button("启动核心") { Task { await appState.toggleCoreRunning() } }
+            if !appState.status.proxyRunning {
+                WorkspaceEmptyState(title: "网络代理未开启", symbol: "bolt.slash") {
+                    Button("开启网络代理") { Task { await appState.toggleCoreRunning() } }
                         .primaryGlassButton()
                         .controlSize(.large)
                         .disabled(!appState.connected)
