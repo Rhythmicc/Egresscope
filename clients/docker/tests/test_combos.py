@@ -147,25 +147,55 @@ class ComboStoreTests(unittest.TestCase):
         self.assertIn("[Proxy]", surge_conf)
         self.assertIn("🇺🇸 [Alpha] Los Angeles 01", surge_conf)
 
-    def test_gateway_activation_mutually_exclusive_with_single_subscription(self):
+    def test_gateway_activation_additive_multi_subscription_and_combo_sync(self):
         combo = self.store.create(_user(3, "admin"), "网关组合", ["sub-a", "sub-b"])
         with (
             patch.object(server_main, "_db", self.db_factory),
             patch.object(server_main, "combos", self.store),
             patch.object(server_main.g94_store, "_db", self.db_factory),
         ):
+            # Single active subscription preserves original node names verbatim.
             server_main.subscriptions.activate("sub-a")
-            self.assertEqual(server_main.subscriptions.gateway_id(), "sub-a")
+            self.assertEqual(server_main.subscriptions.gateway_ids(), ["sub-a"])
             self.assertIsNone(self.store.gateway_id())
+            single_nodes, _, _ = server_main.subscriptions.resolve_gateway_nodes()
+            self.assertEqual([n["name"] for n in single_nodes], ["🇺🇸 Los Angeles 01", "🇭🇰 Hong Kong 01"])
+            pool_single = server_main.subscriptions.gateway_pool_summary()
+            self.assertTrue(pool_single["active"])
+            self.assertFalse(pool_single["multi"])
 
-            self.store.activate(combo["id"])
-            self.assertIsNone(server_main.subscriptions.gateway_id())
-            self.assertEqual(self.store.gateway_id(), combo["id"])
+            # Activating a second subscription is ADDITIVE (both active in unified hybrid pool).
+            server_main.subscriptions.activate("sub-b")
+            self.assertEqual(set(server_main.subscriptions.gateway_ids()), {"sub-a", "sub-b"})
             self.assertEqual(server_main._active_subscription_ids(), {"sub-a", "sub-b"})
             src_name, src_kind, node_map = server_main._active_subscription_node_map()
-            self.assertEqual(src_kind, "combo")
-            self.assertIn("网关组合", src_name)
+            self.assertEqual(src_kind, "pool")
+            self.assertIn("混合池", src_name)
             self.assertEqual(set(node_map.keys()), {"sub-a", "sub-b"})
+
+            # Summary reflects hybrid pool and provides persistent delivery paths.
+            listing = server_main.subscriptions.list(_user(3, "admin"))
+            self.assertEqual(listing["summary"]["gateway"], "混合池 · 2 个订阅")
+            self.assertEqual(listing["summary"]["gatewayCount"], 2)
+
+            pool = server_main.subscriptions.gateway_pool_summary()
+            self.assertTrue(pool["active"])
+            self.assertTrue(pool["multi"])
+            self.assertEqual(pool["nodeCount"], 4)
+            token = pool["deliveryPaths"]["clash"].split("/")[-2]
+            clash_yaml = yaml.safe_load(server_main.subscriptions.gateway_pool_delivery(token, "clash"))
+            self.assertEqual(len(clash_yaml["proxies"]), 4)
+            surge_conf = server_main.subscriptions.gateway_pool_delivery(token, "surge", "https://proxy.example/sub/gateway/t/surge.conf")
+            self.assertIn("🇺🇸 [Alpha] Los Angeles 01", surge_conf)
+            self.assertIn("🇯🇵 [Beta] Tokyo 01", surge_conf)
+
+            # Rotate token invalidates old token.
+            rotated = server_main.subscriptions.rotate_gateway_pool_token()
+            new_token = rotated["deliveryPaths"]["clash"].split("/")[-2]
+            self.assertNotEqual(new_token, token)
+            with self.assertRaises(KeyError):
+                server_main.subscriptions.gateway_pool_delivery(token, "clash")
+            self.assertIn("proxies", yaml.safe_load(server_main.subscriptions.gateway_pool_delivery(new_token, "clash")))
 
             # Overlay config merges nodes from both providers into regional groups.
             base_cfg = {
@@ -186,14 +216,34 @@ class ComboStoreTests(unittest.TestCase):
             )
             self.assertEqual(overlaid["proxy-groups"][1]["proxies"], ["🇯🇵 [Beta] Tokyo 01"])
 
-            # Activating a single subscription clears combo gateway_enabled.
-            server_main.subscriptions.activate("sub-b")
-            self.assertEqual(server_main.subscriptions.gateway_id(), "sub-b")
+            # Deactivating one subscription returns cleanly to single-source mode.
+            server_main.subscriptions.deactivate("sub-a")
+            self.assertEqual(server_main.subscriptions.gateway_ids(), ["sub-b"])
+            back_nodes, _, _ = server_main.subscriptions.resolve_gateway_nodes()
+            self.assertEqual([n["name"] for n in back_nodes], ["🇺🇸 Los Angeles 01", "🇯🇵 Tokyo 01"])
+
+            # Activating a combo syncs its member subscriptions directly into the unified gateway pool.
+            synced = self.store.activate(combo["id"])
+            self.assertEqual(set(synced), {"sub-a", "sub-b"})
+            self.assertEqual(set(server_main.subscriptions.gateway_ids()), {"sub-a", "sub-b"})
             self.assertIsNone(self.store.gateway_id())
+
+    def test_g94_is_gateway_active_detects_second_subscription_in_pool(self):
+        with (
+            patch.object(server_main, "_db", self.db_factory),
+            patch.object(server_main, "combos", self.store),
+            patch.object(server_main.g94_store, "_db", self.db_factory),
+        ):
+            server_main.g94_store.save(subscription_id="sub-b")
+            server_main.subscriptions.activate("sub-a")
+            self.assertFalse(server_main.g94_store.is_gateway_active())
+            server_main.subscriptions.activate("sub-b")
+            self.assertTrue(server_main.g94_store.is_gateway_active())
 
     def test_prune_subscription_updates_and_disables_empty_gateway_combo(self):
         combo = self.store.create(_user(1, "viewer"), "单成员组合", ["sub-a"])
-        self.store.activate(combo["id"])
+        with self.db_factory() as connection:
+            connection.execute("UPDATE rotation_combos SET gateway_enabled = 1 WHERE id = ?", (combo["id"],))
         self.assertTrue(self.store.contains_in_gateway("sub-a"))
         affected = self.store.prune_subscription("sub-a")
         self.assertTrue(affected)

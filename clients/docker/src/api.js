@@ -81,6 +81,12 @@ export const api = {
   }),
   activateSubscription: (id) => request(`/api/subscriptions/${encodeURIComponent(id)}/activate`, { method: "POST" }),
   deactivateSubscription: (id) => request(`/api/subscriptions/${encodeURIComponent(id)}/deactivate`, { method: "POST" }),
+  rotateGatewayPoolToken: () => request("/api/subscriptions/gateway-pool/rotate-token", { method: "POST" }),
+  checkGatewayPoolHealth: () => request("/api/subscriptions/gateway-pool/health-check", {
+    method: "POST",
+    timeoutMs: 60_000,
+    timeoutMessage: "混合节点池测活超时，请稍后重试",
+  }),
   rotateSubscriptionToken: (id) => request(`/api/subscriptions/${encodeURIComponent(id)}/rotate-token`, { method: "POST" }),
   subscriptionFilter: (id) => request(`/api/subscriptions/${encodeURIComponent(id)}/filter`),
   previewSubscriptionFilter: (id, payload) => request(`/api/subscriptions/${encodeURIComponent(id)}/filter/preview`, { method: "POST", body: JSON.stringify(payload) }),

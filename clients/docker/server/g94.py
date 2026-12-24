@@ -414,18 +414,21 @@ class G94Store:
         }
 
     def is_gateway_active(self) -> bool:
-        """Return whether a G94 subscription is currently active as gateway source or in the active gateway combo."""
+        """Return whether a G94 subscription is currently active in the gateway pool or active gateway combo."""
         raw = self.get_raw()
         g94_sub_id = raw["subscriptionId"]
         api_base_url = raw["apiBaseUrl"]
         with self._db() as connection:
-            sub_row = connection.execute(
-                "SELECT id, url FROM subscriptions WHERE gateway_enabled = 1 LIMIT 1"
-            ).fetchone()
-            if sub_row is not None:
-                if g94_sub_id and str(sub_row["id"]) == g94_sub_id:
-                    return True
-                return is_g94_subscription_url(str(sub_row["url"] or ""), api_base_url)
+            sub_rows = connection.execute(
+                "SELECT id, url FROM subscriptions WHERE gateway_enabled = 1"
+            ).fetchall()
+            if sub_rows:
+                for sub_row in sub_rows:
+                    if g94_sub_id and str(sub_row["id"]) == g94_sub_id:
+                        return True
+                    if is_g94_subscription_url(str(sub_row["url"] or ""), api_base_url):
+                        return True
+                return False
 
             combo_row = connection.execute(
                 "SELECT subscription_ids FROM rotation_combos WHERE enabled = 1 AND gateway_enabled = 1 LIMIT 1"

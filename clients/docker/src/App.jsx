@@ -961,6 +961,25 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
     try { await navigator.clipboard.writeText(delivery); setMessage(`${label} 完整配置地址已复制。`); setError(false); }
     catch { setMessage(`复制失败，请手动复制：${delivery}`); setError(true); }
   };
+  const copyGatewayPoolDelivery = async (pool, client) => {
+    const path = pool?.deliveryPaths?.[client];
+    if (!path) return;
+    const delivery = new URL(path, location.origin).toString();
+    const label = client === "surge" ? "Surge" : "Clash/Mihomo";
+    try { await navigator.clipboard.writeText(delivery); setMessage(`网关混合节点池 ${label} 交付地址已复制。`); setError(false); }
+    catch { setMessage(`复制失败，请手动复制：${delivery}`); setError(true); }
+  };
+  const probeGatewayPool = async () => {
+    setBusy("gateway-pool-health"); setMessage(""); setError(false);
+    try {
+      await api.checkGatewayPoolHealth();
+      await load();
+      setMessage("网关混合节点池全部活跃订阅测活完成。");
+    } catch (caught) {
+      if (DEMO_MODE) setMessage("网关混合节点池测活完成。");
+      else { setMessage(caught.message); setError(true); }
+    } finally { setBusy(""); }
+  };
   const checkSubHealth = async (item) => {
     setBusy(`health-${item.id}`); setMessage(""); setError(false);
     try {
@@ -1037,12 +1056,12 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
       else { setMessage(caught.message); setError(true); }
     } finally { setBusy(""); }
   };
-  const comboGatewayToggle = async (combo) => {
-    const activating = !combo.gatewayEnabled;
+  const comboGatewayToggle = async (combo, synced = false) => {
+    const activating = !(synced || combo.gatewayEnabled);
     const ok = await run(
       `combo-gateway-${combo.id}`,
       () => activating ? api.activateCombo(combo.id) : api.deactivateCombo(combo.id),
-      activating ? `组合「${combo.name}」已成为网关节点源，节点已汇入各地区智能/最佳/均衡策略组。` : "已停用组合订阅覆盖，网关恢复基础节点配置。",
+      activating ? `已将组合「${combo.name}」的成员订阅同步开启到网关节点池。` : "已从网关节点池移除该组合成员订阅。",
     );
     if (ok && onStrategiesChanged) await onStrategiesChanged();
   };
@@ -1078,6 +1097,18 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
   const delayTone = (ms) => ms == null ? "unavailable" : ms < 350 ? "good" : ms < 1000 ? "fair" : "slow";
   const items = data.subscriptions || [];
   const g94 = data.g94;
+  const gatewayActiveItems = items.filter(item => item.gatewayEnabled);
+  const gatewayActiveIdSet = new Set(data.gatewayPool?.subscriptionIds || gatewayActiveItems.map(item => item.id));
+  const gatewayPool = data.gatewayPool || (gatewayActiveItems.length >= 2 ? {
+    active: true,
+    multi: true,
+    subscriptionIds: gatewayActiveItems.map(item => item.id),
+    members: gatewayActiveItems.map(item => ({ id: item.id, name: item.name, nodeCount: item.nodeCount || 0 })),
+    nodeCount: gatewayActiveItems.reduce((sum, item) => sum + (item.nodeCount || 0), 0),
+    countries: [],
+    deliveryPaths: null,
+  } : null);
+  const showGatewayPoolBanner = Boolean(gatewayPool?.multi || gatewayActiveItems.length >= 2);
   const healthyCount = data.summary?.healthyCount ?? items.filter(item => fallbackSubHealth(item).level === "healthy").length;
   const issueCount = (data.summary?.degradedCount ?? 0) + (data.summary?.errorCount ?? 0)
     || items.filter(item => ["degraded", "error"].includes(fallbackSubHealth(item).level)).length;
@@ -1089,7 +1120,63 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
     <section className={`subscription-ai-strip ${data.ai?.configured ? "configured" : ""}`}><span className="subscription-ai-icon"><Lightning weight="fill" /></span><div><strong>节点过滤助手</strong><b>{data.ai?.configured ? `${data.ai.providerLabel} · ${data.ai.model}` : "等待管理员配置模型"}</b></div><p>AI 只接收节点名称与协议，不会收到服务器、密码或订阅地址。</p></section>
     <div className="subscription-stats"><div><span>订阅来源</span><strong>{data.summary?.count ?? 0}</strong></div><div><span>可用节点库存</span><strong>{data.summary?.nodes ?? 0}</strong></div><div><span>健康状态</span><strong className="subscription-stats-health">{healthyCount} 正常{issueCount > 0 && <em className="has-issue"> · {issueCount} 异常</em>}</strong></div><div><span>网关活动源</span><strong>{data.summary?.gateway || "未设置"}</strong></div></div>
     <section className="panel subscription-panel">
-      <div className="subscription-panel-head"><h3>订阅列表</h3><button className="filter-button" disabled={Boolean(busy)} onClick={() => run("all", async () => { for (const item of items.filter(row => row.enabled)) await api.refreshSubscription(item.id); }, "所有已启用订阅均已刷新。") }><ArrowClockwise /> 刷新全部</button></div>
+      <div className="subscription-panel-head"><div><h3>订阅列表</h3><p>支持同时开启多个订阅混合进网关节点池；节点会自动添加 [订阅名] 前缀并按地区聚合。</p></div><button className="filter-button" disabled={Boolean(busy)} onClick={() => run("all", async () => { for (const item of items.filter(row => row.enabled)) await api.refreshSubscription(item.id); }, "所有已启用订阅均已刷新。") }><ArrowClockwise /> 刷新全部</button></div>
+      {showGatewayPoolBanner && (
+        <div className="gateway-pool-banner" role="region" aria-label="网关混合节点池">
+          <div className="gateway-pool-main">
+            <div className="gateway-pool-head">
+              <strong><Stack weight="fill" /> 网关混合节点池</strong>
+              <span className="gateway-pool-badge">{gatewayPool.members?.length || gatewayActiveItems.length} 个订阅 · 共 {gatewayPool.nodeCount ?? 0} 个节点</span>
+            </div>
+            <div className="gateway-pool-chips">
+              {(gatewayPool.members || []).map((member) => (
+                <span key={member.id} className="combo-member-chip">{member.name} <small>{member.nodeCount}</small></span>
+              ))}
+              {(gatewayPool.countries || []).slice(0, 8).map((c) => (
+                <span key={c.country} className="combo-country-pill">{c.flag} {c.country} <b>{c.count}</b></span>
+              ))}
+              {(gatewayPool.countries?.length || 0) > 8 && (
+                <span className="combo-country-pill muted">+{gatewayPool.countries.length - 8} 地区</span>
+              )}
+            </div>
+          </div>
+          {user?.role === "admin" && (
+            <div className="gateway-pool-side">
+              <div className="gateway-pool-actions">
+                <button
+                  type="button"
+                  className={`filter-button ${busy === "gateway-pool-health" ? "is-busy" : ""}`}
+                  disabled={Boolean(busy)}
+                  onClick={probeGatewayPool}
+                >
+                  {busy === "gateway-pool-health" ? <CircleNotch className="spinning" weight="bold" /> : <Pulse weight="bold" />}
+                  <span>{busy === "gateway-pool-health" ? "测活中" : "全部测活"}</span>
+                </button>
+                {gatewayPool.deliveryPaths && (
+                  <button
+                    type="button"
+                    className="filter-button"
+                    disabled={Boolean(busy)}
+                    onClick={() => {
+                      if (confirm("轮换网关混合节点池的交付链接？旧链接将立即失效。")) {
+                        run("gateway-pool-rotate", () => api.rotateGatewayPoolToken(), "混合节点池交付链接已轮换。");
+                      }
+                    }}
+                  >
+                    <LinkSimple /> 轮换链接
+                  </button>
+                )}
+              </div>
+              {gatewayPool.deliveryPaths && (
+                <div className="gateway-pool-deliveries" aria-label="网关混合节点池配置链接">
+                  <div className="subscription-delivery"><AppleLogo weight="fill" /><span>Surge 混合配置</span><button title="复制 Surge 混合配置链接" onClick={() => copyGatewayPoolDelivery(gatewayPool, "surge")}><Copy /></button><a title="打开 Surge 混合配置" href={gatewayPool.deliveryPaths.surge} target="_blank" rel="noreferrer"><DownloadSimple /></a></div>
+                  <div className="subscription-delivery"><FileCode weight="fill" /><span>Clash / Mihomo</span><button title="复制 Clash/Mihomo 混合配置链接" onClick={() => copyGatewayPoolDelivery(gatewayPool, "clash")}><Copy /></button><a title="打开 Clash/Mihomo 混合配置" href={gatewayPool.deliveryPaths.clash} target="_blank" rel="noreferrer"><DownloadSimple /></a></div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {items.length ? <div className="subscription-list">{items.map(item => {
         const used = Number(item.usage?.upload || 0) + Number(item.usage?.download || 0);
         const total = Number(item.usage?.total || 0);
@@ -1108,7 +1195,7 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
           <div className={`subscription-quota ${quotaState}`}><div className="subscription-quota-value"><strong>{total ? bytes(used) : "—"}</strong><span>{total ? `已用 / ${bytes(total)}` : "来源未提供配额"}</span></div><i><u style={{ width: `${percent}%` }} /></i>{total > 0 && <b>{percent.toFixed(1)}%</b>}<div className="subscription-lifecycle"><span><b>到期时间</b><time className={expireState}>{expire ? shanghaiTime(expire) : "未提供"}</time></span><span><b>更新时间</b><time>{item.lastError ? "刷新失败" : shanghaiTime(item.fetchedAt)}</time></span></div></div>
           <div className="subscription-card-actions">
             <div className="subscription-card-toolbar">
-              {user?.role === "admin" ? <button className={`subscription-gateway-status ${item.gatewayEnabled ? "active" : ""}`} disabled={Boolean(busy) || (!item.gatewayEnabled && !item.nodeCount)} onClick={() => run(`gateway-${item.id}`, () => item.gatewayEnabled ? api.deactivateSubscription(item.id) : api.activateSubscription(item.id), item.gatewayEnabled ? "已停用订阅覆盖，网关恢复基础节点配置。" : "订阅已成为网关节点源，并已热重载。") }><span />{item.gatewayEnabled ? "网关使用中" : "用于网关"}</button> : <span className={`subscription-gateway-status ${item.gatewayEnabled ? "active" : ""}`}><span />{item.gatewayEnabled ? "网关使用中" : "个人订阅"}</span>}
+              {user?.role === "admin" ? <button className={`subscription-gateway-status ${item.gatewayEnabled ? "active" : ""}`} disabled={Boolean(busy) || (!item.gatewayEnabled && !item.nodeCount)} onClick={() => run(`gateway-${item.id}`, () => item.gatewayEnabled ? api.deactivateSubscription(item.id) : api.activateSubscription(item.id), item.gatewayEnabled ? (gatewayActiveItems.length > 1 ? `已将「${item.name}」移出网关混合节点池。` : "已停用订阅覆盖，网关恢复基础节点配置。") : (gatewayActiveItems.length >= 1 ? `已将「${item.name}」加入网关混合节点池，并已热重载。` : "订阅已成为网关节点源，并已热重载。")) }><span />{item.gatewayEnabled ? (gatewayActiveItems.length >= 2 ? "节点池中" : "网关使用中") : "用于网关"}</button> : <span className={`subscription-gateway-status ${item.gatewayEnabled ? "active" : ""}`}><span />{item.gatewayEnabled ? (gatewayActiveItems.length >= 2 ? "节点池中" : "网关使用中") : "个人订阅"}</span>}
               {(health.activeInGateway || item.gatewayEnabled) && <button type="button" className={`filter-button sub-probe-btn ${busy === `health-${item.id}` ? "is-busy" : ""}`} disabled={Boolean(busy)} onClick={() => checkSubHealth(item)} title="探测该订阅在网关中的实时节点可用性">{busy === `health-${item.id}` ? <CircleNotch className="spinning" weight="bold" /> : <Pulse weight="bold" />}<span>{busy === `health-${item.id}` ? "测活中" : "测活"}</span></button>}
               <div className="subscription-menu">
                 <button className="subscription-menu-trigger" aria-label={`管理 ${item.name}`} aria-expanded={openMenu?.id === item.id} onClick={event => { event.stopPropagation(); const anchor = event.currentTarget; setOpenMenu(current => current?.id === item.id ? null : { id: item.id, anchor }); }}><DotsThreeVertical weight="bold" /></button>
@@ -1151,19 +1238,22 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
       {combos.length ? (
         <div className="combo-list">
           {combos.map((combo) => {
-            const health = combo.health || { level: combo.pool?.nodeCount ? "healthy" : "error", label: combo.gatewayEnabled ? "健康" : "备用就绪", reason: `${combo.pool?.nodeCount || 0} 节点`, activeInGateway: Boolean(combo.gatewayEnabled), testedNodes: 0, totalNodes: combo.pool?.nodeCount || 0, issues: [] };
+            const comboMemberIds = combo.subscriptionIds || [];
+            const comboSynced = comboMemberIds.length > 0 && comboMemberIds.length === gatewayActiveIdSet.size && comboMemberIds.every((id) => gatewayActiveIdSet.has(id));
+            const isGatewayActive = comboSynced || Boolean(combo.gatewayEnabled);
+            const health = combo.health || { level: combo.pool?.nodeCount ? "healthy" : "error", label: isGatewayActive ? "健康" : "备用就绪", reason: `${combo.pool?.nodeCount || 0} 节点`, activeInGateway: isGatewayActive, testedNodes: 0, totalNodes: combo.pool?.nodeCount || 0, issues: [] };
             const availPct = health.testedNodes > 0 ? Math.round((health.aliveNodes / health.testedNodes) * 100) : 0;
             const availTone = health.testedNodes > 0 ? (health.aliveNodes === 0 ? "is-error" : availPct < 70 ? "is-degraded" : "is-healthy") : "";
             const menuKey = `combo:${combo.id}`;
             const probing = busy === `combo-health-${combo.id}`;
             return (
-              <article className={`combo-card ${combo.gatewayEnabled ? "is-gateway" : ""}`} key={combo.id}>
+              <article className={`combo-card ${isGatewayActive ? "is-gateway" : ""}`} key={combo.id}>
                 <div className="combo-card-top">
                   <div className="combo-card-main">
                     <div className="combo-title">
                       <h3>{combo.name}</h3>
                       <em className={`sub-health-pill is-${health.level}`} title={health.reason}><i />{health.label}</em>
-                      {combo.gatewayEnabled && <b>网关节点源</b>}
+                      {isGatewayActive && <b>已同步网关</b>}
                       <em>{combo.prefixMode === "auto" ? "冲突时加前缀" : "来源前缀"}</em>
                       {user?.role === "admin" && combo.owner && combo.owner !== user.username && <em>{combo.owner}</em>}
                     </div>
@@ -1199,15 +1289,15 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
                       {user?.role === "admin" ? (
                         <button
                           type="button"
-                          className={`subscription-gateway-status ${combo.gatewayEnabled ? "active" : ""}`}
-                          disabled={Boolean(busy) || (!combo.gatewayEnabled && !combo.pool?.nodeCount)}
-                          onClick={() => comboGatewayToggle(combo)}
+                          className={`subscription-gateway-status ${isGatewayActive ? "active" : ""}`}
+                          disabled={Boolean(busy) || (!isGatewayActive && !combo.pool?.nodeCount)}
+                          onClick={() => comboGatewayToggle(combo, comboSynced)}
                         >
-                          <span />{combo.gatewayEnabled ? "网关使用中" : "用于网关"}
+                          <span />{isGatewayActive ? "已同步网关" : "应用到网关"}
                         </button>
                       ) : (
-                        <span className={`subscription-gateway-status ${combo.gatewayEnabled ? "active" : ""}`}>
-                          <span />{combo.gatewayEnabled ? "网关使用中" : "个人组合"}
+                        <span className={`subscription-gateway-status ${isGatewayActive ? "active" : ""}`}>
+                          <span />{isGatewayActive ? "已同步网关" : "个人组合"}
                         </span>
                       )}
                       {combo.gatewayEnabled && (
