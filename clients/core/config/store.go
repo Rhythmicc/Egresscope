@@ -455,14 +455,14 @@ func (s *Store) DeleteProfileYAML(id string) error {
 	return nil
 }
 
-// WriteRuntime atomically writes runtime.json with mode 0640 and desktop-user ownership.
+// WriteRuntime atomically writes runtime.json with mode 0600 and desktop-user ownership.
 func (s *Store) WriteRuntime(info RuntimeInfo) error {
 	data, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal runtime info: %w", err)
 	}
 	data = append(data, '\n')
-	return s.WriteFileAtomic(s.RuntimePath(), data, 0o640)
+	return s.WriteFileAtomic(s.RuntimePath(), data, 0o600)
 }
 
 // RemoveRuntime deletes runtime.json only if its PID matches the current process.

@@ -115,3 +115,78 @@ func TestEnableDisablePersistsActiveServices(t *testing.T) {
 		t.Fatalf("expected sysproxy-active.json removed, err=%v", err)
 	}
 }
+
+func TestDisableIsNoOpWhenNotEnabledByEgresscope(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	runner := &fakeRunner{}
+	mgr := NewManagerWithRunner(store, runner)
+
+	if err := mgr.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable failed: %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("expected zero networksetup calls when Egresscope never enabled sysproxy, got %v", runner.calls)
+	}
+}
+
+type externalProxyRunner struct {
+	fakeRunner
+}
+
+func (r *externalProxyRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, err := r.fakeRunner.Run(ctx, name, args...)
+	if len(args) >= 2 && (args[0] == "-getwebproxy" || args[0] == "-getsecurewebproxy" || args[0] == "-getsocksfirewallproxy") {
+		if args[1] == "Wi-Fi" {
+			return []byte("Enabled: Yes\nServer: 127.0.0.1\nPort: 6152\nAuthenticated Proxy Enabled: 0\n"), nil
+		}
+		return []byte("Enabled: Yes\nServer: 127.0.0.1\nPort: 17890\nAuthenticated Proxy Enabled: 0\n"), nil
+	}
+	return out, err
+}
+
+func TestDisableSkipsServiceOverwrittenByExternalProxy(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	runner := &externalProxyRunner{}
+	mgr := NewManagerWithRunner(store, runner)
+
+	if _, err := mgr.Enable(context.Background(), 17890); err != nil {
+		t.Fatalf("Enable failed: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "sysproxy-active.json"))
+	if err != nil {
+		t.Fatalf("stat sysproxy-active.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected sysproxy-active.json mode 0600, got %o", info.Mode().Perm())
+	}
+
+	runner.calls = nil
+	if err := mgr.Disable(context.Background()); err != nil {
+		t.Fatalf("Disable failed: %v", err)
+	}
+	for _, call := range runner.calls {
+		if len(call) >= 3 && strings.HasPrefix(call[1], "-set") && call[2] == "Wi-Fi" {
+			t.Fatalf("Disable must NOT modify Wi-Fi owned by external proxy (port 6152), got call %v", call)
+		}
+	}
+}
+
+func TestBypassDomainsForTailscaleUserModeOmitsCGNAT(t *testing.T) {
+	domains := BypassDomainsForTailscaleUserMode()
+	for _, d := range domains {
+		if d == "100.64.0.0/10" {
+			t.Fatalf("expected User Mode Tailscale bypass list to omit 100.64.0.0/10, got %v", domains)
+		}
+	}
+	if len(domains) != len(DefaultBypassDomains)-1 {
+		t.Fatalf("unexpected bypass count: got %d, want %d", len(domains), len(DefaultBypassDomains)-1)
+	}
+}

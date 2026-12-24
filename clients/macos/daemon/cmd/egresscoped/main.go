@@ -117,7 +117,13 @@ func main() {
 		} else {
 			st := store.GetState()
 			if st.Settings.ProxyEnabled && st.Settings.SystemProxy {
-				if _, spErr := sysProxyMgr.Enable(ctx, st.Settings.MixedPort); spErr != nil {
+				var spErr error
+				if !privileged && st.Settings.Tailscale.Enabled {
+					_, spErr = sysProxyMgr.EnableWithBypass(ctx, st.Settings.MixedPort, sysproxy.BypassDomainsForTailscaleUserMode())
+				} else {
+					_, spErr = sysProxyMgr.Enable(ctx, st.Settings.MixedPort)
+				}
+				if spErr != nil {
 					coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("apply initial system proxy failed: %v", spErr))
 				}
 			}
@@ -160,7 +166,9 @@ func main() {
 	defer cancel()
 
 	_ = srv.Shutdown(cleanupCtx)
-	_ = sysProxyMgr.Disable(cleanupCtx)
+	if len(sysProxyMgr.ActiveServices()) > 0 {
+		_ = sysProxyMgr.Disable(cleanupCtx)
+	}
 	_ = coreMgr.Stop(cleanupCtx)
 	coreMgr.Close()
 	store.RemoveRuntime()

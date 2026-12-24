@@ -1,9 +1,34 @@
 package api
 
 import (
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
+
+// loopbackGuardMiddleware blocks cross-origin browser requests and DNS-rebinding Host headers
+// against the local loopback IPC server.
+func loopbackGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+			writeError(w, http.StatusForbidden, "forbidden_origin", "cross-origin browser requests are not allowed")
+			return
+		}
+		if host := strings.TrimSpace(r.Host); host != "" {
+			hostname := host
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				hostname = h
+			}
+			hostname = strings.ToLower(strings.Trim(hostname, "[]"))
+			if hostname != "127.0.0.1" && hostname != "localhost" && hostname != "::1" {
+				writeError(w, http.StatusForbidden, "forbidden_host", "invalid loopback Host header")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // NewRouter constructs the HTTP handler tree for egresscoped.
 func NewRouter(deps Dependencies) http.Handler {
@@ -81,11 +106,11 @@ func NewRouter(deps Dependencies) http.Handler {
 	return mux
 }
 
-// NewHTTPServer creates a configured http.Server bound to addr.
+// NewHTTPServer creates a configured http.Server bound to addr with loopback Host/Origin protection.
 func NewHTTPServer(addr string, deps Dependencies) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           NewRouter(deps),
+		Handler:           loopbackGuardMiddleware(NewRouter(deps)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 }

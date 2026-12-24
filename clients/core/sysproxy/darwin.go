@@ -28,6 +28,24 @@ var DefaultBypassDomains = []string{
 	"fe80::/10",
 }
 
+// BypassDomainsForTailscaleUserMode omits 100.64.0.0/10 so browser traffic to Tailscale IPs
+// still routes through Mihomo's Tailscale outbound when Service Mode (scoped TUN) is unavailable.
+func BypassDomainsForTailscaleUserMode() []string {
+	out := make([]string, 0, len(DefaultBypassDomains))
+	for _, entry := range DefaultBypassDomains {
+		if entry == "100.64.0.0/10" {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+type activeState struct {
+	Services []string `json:"services"`
+	Port     int      `json:"port,omitempty"`
+}
+
 // NetworkService describes an entry parsed from `networksetup -listnetworkserviceorder`.
 type NetworkService struct {
 	Name         string
@@ -84,8 +102,16 @@ func (m *Manager) stateFilePath() string {
 
 // Enable sets HTTP, HTTPS, and SOCKS system proxies to 127.0.0.1:<port> on all eligible macOS services.
 func (m *Manager) Enable(ctx context.Context, port int) ([]string, error) {
+	return m.EnableWithBypass(ctx, port, DefaultBypassDomains)
+}
+
+// EnableWithBypass sets HTTP, HTTPS, and SOCKS system proxies using a custom bypass domain list.
+func (m *Manager) EnableWithBypass(ctx context.Context, port int, bypassDomains []string) ([]string, error) {
 	if port < 1 || port > 65535 {
 		return nil, fmt.Errorf("invalid proxy port %d", port)
+	}
+	if len(bypassDomains) == 0 {
+		bypassDomains = DefaultBypassDomains
 	}
 
 	m.mu.Lock()
@@ -111,7 +137,7 @@ func (m *Manager) Enable(ctx context.Context, port int) ([]string, error) {
 			{"-setsocksfirewallproxy", svc, "127.0.0.1", portStr},
 			{"-setsocksfirewallproxystate", svc, "on"},
 		}
-		bypassArgs := append([]string{"-setproxybypassdomains", svc}, DefaultBypassDomains...)
+		bypassArgs := append([]string{"-setproxybypassdomains", svc}, bypassDomains...)
 		commands = append(commands, bypassArgs)
 
 		svcOK := true
@@ -130,7 +156,7 @@ func (m *Manager) Enable(ctx context.Context, port int) ([]string, error) {
 	}
 
 	if len(enabled) > 0 {
-		_ = m.saveActiveServices(enabled)
+		_ = m.saveActiveState(activeState{Services: enabled, Port: port})
 	}
 	if len(enabled) == 0 && firstErr != nil {
 		return nil, firstErr
@@ -138,24 +164,37 @@ func (m *Manager) Enable(ctx context.Context, port int) ([]string, error) {
 	return enabled, nil
 }
 
-// Disable turns off HTTP, HTTPS, and SOCKS system proxies on previously modified services (or eligible services).
+// Disable turns off HTTP, HTTPS, and SOCKS system proxies ONLY on services previously enabled by Egresscope.
+// If Egresscope never enabled macOS system proxy (no active state file), Disable is a safe no-op so
+// external proxy tools (such as Surge) are never disrupted.
 func (m *Manager) Disable(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	targets := m.loadActiveServices()
-	if len(targets) == 0 {
-		discovered, err := m.discoverEligible(ctx)
-		if err != nil {
+	st := m.loadActiveState()
+	if len(st.Services) == 0 {
+		if err := os.Remove(m.stateFilePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		targets = discovered
+		return nil
+	}
+
+	protocols := []struct {
+		getFlag string
+		setFlag string
+	}{
+		{"-getwebproxy", "-setwebproxystate"},
+		{"-getsecurewebproxy", "-setsecurewebproxystate"},
+		{"-getsocksfirewallproxy", "-setsocksfirewallproxystate"},
 	}
 
 	var errs []string
-	for _, svc := range targets {
-		for _, flag := range []string{"-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"} {
-			if _, err := m.runner.Run(ctx, "networksetup", flag, svc, "off"); err != nil {
+	for _, svc := range st.Services {
+		for _, proto := range protocols {
+			if st.Port > 0 && m.isOwnedByExternalProxy(ctx, proto.getFlag, svc, st.Port) {
+				continue
+			}
+			if _, err := m.runner.Run(ctx, "networksetup", proto.setFlag, svc, "off"); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -170,15 +209,51 @@ func (m *Manager) Disable(ctx context.Context) error {
 	return nil
 }
 
+func (m *Manager) isOwnedByExternalProxy(ctx context.Context, getFlag, svc string, expectedPort int) bool {
+	out, err := m.runner.Run(ctx, "networksetup", getFlag, svc)
+	if err != nil {
+		return false
+	}
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		return false
+	}
+	var enabled bool
+	var server string
+	var portStr string
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "enabled":
+			enabled = strings.EqualFold(val, "yes")
+		case "server":
+			server = val
+		case "port":
+			portStr = val
+		}
+	}
+	if !enabled {
+		return false
+	}
+	expectedPortStr := fmt.Sprintf("%d", expectedPort)
+	return (server != "" && server != "127.0.0.1" && !strings.EqualFold(server, "localhost")) ||
+		(portStr != "" && portStr != "0" && portStr != expectedPortStr)
+}
+
 // ActiveServices returns the service names recorded as modified by egresscoped.
 func (m *Manager) ActiveServices() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	services := m.loadActiveServices()
-	if services == nil {
+	st := m.loadActiveState()
+	if st.Services == nil {
 		return []string{}
 	}
-	return services
+	return st.Services
 }
 
 func (m *Manager) discoverEligible(ctx context.Context) ([]string, error) {
@@ -190,25 +265,30 @@ func (m *Manager) discoverEligible(ctx context.Context) ([]string, error) {
 	return FilterEligibleServices(parsed), nil
 }
 
-func (m *Manager) saveActiveServices(services []string) error {
-	raw, err := json.MarshalIndent(services, "", "  ")
+func (m *Manager) saveActiveState(st activeState) error {
+	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	return m.store.WriteFileAtomic(m.stateFilePath(), raw, 0o640)
+	return m.store.WriteFileAtomic(m.stateFilePath(), raw, 0o600)
 }
 
-func (m *Manager) loadActiveServices() []string {
+func (m *Manager) loadActiveState() activeState {
 	raw, err := os.ReadFile(m.stateFilePath())
 	if err != nil {
-		return []string{}
+		return activeState{}
 	}
-	var out []string
-	if json.Unmarshal(raw, &out) != nil || out == nil {
-		return []string{}
+	var st activeState
+	if json.Unmarshal(raw, &st) == nil && len(st.Services) > 0 {
+		return st
 	}
-	return out
+	// Backward compatibility with legacy []string format.
+	var legacy []string
+	if json.Unmarshal(raw, &legacy) == nil && len(legacy) > 0 {
+		return activeState{Services: legacy}
+	}
+	return activeState{}
 }
 
 var (

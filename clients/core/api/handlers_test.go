@@ -21,14 +21,14 @@ import (
 )
 
 type fakeCore struct {
-	running      bool
-	proxyRunning bool
-	applyErr     error
-	applyFn   func(config.AppState) error
-	applied   []config.AppState
-	proxies   map[string]core.ProxyNode
-	selected  map[string]string
-	delayResp int
+	running       bool
+	proxyRunning  bool
+	applyErr      error
+	applyFn       func(config.AppState) error
+	applied       []config.AppState
+	proxies       map[string]core.ProxyNode
+	selected      map[string]string
+	delayResp     int
 	geoip         core.GeoIPStatus
 	geoErr        error
 	tsRuntime     core.TailscaleRuntime
@@ -52,7 +52,11 @@ func (f *fakeCore) Status() core.RuntimeStatus {
 	return core.RuntimeStatus{Running: f.running, ProxyRunning: f.running && f.proxyRunning, CoreVersion: "v1.19.34", PID: 999}
 }
 func (f *fakeCore) Start(_ context.Context) error { f.running = true; return nil }
-func (f *fakeCore) Stop(_ context.Context) error  { f.running = false; f.proxyRunning = false; return nil }
+func (f *fakeCore) Stop(_ context.Context) error {
+	f.running = false
+	f.proxyRunning = false
+	return nil
+}
 func (f *fakeCore) ApplyState(_ context.Context, next config.AppState, forceRestart bool) error {
 	f.applied = append(f.applied, next)
 	if forceRestart {
@@ -87,8 +91,10 @@ func (f *fakeCore) RefreshRuleProviders(_ context.Context, providerIDs []string)
 func (f *fakeCore) Logs() []core.LogEntry {
 	return []core.LogEntry{{Timestamp: time.Now(), Source: "daemon", Level: "info", Message: "ready"}}
 }
-func (f *fakeCore) LatestTraffic() core.TrafficSample   { return core.TrafficSample{Up: 10, Down: 20} }
-func (f *fakeCore) TrafficHistory() []core.TrafficSample { return []core.TrafficSample{{Up: 10, Down: 20}} }
+func (f *fakeCore) LatestTraffic() core.TrafficSample { return core.TrafficSample{Up: 10, Down: 20} }
+func (f *fakeCore) TrafficHistory() []core.TrafficSample {
+	return []core.TrafficSample{{Up: 10, Down: 20}}
+}
 func (f *fakeCore) GetProxies(_ context.Context) (map[string]core.ProxyNode, error) {
 	return f.proxies, nil
 }
@@ -1646,5 +1652,60 @@ func TestOrthogonalProxyAndTailscaleWithSavedProfiles(t *testing.T) {
 	rec = doReq(http.MethodPut, "/api/v1/tailscale", map[string]any{"enabled": false})
 	if rec.Code != http.StatusOK || fc.running || fc.proxyRunning {
 		t.Fatalf("expected full standby when both OFF: code=%d running=%v proxyRunning=%v", rec.Code, fc.running, fc.proxyRunning)
+	}
+}
+
+func TestLoopbackGuardBlocksCrossOriginAndForeignHost(t *testing.T) {
+	store, err := config.NewStore(t.TempDir(), -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewHTTPServer("127.0.0.1:19098", Dependencies{
+		Store:    store,
+		Core:     &fakeCore{},
+		Sysproxy: &fakeSysproxy{},
+		Fetcher:  profile.NewFetcher(5 * time.Second),
+		Mode:     "user",
+		IPCToken: "tok-guard",
+	})
+
+	// Cross-origin request must be blocked even on /health.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19098/health", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Origin header, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// DNS-rebinding Host header must be blocked.
+	req = httptest.NewRequest(http.MethodGet, "http://evil.example:19098/health", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign Host header, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Valid loopback Host headers must pass.
+	for _, host := range []string{"127.0.0.1:19098", "localhost:19098", "[::1]:19098"} {
+		req = httptest.NewRequest(http.MethodGet, "http://"+host+"/health", nil)
+		rec = httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for loopback host %s, got %d: %s", host, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestCanEnableTUNIncludesIOSModes(t *testing.T) {
+	for _, mode := range []string{"android", "ios-extension", "ios-app"} {
+		h := &handler{deps: Dependencies{Mode: mode, Privileged: false}}
+		if !h.canEnableTUN() {
+			t.Fatalf("expected canEnableTUN=true for mode=%q", mode)
+		}
+	}
+	unprivDesktop := &handler{deps: Dependencies{Mode: "user", Privileged: false}}
+	if unprivDesktop.canEnableTUN() {
+		t.Fatal("expected canEnableTUN=false for unprivileged desktop user mode")
 	}
 }

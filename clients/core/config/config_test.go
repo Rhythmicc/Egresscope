@@ -1349,3 +1349,48 @@ func TestRenderProxyDisabledTailscaleOnlyOmitsMixedPortAndNodes(t *testing.T) {
 		t.Fatalf("expected Surge-disjoint fake-ip-range %s, got %v", ScopedTailscaleTUNRange, dnsMap["fake-ip-range"])
 	}
 }
+
+func TestWriteRuntimeUsesMode0600(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	if err := store.WriteRuntime(RuntimeInfo{
+		PID:      1234,
+		IPCAddr:  "127.0.0.1:19098",
+		IPCToken: "secret-token",
+		Mode:     "service",
+	}); err != nil {
+		t.Fatalf("WriteRuntime failed: %v", err)
+	}
+	info, err := os.Stat(store.RuntimePath())
+	if err != nil {
+		t.Fatalf("stat runtime.json: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected runtime.json mode 0600, got %o", info.Mode().Perm())
+	}
+}
+
+func TestDefaultRuleSetsMatchesSharedCatalog(t *testing.T) {
+	goCatalog, err := os.ReadFile("default_rule_sets.json")
+	if err != nil {
+		t.Fatalf("read default_rule_sets.json: %v", err)
+	}
+	for _, rel := range []string{
+		filepath.Join("..", "..", "..", "shared", "default-rule-sets.json"),
+		filepath.Join("..", "..", "docker", "server", "default-rule-sets.json"),
+	} {
+		other, err := os.ReadFile(rel)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if string(goCatalog) != string(other) {
+			t.Fatalf("default rule-sets catalog drifted between clients/core/config/default_rule_sets.json and %s", rel)
+		}
+	}
+}

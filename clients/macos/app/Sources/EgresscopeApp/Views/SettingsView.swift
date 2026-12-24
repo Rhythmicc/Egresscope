@@ -159,6 +159,22 @@ struct SettingsView: View {
                     )
                 }
 
+                if appState.status.proxyRunning && appState.status.settings.systemProxy && appState.status.settings.tunEnabled {
+                    settingRow("并行接管") {
+                        Text("系统代理与 TUN 同时生效：浏览器等应用直连代理端口，终端与 UDP 由 TUN 兜底；如个别 CLI / Electron 应用异常，可单独关闭系统代理。")
+                            .font(.caption)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .multilineTextAlignment(.trailing)
+                    }
+                } else if !appState.status.privileged && appState.status.proxyRunning && appState.status.settings.systemProxy && appState.status.settings.tailscale.enabled {
+                    settingRow("User Mode 组网") {
+                        Text("已通过系统代理转发 100.64.0.0/10 浏览器流量；终端直连与 ICMP 需安装 Service Mode。")
+                            .font(.caption)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+
                 if appState.status.tunInterfaceActive && appState.status.tunScope == "tailscale" {
                     settingRow("组网共存") {
                         Text("当前仅接管 100.64.0.0/10 与 MagicDNS，常规公网流量与 Surge 等其他代理不受影响")

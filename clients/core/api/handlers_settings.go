@@ -1,0 +1,184 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Rhythmicc/Egresscope/clients/core/config"
+	"github.com/Rhythmicc/Egresscope/clients/core/core"
+	"github.com/Rhythmicc/Egresscope/clients/core/service"
+)
+
+func (h *handler) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, config.RedactSettings(h.deps.Store.GetState().Settings))
+}
+func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	prevState := h.deps.Store.GetState()
+	rawReq := prevState.Settings
+	if err := decodeJSON(r, &rawReq); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(rawReq.Tailscale.AuthKey) == "" {
+		rawReq.Tailscale.AuthKey = prevState.Settings.Tailscale.AuthKey
+	}
+	nextSettings, err := config.ValidateSettings(rawReq)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_settings", err.Error())
+		return
+	}
+
+	if nextSettings.TUNEnabled && !h.canEnableTUN() {
+		writeError(w, http.StatusConflict, "service_required", "TUN mode requires privileged Service Mode (LaunchDaemon)")
+		return
+	}
+
+	if (nextSettings.TUNEnabled && !prevState.Settings.TUNEnabled) ||
+		(nextSettings.SystemProxy && !prevState.Settings.SystemProxy) {
+		nextSettings.ProxyEnabled = true
+	}
+
+	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
+		s.Settings = nextSettings
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "state_save_failed", err.Error())
+		return
+	}
+
+	rollback := func() {
+		_, _ = h.deps.Store.Update(func(s *config.AppState) error {
+			s.Settings = prevState.Settings
+			return nil
+		})
+	}
+
+	wasRunning := h.deps.Core.Status().Running
+	if nextSettings.ProxyEnabled || nextSettings.Tailscale.Enabled {
+		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
+			rollback()
+			writeError(w, http.StatusInternalServerError, "core_apply_failed", err.Error())
+			return
+		}
+	} else if wasRunning {
+		if err := h.deps.Core.Stop(r.Context()); err != nil {
+			rollback()
+			writeError(w, http.StatusInternalServerError, "core_stop_failed", err.Error())
+			return
+		}
+	}
+
+	if nextSettings.ProxyEnabled && nextSettings.SystemProxy {
+		if _, err := h.enableSysproxy(r.Context(), nextSettings); err != nil {
+			rollback()
+			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
+			return
+		}
+	} else if prevState.Settings.SystemProxy || len(h.deps.Sysproxy.ActiveServices()) > 0 {
+		if err := h.deps.Sysproxy.Disable(r.Context()); err != nil {
+			rollback()
+			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
+			return
+		}
+	}
+
+	h.handleStatus(w, r)
+}
+func (h *handler) handleGetGeoIP(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.deps.Core.GeoIPStatus())
+}
+func (h *handler) handleUpdateGeoIP(w http.ResponseWriter, r *http.Request) {
+	st, err := h.deps.Core.UpdateGeoIP(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "geoip_update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+func (h *handler) handleImportGeoIP(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, core.MaxGeoIPBytes+1))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusBadRequest, "invalid_geoip", "GeoIP 数据库体积超出限制")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_geoip", "读取 GeoIP 文件失败："+err.Error())
+		return
+	}
+	if err := core.ValidateGeoIPDatabase(data); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_geoip", err.Error())
+		return
+	}
+	st, err := h.deps.Core.ImportGeoIP(r.Context(), data)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "geoip_import_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+func (h *handler) handleServiceStatus(w http.ResponseWriter, r *http.Request) {
+	h.invalidateServiceCache()
+	writeJSON(w, http.StatusOK, h.inspectService(r.Context()))
+}
+func (h *handler) handleServiceScripts(w http.ResponseWriter, r *http.Request) {
+	h.invalidateServiceCache()
+	var req service.InstallParams
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.DataDir) == "" {
+		req.DataDir = h.deps.Store.DataDir()
+	}
+	if req.OwnerUID == 0 && !h.deps.Privileged {
+		req.OwnerUID = os.Getuid()
+	}
+	if req.OwnerGID == 0 && !h.deps.Privileged {
+		req.OwnerGID = os.Getgid()
+	}
+	if req.IPCPort <= 0 {
+		req.IPCPort = h.deps.IPCPort
+	}
+
+	plist, err := service.BuildPlist(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_params", err.Error())
+		return
+	}
+	installScript, err := service.BuildInstallScript(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_params", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plist":           plist,
+		"installScript":   installScript,
+		"uninstallScript": service.BuildUninstallScript(),
+	})
+}
+func (h *handler) invalidateServiceCache() {
+	h.svcCacheMu.Lock()
+	h.svcCacheAt = time.Time{}
+	h.svcCacheMu.Unlock()
+}
+func (h *handler) inspectService(ctx context.Context) service.Status {
+	if h.deps.ServiceInspector != nil {
+		return h.deps.ServiceInspector(ctx, h.deps.Mode)
+	}
+	h.svcCacheMu.Lock()
+	defer h.svcCacheMu.Unlock()
+	if !h.svcCacheAt.IsZero() && time.Since(h.svcCacheAt) < 15*time.Second {
+		return h.svcCache
+	}
+	st := service.InspectStatus(ctx, h.deps.Mode)
+	h.svcCache = st
+	h.svcCacheAt = time.Now()
+	return st
+}
