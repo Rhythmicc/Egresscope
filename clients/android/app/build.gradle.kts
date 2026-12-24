@@ -13,8 +13,14 @@ android {
         applicationId = "com.egresscope.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.2.1"
+        val resolvedVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+            ?: System.getenv("APP_BUILD")?.toIntOrNull()
+            ?: 17
+        val resolvedVersionName = (project.findProperty("appVersion") as? String)?.takeIf { it.isNotBlank() }
+            ?: System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() }
+            ?: "0.2.2"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

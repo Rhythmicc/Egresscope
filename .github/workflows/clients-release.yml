@@ -38,6 +38,16 @@ jobs:
       - name: Run macOS Go tests
         working-directory: clients/macos/daemon
         run: go test -v -tags "with_gvisor" ./...
+      - name: Run macOS Swift unit tests
+        working-directory: clients/macos/app
+        run: swift test
+      - name: Resolve release version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/app-v* ]]; then
+            echo "APP_VERSION=${GITHUB_REF_NAME#app-v}" >> "$GITHUB_ENV"
+          elif [[ -f APP_VERSION ]]; then
+            echo "APP_VERSION=$(tr -d '[:space:]' < APP_VERSION)" >> "$GITHUB_ENV"
+          fi
       - name: Build macOS arm64 DMG
         working-directory: clients/macos
         run: TARGET_ARCH=arm64 ./scripts/package-dmg.sh
@@ -76,6 +86,16 @@ jobs:
       - name: Run Android Go core tests
         working-directory: clients/android/core
         run: go test -v -tags "with_gvisor,cmfa" ./...
+      - name: Run Android Kotlin unit tests
+        working-directory: clients/android
+        run: ./gradlew testDebugUnitTest --no-daemon --console=plain
+      - name: Resolve release version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/app-v* ]]; then
+            echo "APP_VERSION=${GITHUB_REF_NAME#app-v}" >> "$GITHUB_ENV"
+          elif [[ -f APP_VERSION ]]; then
+            echo "APP_VERSION=$(tr -d '[:space:]' < APP_VERSION)" >> "$GITHUB_ENV"
+          fi
       - name: Build Android core & APKs
         working-directory: clients/android
         run: ./scripts/build-apk.sh
@@ -98,6 +118,13 @@ jobs:
       - name: Run iOS Go core tests
         working-directory: clients/ios/core
         run: go test -v -tags "with_gvisor" ./...
+      - name: Resolve release version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/app-v* ]]; then
+            echo "APP_VERSION=${GITHUB_REF_NAME#app-v}" >> "$GITHUB_ENV"
+          elif [[ -f APP_VERSION ]]; then
+            echo "APP_VERSION=$(tr -d '[:space:]' < APP_VERSION)" >> "$GITHUB_ENV"
+          fi
       - name: Build iOS IPA
         working-directory: clients/ios
         env:

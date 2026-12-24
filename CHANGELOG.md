@@ -6,11 +6,16 @@ All notable changes to Egresscope are documented in this file.
 
 ### Added
 
+- **macOS Client (`0.2.2`)**: Menu-bar-only (`LSUIElement`) mode with optional Dock icon toggle; native in-app "检查更新" (GitHub Releases architecture-aware `.dmg` download, streaming `CryptoKit` SHA-256 verification, Markdown release notes); independent System Proxy & TUN toggles allowing simultaneous coexistence.
+- **Orthogonal Proxy ⊥ Tailscale Architecture (macOS / Android / iOS)**: Independent `ProxyEnabled` and `Tailscale.Enabled` controls so users can run Tailscale mesh without hijacking public internet routing; macOS Scoped Tailscale TUN (`100.64.0.0/10` + `/etc/resolver` MagicDNS) coexists cleanly with external proxies.
+- **Security & Coexistence Hardening**: Loopback `Host`/`Origin` DNS-rebinding guard on local daemon IPC; tightened `runtime.json` and `sysproxy-active.json` to `0600`; prevented `sysproxy.Disable()` from disabling external proxy apps (e.g., Surge); User Mode Tailscale CGNAT forwarding via system proxy.
+- **CI Quality Gates & Unified Versioning**: Added `.github/workflows/ci.yml` (Go core/mobile tests, macOS `swift test`, Android Gradle unit tests, Docker Python/Node tests & Vite build), gated Docker image publishing on tests, added cross-client default rule-set catalog sync checks, and centralized client versioning in `APP_VERSION`.
 - Administrator-only proxy access settings with live HTTP/SOCKS5 endpoints, authentication accounts, copy actions, and on-demand password reveal. Credential responses are not cached.
 - One-click terminal exports for `BASIC_PROXY`, uppercase/lowercase HTTP, HTTPS and SOCKS proxy variables, and `NO_PROXY`, with URL-encoded credentials and shell-safe quoting.
 
 ### Fixed
 
+- Fixed desktop/tablet vertical scrolling on the Docker console's Subscriptions, Smart Routing evaluation, and Gateway tabs, and refined tablet responsive grids.
 - Allow gateway subscriptions that do not cover every configured country. Preserve rules and policy topology; empty regional node groups retain explicit fallbacks or use `REJECT` instead of preventing activation.
 - Report reject-only regional strategies as unavailable, with an explicit unavailable-node label.
 

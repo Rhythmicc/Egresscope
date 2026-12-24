@@ -20,7 +20,30 @@ env:
   IMAGE_NAME: rhythmlian/egresscope
 
 jobs:
+  test-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: clients/docker/package-lock.json
+      - name: Install Python dependencies & run unit tests
+        working-directory: clients/docker
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          PYTHONPATH=. python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Run frontend Node tests & production build
+        working-directory: clients/docker
+        run: npm ci && node --test tests/proxy-env.test.mjs && npm run build
+
   panel:
+    needs: [test-docker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +78,7 @@ jobs:
           sbom: true
 
   mihomo:
+    needs: [test-docker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -3,7 +3,13 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
-APP_VERSION="${APP_VERSION:-0.2.1}"
+REPO_VERSION_FILE="${ROOT_DIR}/../../APP_VERSION"
+DEFAULT_APP_VERSION="0.2.2"
+if [[ -f "${REPO_VERSION_FILE}" ]]; then
+  DEFAULT_APP_VERSION="$(tr -d '[:space:]' < "${REPO_VERSION_FILE}")"
+fi
+APP_VERSION="${APP_VERSION:-${DEFAULT_APP_VERSION}}"
+APP_BUILD="${APP_BUILD:-17}"
 
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
@@ -46,7 +52,9 @@ if [[ ! -x "${ROOT_DIR}/gradlew" ]]; then
 fi
 
 echo "Running Android unit tests and building release APKs..."
-./gradlew --no-daemon testReleaseUnitTest assembleRelease
+./gradlew --no-daemon testReleaseUnitTest assembleRelease \
+  -PappVersion="${APP_VERSION}" \
+  -PappVersionCode="${APP_BUILD}"
 
 mkdir -p "${DIST_DIR}"
 APK_OUT="${ROOT_DIR}/app/build/outputs/apk/release"
