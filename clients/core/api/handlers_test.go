@@ -1279,3 +1279,192 @@ func TestSmartRoutingEndpoints(t *testing.T) {
 		t.Fatalf("POST /api/v1/smart/reset failed: code=%d cnt=%d grp=%q", rec.Code, fc.smartResetCnt, fc.smartResetGrp)
 	}
 }
+
+func TestTUNAndSystemProxyMutualExclusionAndStatusFields(t *testing.T) {
+	store, err := config.NewStore(t.TempDir(), -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := &fakeCore{running: true}
+	fs := &fakeSysproxy{}
+	router := NewRouter(Dependencies{
+		Store:      store,
+		Core:       fc,
+		Sysproxy:   fs,
+		Fetcher:    profile.NewFetcher(5 * time.Second),
+		Mode:       "service",
+		Privileged: true,
+		IPCToken:   "tok-tun",
+		ServiceInspector: func(_ context.Context, mode string) service.Status {
+			return service.Status{RunningMode: mode, Installed: true, Loaded: true, Privileged: true, Label: service.Label}
+		},
+	})
+
+	putSettings := func(s config.Settings) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(s)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/settings", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer tok-tun")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Enable System Proxy first.
+	st := store.GetState().Settings
+	st.SystemProxy = true
+	st.TUNEnabled = false
+	rec := putSettings(st)
+	if rec.Code != http.StatusOK || !fs.enabled {
+		t.Fatalf("expected SystemProxy enabled, code=%d enabled=%v", rec.Code, fs.enabled)
+	}
+
+	// 2. Enabling TUN automatically turns System Proxy OFF.
+	st = store.GetState().Settings
+	st.TUNEnabled = true
+	rec = putSettings(st)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling TUN, got %d: %s", rec.Code, rec.Body.String())
+	}
+	cur := store.GetState().Settings
+	if !cur.TUNEnabled || cur.SystemProxy || fs.enabled {
+		t.Fatalf("expected TUN=true & SystemProxy=false (disabled), got settings=%+v sysproxy=%v", cur, fs.enabled)
+	}
+	var statusResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if _, ok := statusResp["daemonVersion"]; !ok {
+		t.Fatalf("expected daemonVersion in /api/v1/status, got %v", statusResp)
+	}
+	if _, ok := statusResp["tunDevice"]; !ok {
+		t.Fatalf("expected tunDevice in /api/v1/status, got %v", statusResp)
+	}
+
+	// 3. Enabling System Proxy while TUN is ON automatically turns TUN OFF.
+	st = store.GetState().Settings
+	st.SystemProxy = true
+	rec = putSettings(st)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching back to SystemProxy, got %d: %s", rec.Code, rec.Body.String())
+	}
+	cur = store.GetState().Settings
+	if cur.TUNEnabled || !cur.SystemProxy || !fs.enabled {
+		t.Fatalf("expected TUN=false & SystemProxy=true, got settings=%+v sysproxy=%v", cur, fs.enabled)
+	}
+}
+
+func TestMultiProfileToggleAndSetActive(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := &fakeCore{}
+	fs := &fakeSysproxy{}
+	ff := &fakeFetcher{}
+	router := NewRouter(Dependencies{
+		Store:    store,
+		Core:     fc,
+		Sysproxy: fs,
+		Fetcher:  ff,
+		Mode:     "user",
+		IPCToken: "tok-multi",
+	})
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Authorization", "Bearer tok-multi")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Add two profiles with activate=false so core starts stopped.
+	rec := doReq(http.MethodPost, "/api/v1/profiles", map[string]any{
+		"name":     "Alpha",
+		"kind":     "local_yaml",
+		"activate": false,
+		"yaml":     "proxies:\n  - {name: '🇺🇸 US-1', type: ss, server: 198.51.100.1, port: 443}\n",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add alpha failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var profA config.Profile
+	_ = json.Unmarshal(rec.Body.Bytes(), &profA)
+
+	rec = doReq(http.MethodPost, "/api/v1/profiles", map[string]any{
+		"name":     "Beta",
+		"kind":     "local_yaml",
+		"activate": false,
+		"yaml":     "proxies:\n  - {name: '🇯🇵 JP-1', type: ss, server: 198.51.100.2, port: 443}\n",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add beta failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var profB config.Profile
+	_ = json.Unmarshal(rec.Body.Bytes(), &profB)
+
+	// First profile was auto-activated because pool was empty. Toggle second ON -> hybrid pool.
+	rec = doReq(http.MethodPost, "/api/v1/profiles/"+profB.ID+"/toggle", map[string]any{"enabled": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("toggle beta on failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var stResp struct {
+		ActiveProfileIDs []string         `json:"activeProfileIds"`
+		ActiveProfiles   []config.Profile `json:"activeProfiles"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &stResp)
+	if len(stResp.ActiveProfileIDs) != 2 || len(stResp.ActiveProfiles) != 2 {
+		t.Fatalf("expected 2 active profiles in hybrid pool, got %+v", stResp)
+	}
+
+	// Rollback when toggle fails ApplyState.
+	fc.applyFn = func(config.AppState) error { return errors.New("boom") }
+	rec = doReq(http.MethodPost, "/api/v1/profiles/"+profA.ID+"/toggle", map[string]any{"enabled": false})
+	fc.applyFn = nil
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on failed toggle rollback, got %d", rec.Code)
+	}
+	if len(store.GetState().EffectiveActiveProfileIDs()) != 2 {
+		t.Fatalf("expected rollback to keep 2 active profiles, got %v", store.GetState().EffectiveActiveProfileIDs())
+	}
+
+	// Toggle first OFF -> back to single profile (Beta).
+	rec = doReq(http.MethodPost, "/api/v1/profiles/"+profA.ID+"/toggle", map[string]any{"enabled": false})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("toggle alpha off failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := store.GetState().EffectiveActiveProfileIDs(); len(got) != 1 || got[0] != profB.ID {
+		t.Fatalf("expected only [Beta], got %v", got)
+	}
+
+	// PUT /api/v1/profiles/active sets exact pool; disabling all while stopped does not call ApplyState.
+	fc.running = false
+	applyCount := 0
+	fc.applyFn = func(config.AppState) error {
+		applyCount++
+		return nil
+	}
+	rec = doReq(http.MethodPut, "/api/v1/profiles/active", map[string]any{"profileIds": []string{}})
+	fc.applyFn = nil
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set active empty failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(store.GetState().EffectiveActiveProfileIDs()) != 0 || applyCount != 0 {
+		t.Fatalf("expected empty pool and 0 apply calls while stopped, got ids=%v applyCount=%d", store.GetState().EffectiveActiveProfileIDs(), applyCount)
+	}
+
+	// Set both active via PUT.
+	rec = doReq(http.MethodPut, "/api/v1/profiles/active", map[string]any{"profileIds": []string{profB.ID, profA.ID}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set active both failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := store.GetState().EffectiveActiveProfileIDs(); len(got) != 2 || got[0] != profB.ID || got[1] != profA.ID {
+		t.Fatalf("expected [%s %s], got %v", profB.ID, profA.ID, got)
+	}
+}

@@ -125,13 +125,12 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	coreSt := h.deps.Core.Status()
 	svcSt := h.inspectService(r.Context())
 
+	activeProfiles := redactProfiles(st.ActiveProfiles())
+	activeIDs := st.EffectiveActiveProfileIDs()
 	var activeProfile *config.Profile
-	for i := range st.Profiles {
-		if st.Profiles[i].ID == st.ActiveProfileID {
-			p := redactProfile(st.Profiles[i])
-			activeProfile = &p
-			break
-		}
+	if len(activeProfiles) > 0 {
+		p := activeProfiles[0]
+		activeProfile = &p
 	}
 
 	var memory, uploadTotal, downloadTotal int64
@@ -156,33 +155,44 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		sysproxyServices = []string{}
 	}
 
+	tunInterfaceActive := coreSt.Running && st.Settings.TUNEnabled && h.canEnableTUN()
+	if coreSt.TUNKnown {
+		tunInterfaceActive = coreSt.TUNActive
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"running":            coreSt.Running,
-		"mode":               h.deps.Mode,
-		"privileged":         h.deps.Privileged,
-		"serviceInstalled":   svcSt.Installed,
-		"serviceLoaded":      svcSt.Loaded,
-		"daemonPid":          os.Getpid(),
-		"corePid":            coreSt.PID,
-		"coreVersion":        coreSt.CoreVersion,
-		"coreStartedAt":      coreSt.StartedAt,
-		"lastError":          coreSt.LastError,
-		"settings":           config.RedactSettings(st.Settings),
-		"activeProfile":      activeProfile,
-		"traffic":            h.deps.Core.LatestTraffic(),
-		"trafficHistory":     trafficHistory,
-		"memory":             memory,
-		"uploadTotal":        uploadTotal,
-		"downloadTotal":      downloadTotal,
-		"activeConnections":  activeConnections,
-		"sysproxyServices":   sysproxyServices,
-		"tunInterfaceActive": coreSt.Running && st.Settings.TUNEnabled && h.canEnableTUN(),
-		"geoip":              h.deps.Core.GeoIPStatus(),
-		"lanIp":              core.DetectLANIP(),
-		"tailscale":          h.deps.Core.TailscaleStatus(),
-		"rulesSummary":       config.SummarizeRules(st.Rules),
-		"egress":             h.deps.Core.CachedEgress(),
-		"services":           h.deps.Core.CachedServices(),
+		"running":                   coreSt.Running,
+		"mode":                      h.deps.Mode,
+		"privileged":                h.deps.Privileged,
+		"serviceInstalled":          svcSt.Installed,
+		"serviceLoaded":             svcSt.Loaded,
+		"daemonVersion":             service.DaemonVersion,
+		"daemonPid":                 os.Getpid(),
+		"corePid":                   coreSt.PID,
+		"coreVersion":               coreSt.CoreVersion,
+		"coreStartedAt":             coreSt.StartedAt,
+		"lastError":                 coreSt.LastError,
+		"settings":                  config.RedactSettings(st.Settings),
+		"activeProfile":             activeProfile,
+		"activeProfileIds":          activeIDs,
+		"activeProfiles":            activeProfiles,
+		"traffic":                   h.deps.Core.LatestTraffic(),
+		"trafficHistory":            trafficHistory,
+		"memory":                    memory,
+		"uploadTotal":               uploadTotal,
+		"downloadTotal":             downloadTotal,
+		"activeConnections":         activeConnections,
+		"sysproxyServices":          sysproxyServices,
+		"tunInterfaceActive":        tunInterfaceActive,
+		"tunDevice":                 coreSt.TUNDevice,
+		"externalTailscaleDetected": coreSt.ExternalTailscale,
+		"externalTailscaleIface":    coreSt.ExternalTailscaleIface,
+		"geoip":                     h.deps.Core.GeoIPStatus(),
+		"lanIp":                     core.DetectLANIP(),
+		"tailscale":                 h.deps.Core.TailscaleStatus(),
+		"rulesSummary":              config.SummarizeRules(st.Rules),
+		"egress":                    h.deps.Core.CachedEgress(),
+		"services":                  h.deps.Core.CachedServices(),
 	})
 }
 
@@ -248,8 +258,9 @@ func (h *handler) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {
 func (h *handler) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
 	st := h.deps.Store.GetState()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"activeProfileId": st.ActiveProfileID,
-		"profiles":        redactProfiles(st.Profiles),
+		"activeProfileId":  st.ActiveProfileID,
+		"activeProfileIds": st.EffectiveActiveProfileIDs(),
+		"profiles":         redactProfiles(st.Profiles),
 	})
 }
 
@@ -352,11 +363,16 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var previousActive string
+	var previousActiveIDs []string
 	nextState, err := h.deps.Store.Update(func(st *config.AppState) error {
 		previousActive = st.ActiveProfileID
+		previousActiveIDs = append([]string(nil), st.EffectiveActiveProfileIDs()...)
 		st.Profiles = append(st.Profiles, prof)
-		if activate || st.ActiveProfileID == "" {
-			st.ActiveProfileID = prof.ID
+		if activate || len(previousActiveIDs) == 0 {
+			nextIDs := append([]string(nil), previousActiveIDs...)
+			nextIDs = append(nextIDs, prof.ID)
+			st.ActiveProfileIDs = nextIDs
+			st.ActiveProfileID = nextIDs[0]
 		}
 		return nil
 	})
@@ -366,16 +382,15 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if nextState.ActiveProfileID == prof.ID {
+	if nextState.IsProfileActive(prof.ID) {
 		wasRunning := h.deps.Core.Status().Running
 		if applyErr := h.deps.Core.ApplyState(r.Context(), nextState, false); applyErr != nil {
 			restored, restoreErr := h.deps.Store.Update(func(st *config.AppState) error {
 				if i := findProfileIndex(st.Profiles, id); i >= 0 {
 					st.Profiles = append(st.Profiles[:i], st.Profiles[i+1:]...)
 				}
-				if st.ActiveProfileID == id {
-					st.ActiveProfileID = previousActive
-				}
+				st.ActiveProfileIDs = previousActiveIDs
+				st.ActiveProfileID = previousActive
 				return nil
 			})
 			if restoreErr == nil {
@@ -475,7 +490,11 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "state_save_failed", err.Error())
 			return
 		}
-		if tsChanged && nextState.ActiveProfileID == id && nextState.Settings.Tailscale.Enabled && h.deps.Core.Status().Running {
+		nameChanged := nextName != prevProfile.Name
+		shouldReload := nextState.IsProfileActive(id) && h.deps.Core.Status().Running &&
+			((tsChanged && nextState.Settings.Tailscale.Enabled) ||
+				(nameChanged && len(nextState.EffectiveActiveProfileIDs()) >= 2))
+		if shouldReload {
 			if applyErr := h.deps.Core.ApplyState(r.Context(), nextState, false); applyErr != nil {
 				if restored, restoreErr := h.deps.Store.Update(func(s *config.AppState) error {
 					if i := findProfileIndex(s.Profiles, id); i >= 0 {
@@ -487,7 +506,7 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 					defer cancel()
 					_ = h.deps.Core.ApplyState(ctx, restored, false)
 				}
-				writeError(w, http.StatusInternalServerError, "core_apply_failed", "更新 Tailscale 上游失败，已自动保留原配置")
+				writeError(w, http.StatusInternalServerError, "core_apply_failed", "更新配置失败，已自动保留原配置")
 				return
 			}
 		}
@@ -568,7 +587,7 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if nextState.ActiveProfileID == id && h.deps.Core.Status().Running {
+	if nextState.IsProfileActive(id) && h.deps.Core.Status().Running {
 		if applyErr := h.deps.Core.ApplyState(r.Context(), nextState, false); applyErr != nil {
 			if len(prevYAML) > 0 {
 				_, _ = h.deps.Store.SaveProfileYAML(target.ID, prevYAML)
@@ -651,7 +670,7 @@ func (h *handler) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if nextState.ActiveProfileID == id && h.deps.Core.Status().Running {
+	if nextState.IsProfileActive(id) && h.deps.Core.Status().Running {
 		if applyErr := h.deps.Core.ApplyState(r.Context(), nextState, false); applyErr != nil {
 			if len(prevYAML) > 0 {
 				_, _ = h.deps.Store.SaveProfileYAML(target.ID, prevYAML)
@@ -677,12 +696,15 @@ func (h *handler) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var previousActive string
+	var previousActiveIDs []string
 	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
 		idx := findProfileIndex(s.Profiles, id)
 		if idx < 0 {
 			return os.ErrNotExist
 		}
 		previousActive = s.ActiveProfileID
+		previousActiveIDs = append([]string(nil), s.EffectiveActiveProfileIDs()...)
+		s.ActiveProfileIDs = []string{id}
 		s.ActiveProfileID = id
 		return nil
 	})
@@ -697,9 +719,8 @@ func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) 
 
 	if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
 		if restored, restoreErr := h.deps.Store.Update(func(s *config.AppState) error {
-			if s.ActiveProfileID == id {
-				s.ActiveProfileID = previousActive
-			}
+			s.ActiveProfileIDs = previousActiveIDs
+			s.ActiveProfileID = previousActive
 			return nil
 		}); restoreErr == nil {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
@@ -719,6 +740,171 @@ func (h *handler) handleActivateProfile(w http.ResponseWriter, r *http.Request) 
 	h.handleStatus(w, r)
 }
 
+func (h *handler) handleToggleProfile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if r.Body != nil {
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if len(strings.TrimSpace(string(bodyBytes))) > 0 {
+			if err := json.Unmarshal(bodyBytes, &req); err != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+		}
+	}
+
+	var previousActive string
+	var previousActiveIDs []string
+	var nextEnabled bool
+	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
+		if findProfileIndex(s.Profiles, id) < 0 {
+			return os.ErrNotExist
+		}
+		previousActive = s.ActiveProfileID
+		previousActiveIDs = append([]string(nil), s.EffectiveActiveProfileIDs()...)
+		currentlyActive := s.IsProfileActive(id)
+		if req.Enabled != nil {
+			nextEnabled = *req.Enabled
+		} else {
+			nextEnabled = !currentlyActive
+		}
+		nextIDs := make([]string, 0, len(previousActiveIDs)+1)
+		if nextEnabled {
+			nextIDs = append(nextIDs, previousActiveIDs...)
+			if !currentlyActive {
+				nextIDs = append(nextIDs, id)
+			}
+		} else {
+			for _, existing := range previousActiveIDs {
+				if existing != id {
+					nextIDs = append(nextIDs, existing)
+				}
+			}
+		}
+		s.ActiveProfileIDs = nextIDs
+		if len(nextIDs) > 0 {
+			s.ActiveProfileID = nextIDs[0]
+		} else {
+			s.ActiveProfileID = ""
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, "not_found", "profile not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "state_save_failed", err.Error())
+		return
+	}
+
+	wasRunning := h.deps.Core.Status().Running
+	shouldApply := nextEnabled || wasRunning
+	if shouldApply {
+		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
+			if restored, restoreErr := h.deps.Store.Update(func(s *config.AppState) error {
+				s.ActiveProfileIDs = previousActiveIDs
+				s.ActiveProfileID = previousActive
+				return nil
+			}); restoreErr == nil {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+				defer cancel()
+				if wasRunning {
+					_ = h.deps.Core.ApplyState(ctx, restored, false)
+				}
+			}
+			writeError(w, http.StatusInternalServerError, "core_apply_failed", "更新节点池失败，已自动回退到先前配置")
+			return
+		}
+		if nextEnabled && nextState.Settings.SystemProxy {
+			if _, err := h.deps.Sysproxy.Enable(r.Context(), nextState.Settings.MixedPort); err != nil {
+				writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
+				return
+			}
+		}
+	}
+
+	h.handleStatus(w, r)
+}
+
+func (h *handler) handleSetActiveProfiles(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProfileIDs []string `json:"profileIds"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+
+	var previousActive string
+	var previousActiveIDs []string
+	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
+		seen := make(map[string]bool, len(req.ProfileIDs))
+		nextIDs := make([]string, 0, len(req.ProfileIDs))
+		for _, rawID := range req.ProfileIDs {
+			id := strings.TrimSpace(rawID)
+			if id == "" || seen[id] {
+				continue
+			}
+			if findProfileIndex(s.Profiles, id) < 0 {
+				return os.ErrNotExist
+			}
+			seen[id] = true
+			nextIDs = append(nextIDs, id)
+		}
+		previousActive = s.ActiveProfileID
+		previousActiveIDs = append([]string(nil), s.EffectiveActiveProfileIDs()...)
+		s.ActiveProfileIDs = nextIDs
+		if len(nextIDs) > 0 {
+			s.ActiveProfileID = nextIDs[0]
+		} else {
+			s.ActiveProfileID = ""
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, "not_found", "profile not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "state_save_failed", err.Error())
+		return
+	}
+
+	wasRunning := h.deps.Core.Status().Running
+	if len(nextState.EffectiveActiveProfileIDs()) > 0 || wasRunning {
+		if err := h.deps.Core.ApplyState(r.Context(), nextState, false); err != nil {
+			if restored, restoreErr := h.deps.Store.Update(func(s *config.AppState) error {
+				s.ActiveProfileIDs = previousActiveIDs
+				s.ActiveProfileID = previousActive
+				return nil
+			}); restoreErr == nil {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+				defer cancel()
+				if wasRunning {
+					_ = h.deps.Core.ApplyState(ctx, restored, false)
+				}
+			}
+			writeError(w, http.StatusInternalServerError, "core_apply_failed", "更新节点池失败，已自动回退到先前配置")
+			return
+		}
+		if len(nextState.EffectiveActiveProfileIDs()) > 0 && nextState.Settings.SystemProxy {
+			if _, err := h.deps.Sysproxy.Enable(r.Context(), nextState.Settings.MixedPort); err != nil {
+				writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
+				return
+			}
+		}
+	}
+
+	h.handleStatus(w, r)
+}
+
 func (h *handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var wasActive bool
@@ -727,14 +913,23 @@ func (h *handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		if idx < 0 {
 			return os.ErrNotExist
 		}
-		wasActive = s.ActiveProfileID == id
+		wasActive = s.IsProfileActive(id)
+		prevIDs := s.EffectiveActiveProfileIDs()
 		s.Profiles = append(s.Profiles[:idx], s.Profiles[idx+1:]...)
-		if wasActive {
-			if len(s.Profiles) > 0 {
-				s.ActiveProfileID = s.Profiles[0].ID
-			} else {
-				s.ActiveProfileID = ""
+		nextIDs := make([]string, 0, len(prevIDs))
+		for _, existing := range prevIDs {
+			if existing != id {
+				nextIDs = append(nextIDs, existing)
 			}
+		}
+		if wasActive && len(nextIDs) == 0 && len(s.Profiles) > 0 {
+			nextIDs = []string{s.Profiles[0].ID}
+		}
+		s.ActiveProfileIDs = nextIDs
+		if len(nextIDs) > 0 {
+			s.ActiveProfileID = nextIDs[0]
+		} else {
+			s.ActiveProfileID = ""
 		}
 		return nil
 	})
@@ -756,8 +951,9 @@ func (h *handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"activeProfileId": nextState.ActiveProfileID,
-		"profiles":        redactProfiles(nextState.Profiles),
+		"activeProfileId":  nextState.ActiveProfileID,
+		"activeProfileIds": nextState.EffectiveActiveProfileIDs(),
+		"profiles":         redactProfiles(nextState.Profiles),
 	})
 }
 
@@ -785,6 +981,17 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "service_required", "TUN mode requires privileged Service Mode (LaunchDaemon)")
 		return
 	}
+
+	// Keep TUN and desktop System Proxy mutually exclusive so Electron/CLI apps (e.g. Codex)
+	// do not silently route through macOS HTTP/SOCKS5 system proxy while TUN is active.
+	if h.deps.Sysproxy != nil && h.deps.Mode != "android" && h.deps.Mode != "ios-app" && h.deps.Mode != "ios-extension" {
+		if nextSettings.TUNEnabled && !prevState.Settings.TUNEnabled {
+			nextSettings.SystemProxy = false
+		} else if nextSettings.SystemProxy && !prevState.Settings.SystemProxy && nextSettings.TUNEnabled {
+			nextSettings.TUNEnabled = false
+		}
+	}
+
 	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
 		s.Settings = nextSettings
 		return nil
@@ -817,6 +1024,7 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if prevState.Settings.SystemProxy || len(h.deps.Sysproxy.ActiveServices()) > 0 {
 		if err := h.deps.Sysproxy.Disable(r.Context()); err != nil {
+			rollback()
 			writeError(w, http.StatusInternalServerError, "sysproxy_failed", err.Error())
 			return
 		}
@@ -980,19 +1188,28 @@ type rulesWorkspaceResponse struct {
 	Summary           config.RulesSummary `json:"summary"`
 }
 
-func (h *handler) activeProfileYAML(st config.AppState) []byte {
-	if st.ActiveProfileID == "" {
+func (h *handler) activeProfileEntries(st config.AppState) []config.NamedProfileYAML {
+	active := st.ActiveProfiles()
+	if len(active) == 0 {
 		return nil
 	}
-	raw, err := h.deps.Store.ReadProfileYAML(st.ActiveProfileID)
-	if err != nil {
-		return nil
+	entries := make([]config.NamedProfileYAML, 0, len(active))
+	for _, p := range active {
+		raw, err := h.deps.Store.ReadProfileYAML(p.ID)
+		if err != nil {
+			continue
+		}
+		entries = append(entries, config.NamedProfileYAML{
+			Profile: p,
+			RawYAML: raw,
+		})
 	}
-	return raw
+	return entries
 }
 
 func (h *handler) buildRulesWorkspace(st config.AppState) rulesWorkspaceResponse {
-	profileYAML := h.activeProfileYAML(st)
+	entries := h.activeProfileEntries(st)
+	mergedNodes, _ := config.ExtractMergedProxyNodes(entries)
 	customViews := make([]customRuleView, 0, len(st.Rules.CustomRules))
 	for _, r := range st.Rules.CustomRules {
 		p := config.ParseRuleContent(r.Content)
@@ -1012,18 +1229,16 @@ func (h *handler) buildRulesWorkspace(st config.AppState) rulesWorkspaceResponse
 		})
 	}
 	fallback := []string{"MATCH,DIRECT"}
-	if len(profileYAML) > 0 {
-		if nodes, err := config.ExtractProxyNodes(profileYAML); err == nil && len(nodes) > 0 {
-			fallback = []string{
-				"GEOIP,CN," + config.DirectPolicy,
-				"MATCH," + config.FinalPolicy,
-			}
+	if len(mergedNodes) > 0 {
+		fallback = []string{
+			"GEOIP,CN," + config.DirectPolicy,
+			"MATCH," + config.FinalPolicy,
 		}
 	}
 	return rulesWorkspaceResponse{
 		CustomRules:       customViews,
 		RuleSets:          setViews,
-		AvailablePolicies: config.AvailablePolicies(profileYAML, st.Settings),
+		AvailablePolicies: config.AvailablePoliciesFromNodes(mergedNodes, st.Settings),
 		FallbackRules:     fallback,
 		Summary:           config.SummarizeRules(st.Rules),
 	}
@@ -1037,13 +1252,14 @@ func (e ruleValidationError) Error() string { return e.msg }
 
 func (h *handler) mutateRulesAndReload(w http.ResponseWriter, r *http.Request, mutate func(rules *config.RulesConfig) error) {
 	prevState := h.deps.Store.GetState()
-	profileYAML := h.activeProfileYAML(prevState)
+	entries := h.activeProfileEntries(prevState)
+	mergedNodes, _ := config.ExtractMergedProxyNodes(entries)
 
 	nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
 		if err := mutate(&s.Rules); err != nil {
 			return err
 		}
-		if err := config.ValidateRulesAgainstConfig(s.Rules, profileYAML, s.Settings); err != nil {
+		if err := config.ValidateRulesAgainstNodes(s.Rules, mergedNodes, s.Settings); err != nil {
 			return ruleValidationError{msg: err.Error()}
 		}
 		return nil

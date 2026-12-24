@@ -68,11 +68,16 @@ type TailscalePingResult = tailscale.PingResult
 
 // RuntimeStatus summarizes Mihomo supervisor state.
 type RuntimeStatus struct {
-	Running     bool
-	CoreVersion string
-	PID         int
-	LastError   string
-	StartedAt   *time.Time
+	Running                bool
+	CoreVersion            string
+	PID                    int
+	LastError              string
+	StartedAt              *time.Time
+	TUNKnown               bool
+	TUNActive              bool
+	TUNDevice              string
+	ExternalTailscale      bool
+	ExternalTailscaleIface string
 }
 
 // EmbeddedEngine allows hosting Mihomo in-process (e.g. inside an Android JNI shared library)
@@ -111,8 +116,10 @@ type Manager struct {
 	coreVersion       string
 	pid               int
 	startedAt         time.Time
-	appliedSettings   config.Settings
-	appliedTSUpstream string
+	appliedSettings        config.Settings
+	appliedTSUpstream      string
+	externalTailscale      bool
+	externalTailscaleIface string
 
 	ts                *tailscale.Service
 	smart             *smart.Engine
@@ -156,6 +163,11 @@ func NewManager(store *config.Store, sourceCoreDir string, ownerUID, ownerGID in
 // SmartEngine returns the shared in-process online Smart Routing Engine.
 func (m *Manager) SmartEngine() *smart.Engine {
 	return m.smart
+}
+
+// TailscaleService returns the in-process Tailscale service (also satisfies mihomoengine.ICMPForwarder).
+func (m *Manager) TailscaleService() *tailscale.Service {
+	return m.ts
 }
 
 // SmartStatus returns the live smart routing observability snapshot.
@@ -348,19 +360,57 @@ func (m *Manager) Client() *Client {
 // Status returns a snapshot of the Mihomo process status.
 func (m *Manager) Status() RuntimeStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	embedded := m.embedded
+	running := m.running
+	coreVersion := m.coreVersion
+	pid := m.pid
+	lastError := m.lastError
+	startedAtTime := m.startedAt
+	extTS := m.externalTailscale
+	extTSIface := m.externalTailscaleIface
+	m.mu.Unlock()
+
 	var startedAt *time.Time
-	if m.running && !m.startedAt.IsZero() {
-		t := m.startedAt.UTC()
+	if running && !startedAtTime.IsZero() {
+		t := startedAtTime.UTC()
 		startedAt = &t
 	}
-	return RuntimeStatus{
-		Running:     m.running,
-		CoreVersion: m.coreVersion,
-		PID:         m.pid,
-		LastError:   m.lastError,
-		StartedAt:   startedAt,
+	st := RuntimeStatus{
+		Running:                running,
+		CoreVersion:            coreVersion,
+		PID:                    pid,
+		LastError:              lastError,
+		StartedAt:              startedAt,
+		ExternalTailscale:      extTS,
+		ExternalTailscaleIface: extTSIface,
 	}
+	if embedded != nil {
+		st.TUNKnown = true
+		if reporter, ok := embedded.(interface {
+			TUNActive() bool
+			TUNDeviceName() string
+		}); ok {
+			st.TUNActive = running && reporter.TUNActive()
+			if st.TUNActive {
+				st.TUNDevice = reporter.TUNDeviceName()
+			}
+		}
+	}
+	return st
+}
+
+func (m *Manager) syncTailscaleTUNState() {
+	if m.ts == nil {
+		return
+	}
+	st := m.Status()
+	tunActive := st.Running && st.TUNActive
+	if !st.TUNKnown {
+		m.mu.Lock()
+		tunActive = m.running && m.appliedSettings.TUNEnabled
+		m.mu.Unlock()
+	}
+	m.ts.SetTUNActive(tunActive)
 }
 
 // Logs returns up to the latest maxLogLines buffered log entries.
@@ -471,19 +521,25 @@ func (m *Manager) copyIfDifferent(src, dst string, perm os.FileMode) error {
 	return nil
 }
 
-func activeProfileFromState(st config.AppState) *config.Profile {
-	for i := range st.Profiles {
-		if st.Profiles[i].ID == st.ActiveProfileID {
-			p := st.Profiles[i]
-			return &p
-		}
+func activeProfilesFromState(st config.AppState) []config.Profile {
+	return st.ActiveProfiles()
+}
+
+func activeTailscaleProfileFromState(st config.AppState) *config.Profile {
+	active := activeProfilesFromState(st)
+	if len(active) == 1 {
+		p := active[0]
+		return &p
 	}
 	return nil
 }
 
 func effectiveTSUpstreamKey(st config.AppState) string {
-	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeProfileFromState(st))
-	if !enabled || upstream == "DIRECT" || st.ActiveProfileID == "" {
+	if len(st.EffectiveActiveProfileIDs()) == 0 {
+		return ""
+	}
+	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeTailscaleProfileFromState(st))
+	if !enabled || upstream == "DIRECT" {
 		return ""
 	}
 	return upstream
@@ -512,15 +568,19 @@ func (m *Manager) ensureTSUpstreamPort(enabled bool, upstream string, hasProfile
 
 // RenderAndWriteConfig renders `<dataDir>/config.yaml` from store state.
 func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
-	var profileYAML []byte
-	activeProf := activeProfileFromState(st)
-	if st.ActiveProfileID != "" {
-		raw, err := m.store.ReadProfileYAML(st.ActiveProfileID)
+	activeProfs := activeProfilesFromState(st)
+	entries := make([]config.NamedProfileYAML, 0, len(activeProfs))
+	for _, prof := range activeProfs {
+		raw, err := m.store.ReadProfileYAML(prof.ID)
 		if err != nil {
-			return "", fmt.Errorf("load active profile %s: %w", st.ActiveProfileID, err)
+			return "", fmt.Errorf("load active profile %s: %w", prof.ID, err)
 		}
-		profileYAML = raw
+		entries = append(entries, config.NamedProfileYAML{
+			Profile: prof,
+			RawYAML: raw,
+		})
 	}
+	activeProf := activeTailscaleProfileFromState(st)
 
 	m.mu.Lock()
 	tunFD := m.activeTunFD
@@ -531,18 +591,31 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 	tsOpts.TUNFD = tunFD
 	tsOpts.AndroidMode = androidMode
 	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeProf)
-	hasProfile := len(bytes.TrimSpace(profileYAML)) > 0
+	hasProfile := len(entries) > 0
 	if enabled && m.ts != nil {
 		tsOpts.BridgePort = m.ts.BridgePort()
 		tsOpts.DNSPort = m.ts.DNSPort()
 		tsOpts.UpstreamPort = m.ensureTSUpstreamPort(true, upstream, hasProfile)
 		tsOpts.PeerRoutes = m.ts.PeerRoutes()
 		tsOpts.MagicDNSSuffix = m.ts.MagicDNSSuffix()
+		m.mu.Lock()
+		m.externalTailscale = false
+		m.externalTailscaleIface = ""
+		m.mu.Unlock()
 	} else {
 		m.ensureTSUpstreamPort(false, "DIRECT", false)
+		extIface, extFound := "", false
+		if !androidMode && tunFD == 0 {
+			extIface, extFound = DetectExternalTailscaleInterface()
+		}
+		tsOpts.ExternalTailscaleCoexist = extFound
+		m.mu.Lock()
+		m.externalTailscale = extFound
+		m.externalTailscaleIface = extIface
+		m.mu.Unlock()
 	}
 
-	rendered, err := config.RenderMihomoConfigWithState(profileYAML, activeProf, st.Settings, st.Rules, st.ControllerSecret, tsOpts)
+	rendered, err := config.RenderMihomoConfigForProfiles(entries, st.Settings, st.Rules, st.ControllerSecret, tsOpts)
 	if err != nil {
 		return "", err
 	}
@@ -660,6 +733,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Unlock()
 
 	if m.ts != nil {
+		m.ts.SetTUNActive(false)
 		m.ts.Stop()
 	}
 	if trafficCancel != nil {
@@ -872,6 +946,7 @@ func (m *Manager) startEmbedded(ctx context.Context, embedded EmbeddedEngine) er
 
 	m.AppendLog("daemon", "info", fmt.Sprintf("started embedded mihomo (version=%s, tunFD=%d, mixedPort=%d)", version, m.TUNFD(), st.Settings.MixedPort))
 
+	m.syncTailscaleTUNState()
 	go m.client.RunTrafficSampler(trafficCtx)
 	go m.reconcileTailscale(st)
 	return nil
@@ -906,6 +981,7 @@ func (m *Manager) reloadEmbeddedOrController(ctx context.Context, nextState conf
 	} else {
 		m.AppendLog("daemon", "info", fmt.Sprintf("reloaded embedded mihomo config (mode=%s, logLevel=%s)", nextState.Settings.Mode, nextState.Settings.LogLevel))
 	}
+	m.syncTailscaleTUNState()
 	go m.reconcileTailscale(nextState)
 	return nil
 }
@@ -1054,7 +1130,7 @@ func (m *Manager) reconcileTailscale(st config.AppState) {
 	m.mu.Lock()
 	upstreamPort := m.tsUpstreamPort
 	m.mu.Unlock()
-	m.ts.Reconcile(context.Background(), st, activeProfileFromState(st), upstreamPort)
+	m.ts.Reconcile(context.Background(), st, activeTailscaleProfileFromState(st), upstreamPort)
 }
 
 func (m *Manager) handleTailscaleRoutesChanged(_ []string) {
@@ -1113,7 +1189,7 @@ func (m *Manager) KickstartTailscale() {
 // TailscaleStatus returns the current live state of the in-process Tailscale service.
 func (m *Manager) TailscaleStatus() TailscaleRuntime {
 	st := m.store.GetState()
-	prof := activeProfileFromState(st)
+	prof := activeTailscaleProfileFromState(st)
 	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, prof)
 	hostname := strings.TrimSpace(st.Settings.Tailscale.Hostname)
 	if hostname == "" {
@@ -1189,7 +1265,7 @@ func (m *Manager) LogoutTailscale(ctx context.Context) error {
 	if m.ts == nil {
 		return errors.New("Tailscale 服务未初始化")
 	}
-	return m.ts.Logout(ctx, activeProfileFromState(m.store.GetState()))
+	return m.ts.Logout(ctx, activeTailscaleProfileFromState(m.store.GetState()))
 }
 
 func (m *Manager) drainLogs(source string, r io.Reader) {

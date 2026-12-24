@@ -71,9 +71,10 @@ func main() {
 	coreMgr := core.NewManager(store, resolvedCoreDir, *ownerUID, *ownerGID)
 	coreMgr.SetAndroidMode(false)
 	coreMgr.SetEmbeddedEngine(mihomoengine.New(mihomoengine.Options{
-		AndroidMode: false,
-		SmartEngine: coreMgr.SmartEngine(),
-		AppendLog:   coreMgr.AppendLog,
+		AndroidMode:   false,
+		SmartEngine:   coreMgr.SmartEngine(),
+		ICMPForwarder: coreMgr.TailscaleService(),
+		AppendLog:     coreMgr.AppendLog,
 	}))
 	sysProxyMgr := sysproxy.NewManager(store)
 	fetcher := profile.NewFetcher(25 * time.Second)
@@ -109,7 +110,7 @@ func main() {
 		},
 	})
 
-	if initSt := store.GetState(); initSt.ActiveProfileID != "" || initSt.Settings.Tailscale.Enabled {
+	if initSt := store.GetState(); len(initSt.EffectiveActiveProfileIDs()) > 0 || initSt.Settings.Tailscale.Enabled {
 		if err := coreMgr.Start(ctx); err != nil {
 			coreMgr.AppendLog("daemon", "warning", fmt.Sprintf("initial core start failed: %v", err))
 		} else {

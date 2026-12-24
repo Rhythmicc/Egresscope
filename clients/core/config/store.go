@@ -65,10 +65,96 @@ type Settings struct {
 // AppState is persisted to state.json under the daemon data directory.
 type AppState struct {
 	ActiveProfileID  string      `json:"activeProfileId"`
+	ActiveProfileIDs []string    `json:"activeProfileIds,omitempty"`
 	Profiles         []Profile   `json:"profiles"`
 	Settings         Settings    `json:"settings"`
 	Rules            RulesConfig `json:"rules"`
 	ControllerSecret string      `json:"controllerSecret"`
+}
+
+// EffectiveActiveProfileIDs returns deduplicated active profile IDs in order,
+// falling back to legacy ActiveProfileID when ActiveProfileIDs is empty.
+func (st AppState) EffectiveActiveProfileIDs() []string {
+	var raw []string
+	if len(st.ActiveProfileIDs) > 0 {
+		raw = st.ActiveProfileIDs
+	} else if trimmed := strings.TrimSpace(st.ActiveProfileID); trimmed != "" {
+		raw = []string{trimmed}
+	}
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var valid map[string]bool
+	if len(st.Profiles) > 0 {
+		valid = make(map[string]bool, len(st.Profiles))
+		for _, p := range st.Profiles {
+			valid[p.ID] = true
+		}
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		if valid != nil && !valid[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// IsProfileActive reports whether profile id is currently active in the node pool.
+func (st AppState) IsProfileActive(id string) bool {
+	target := strings.TrimSpace(id)
+	if target == "" {
+		return false
+	}
+	for _, activeID := range st.EffectiveActiveProfileIDs() {
+		if activeID == target {
+			return true
+		}
+	}
+	return false
+}
+
+// ActiveProfiles returns all active Profile entries in EffectiveActiveProfileIDs order.
+func (st AppState) ActiveProfiles() []Profile {
+	ids := st.EffectiveActiveProfileIDs()
+	if len(ids) == 0 || len(st.Profiles) == 0 {
+		return []Profile{}
+	}
+	byID := make(map[string]Profile, len(st.Profiles))
+	for _, p := range st.Profiles {
+		byID[p.ID] = p
+	}
+	out := make([]Profile, 0, len(ids))
+	for _, id := range ids {
+		if p, ok := byID[id]; ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func dedupeProfileIDs(ids []string, valid map[string]bool) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		if valid != nil && !valid[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 // RuntimeInfo is written to runtime.json while egresscoped is listening so the SwiftUI app can connect.
@@ -394,6 +480,10 @@ func ReadRuntime(dataDir string) (RuntimeInfo, error) {
 
 func cloneState(st AppState) AppState {
 	out := st
+	if len(st.ActiveProfileIDs) > 0 {
+		out.ActiveProfileIDs = make([]string, len(st.ActiveProfileIDs))
+		copy(out.ActiveProfileIDs, st.ActiveProfileIDs)
+	}
 	out.Profiles = make([]Profile, len(st.Profiles))
 	copy(out.Profiles, st.Profiles)
 	if len(st.Settings.Tailscale.ExtraRoutes) > 0 {
@@ -433,6 +523,41 @@ func normalizeStateDefaults(st *AppState) bool {
 			st.Profiles[i].Kind = "local_yaml"
 			changed = true
 		}
+	}
+	var validProfileIDs map[string]bool
+	if len(st.Profiles) > 0 {
+		validProfileIDs = make(map[string]bool, len(st.Profiles))
+		for _, p := range st.Profiles {
+			validProfileIDs[p.ID] = true
+		}
+	}
+	if len(st.ActiveProfileIDs) == 0 && strings.TrimSpace(st.ActiveProfileID) != "" {
+		st.ActiveProfileIDs = []string{strings.TrimSpace(st.ActiveProfileID)}
+		changed = true
+	}
+	if len(st.ActiveProfileIDs) > 0 {
+		cleaned := dedupeProfileIDs(st.ActiveProfileIDs, validProfileIDs)
+		if len(cleaned) != len(st.ActiveProfileIDs) {
+			st.ActiveProfileIDs = cleaned
+			changed = true
+		} else {
+			for i := range cleaned {
+				if cleaned[i] != st.ActiveProfileIDs[i] {
+					st.ActiveProfileIDs = cleaned
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if len(st.ActiveProfileIDs) > 0 {
+		if st.ActiveProfileID != st.ActiveProfileIDs[0] {
+			st.ActiveProfileID = st.ActiveProfileIDs[0]
+			changed = true
+		}
+	} else if len(st.Profiles) > 0 && st.ActiveProfileID != "" {
+		st.ActiveProfileID = ""
+		changed = true
 	}
 	if st.Settings.Mode == "" {
 		st.Settings.Mode = defs.Mode

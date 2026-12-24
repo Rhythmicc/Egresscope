@@ -415,6 +415,26 @@ func ValidateRuleSet(rs RuleSet) (RuleSet, error) {
 
 // AvailablePolicies returns the ordered list of selectable target policies for rules and rule-sets.
 func AvailablePolicies(profileYAML []byte, settings Settings) []string {
+	var nodes []map[string]any
+	if trimmed := bytes.TrimSpace(profileYAML); len(trimmed) > 0 {
+		if extracted, err := ExtractProxyNodes(trimmed); err == nil {
+			nodes = extracted
+		}
+	}
+	return AvailablePoliciesFromNodes(nodes, settings)
+}
+
+// AvailablePoliciesForProfiles returns selectable target policies across one or more active profiles.
+func AvailablePoliciesForProfiles(entries []NamedProfileYAML, settings Settings) []string {
+	nodes, err := ExtractMergedProxyNodes(entries)
+	if err != nil {
+		nodes = nil
+	}
+	return AvailablePoliciesFromNodes(nodes, settings)
+}
+
+// AvailablePoliciesFromNodes returns the ordered list of selectable target policies for the supplied nodes.
+func AvailablePoliciesFromNodes(nodes []map[string]any, settings Settings) []string {
 	seen := make(map[string]bool)
 	out := make([]string, 0, 32)
 	add := func(name string) {
@@ -424,13 +444,6 @@ func AvailablePolicies(profileYAML []byte, settings Settings) []string {
 		}
 		seen[trimmed] = true
 		out = append(out, trimmed)
-	}
-
-	var nodes []map[string]any
-	if trimmed := bytes.TrimSpace(profileYAML); len(trimmed) > 0 {
-		if extracted, err := ExtractProxyNodes(trimmed); err == nil {
-			nodes = extracted
-		}
 	}
 
 	if len(nodes) > 0 {
@@ -462,6 +475,27 @@ func AvailablePolicies(profileYAML []byte, settings Settings) []string {
 // ValidateRulesAgainstConfig verifies that enabled custom rules and rule-sets reference valid policies
 // given the current active profile and Tailscale settings.
 func ValidateRulesAgainstConfig(rules RulesConfig, profileYAML []byte, settings Settings) error {
+	var nodes []map[string]any
+	if trimmed := bytes.TrimSpace(profileYAML); len(trimmed) > 0 {
+		if extracted, err := ExtractProxyNodes(trimmed); err == nil {
+			nodes = extracted
+		}
+	}
+	return ValidateRulesAgainstNodes(rules, nodes, settings)
+}
+
+// ValidateRulesAgainstProfiles verifies enabled custom rules and rule-sets against one or more active profiles.
+func ValidateRulesAgainstProfiles(rules RulesConfig, entries []NamedProfileYAML, settings Settings) error {
+	nodes, err := ExtractMergedProxyNodes(entries)
+	if err != nil {
+		nodes = nil
+	}
+	return ValidateRulesAgainstNodes(rules, nodes, settings)
+}
+
+// ValidateRulesAgainstNodes verifies that enabled custom rules and rule-sets reference valid policies
+// given the current merged proxy nodes and Tailscale settings.
+func ValidateRulesAgainstNodes(rules RulesConfig, nodes []map[string]any, settings Settings) error {
 	validPolicies := make(map[string]bool, len(builtinRulePolicies)+64)
 	for k := range builtinRulePolicies {
 		validPolicies[k] = true
@@ -471,12 +505,6 @@ func ValidateRulesAgainstConfig(rules RulesConfig, profileYAML []byte, settings 
 		validPolicies[TailscaleProxyName] = true
 	}
 
-	var nodes []map[string]any
-	if trimmed := bytes.TrimSpace(profileYAML); len(trimmed) > 0 {
-		if extracted, err := ExtractProxyNodes(trimmed); err == nil {
-			nodes = extracted
-		}
-	}
 	hasNodes := len(nodes) > 0
 	if hasNodes {
 		for _, name := range []string{MainPolicy, ManualPolicy, DirectPolicy, RejectPolicy, CleanPolicy, FinalPolicy} {

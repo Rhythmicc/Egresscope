@@ -33,11 +33,12 @@ func invokeSocketProtect(fd int) bool {
 }
 
 // NewMihomoEmbeddedEngine creates the shared in-process Mihomo engine configured for Android.
-func NewMihomoEmbeddedEngine(appendFn func(source, level, msg string), smartEng *smart.Engine) *mihomoengine.Engine {
+func NewMihomoEmbeddedEngine(appendFn func(source, level, msg string), smartEng *smart.Engine, icmpFwd mihomoengine.ICMPForwarder) *mihomoengine.Engine {
 	return mihomoengine.New(mihomoengine.Options{
 		AndroidMode:   true,
 		SocketProtect: invokeSocketProtect,
 		SmartEngine:   smartEng,
+		ICMPForwarder: icmpFwd,
 		AppendLog:     appendFn,
 	})
 }

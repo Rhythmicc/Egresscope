@@ -91,7 +91,7 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 
 	mgr := core.NewManager(store, coreDir, -1, -1)
 	mgr.SetAndroidMode(true)
-	engine := NewMihomoEmbeddedEngine(mgr.AppendLog, mgr.SmartEngine())
+	engine := NewMihomoEmbeddedEngine(mgr.AppendLog, mgr.SmartEngine(), mgr.TailscaleService())
 	mgr.SetEmbeddedEngine(engine)
 
 	token, err := randomHexToken(32)
@@ -151,7 +151,7 @@ func startDaemon(dataDir, coreDir string, ipcPort int) string {
 		}
 	}
 
-	if initState.ActiveProfileID != "" || initState.Settings.Tailscale.Enabled {
+	if len(initState.EffectiveActiveProfileIDs()) > 0 || initState.Settings.Tailscale.Enabled {
 		startCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := mgr.Start(startCtx); err != nil {

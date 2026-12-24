@@ -207,15 +207,16 @@ func RenderMihomoConfig(profileYAML []byte, settings Settings, controllerSecret 
 }
 
 // TailscaleRenderOpts configures how Mihomo bridges to egresscoped's in-process tsnet service
-// and optional Android VpnService TUN file descriptor handling.
+// and optional Android/iOS TUN file descriptor or external Tailscale coexistence handling.
 type TailscaleRenderOpts struct {
-	BridgePort     int
-	DNSPort        int
-	UpstreamPort   int
-	PeerRoutes     []string
-	MagicDNSSuffix string
-	TUNFD          int
-	AndroidMode    bool
+	BridgePort               int
+	DNSPort                  int
+	UpstreamPort             int
+	PeerRoutes               []string
+	MagicDNSSuffix           string
+	TUNFD                    int
+	AndroidMode              bool
+	ExternalTailscaleCoexist bool
 }
 
 // RenderMihomoConfigWithProfile renders a Mihomo config including per-profile Tailscale upstream overrides.
@@ -228,8 +229,186 @@ func RenderMihomoConfigWithOptions(profileYAML []byte, profile *Profile, setting
 	return RenderMihomoConfigWithState(profileYAML, profile, settings, RulesConfig{}, controllerSecret, tsOpts)
 }
 
+// NamedProfileYAML pairs a profile's metadata with its raw YAML payload.
+type NamedProfileYAML struct {
+	Profile Profile
+	RawYAML []byte
+}
+
+const maxMergedNodeNameLen = 120
+
+func isRegionalIndicator(r rune) bool {
+	return r >= 0x1F1E6 && r <= 0x1F1FF
+}
+
+func sanitizeMergedNodeName(value string) string {
+	var b strings.Builder
+	b.Grow(len(value))
+	for _, r := range strings.TrimSpace(value) {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		return "Node"
+	}
+	runes := []rune(cleaned)
+	if len(runes) > maxMergedNodeNameLen {
+		return strings.TrimSpace(string(runes[:maxMergedNodeNameLen]))
+	}
+	return cleaned
+}
+
+func truncateRunes(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxLen]))
+}
+
+func formatPrefixedNodeName(provider, original string) string {
+	trimmed := strings.TrimLeft(original, " \t\r\n")
+	runes := []rune(trimmed)
+	if len(runes) >= 2 && isRegionalIndicator(runes[0]) && isRegionalIndicator(runes[1]) {
+		flag := string(runes[:2])
+		rest := strings.TrimSpace(string(runes[2:]))
+		if rest != "" {
+			return sanitizeMergedNodeName(fmt.Sprintf("%s [%s] %s", flag, provider, rest))
+		}
+		return sanitizeMergedNodeName(fmt.Sprintf("%s [%s]", flag, provider))
+	}
+	return sanitizeMergedNodeName(fmt.Sprintf("[%s] %s", provider, trimmed))
+}
+
+func cloneProxyMap(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// ExtractMergedProxyNodes merges proxy nodes from one or more active profiles.
+// When only one non-empty profile is supplied, node names are preserved verbatim.
+// When two or more profiles are supplied, each node receives a flag-preserving
+// `[Provider]` prefix and collision disambiguation (` #2`, ` #3`, ...).
+func ExtractMergedProxyNodes(entries []NamedProfileYAML) ([]map[string]any, error) {
+	nonEmpty := make([]NamedProfileYAML, 0, len(entries))
+	for _, entry := range entries {
+		if len(bytes.TrimSpace(entry.RawYAML)) > 0 {
+			nonEmpty = append(nonEmpty, entry)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return nil, nil
+	}
+	if len(nonEmpty) == 1 {
+		return ExtractProxyNodes(bytes.TrimSpace(nonEmpty[0].RawYAML))
+	}
+
+	rawLabels := make([]string, len(nonEmpty))
+	counts := make(map[string]int, len(nonEmpty))
+	for i, entry := range nonEmpty {
+		label := strings.TrimSpace(entry.Profile.Name)
+		if label == "" {
+			id := strings.TrimSpace(entry.Profile.ID)
+			if len(id) > 6 {
+				id = id[:6]
+			}
+			if id == "" {
+				id = fmt.Sprintf("sub-%d", i+1)
+			}
+			label = id
+		}
+		rawLabels[i] = label
+		counts[label]++
+	}
+	providerLabels := make([]string, len(nonEmpty))
+	for i, entry := range nonEmpty {
+		if counts[rawLabels[i]] == 1 {
+			providerLabels[i] = rawLabels[i]
+			continue
+		}
+		id := strings.TrimSpace(entry.Profile.ID)
+		if len(id) > 6 {
+			id = id[:6]
+		}
+		if id == "" {
+			id = fmt.Sprintf("%d", i+1)
+		}
+		providerLabels[i] = fmt.Sprintf("%s·%s", rawLabels[i], id)
+	}
+
+	used := map[string]bool{
+		"DIRECT":           true,
+		"REJECT":           true,
+		MainPolicy:         true,
+		ManualPolicy:       true,
+		TailscaleProxyName: true,
+		TailscalePolicy:    true,
+		DirectPolicy:       true,
+		RejectPolicy:       true,
+		CleanPolicy:        true,
+		FinalPolicy:        true,
+	}
+	for _, svc := range ServicePolicies {
+		used[svc] = true
+	}
+
+	merged := make([]map[string]any, 0, len(nonEmpty)*16)
+	for i, entry := range nonEmpty {
+		nodes, err := ExtractProxyNodes(bytes.TrimSpace(entry.RawYAML))
+		if err != nil {
+			return nil, fmt.Errorf("profile %s: %w", providerLabels[i], err)
+		}
+		for _, node := range nodes {
+			origName := sanitizeMergedNodeName(stringField(node["name"]))
+			candidate := formatPrefixedNodeName(providerLabels[i], origName)
+			finalName := candidate
+			suffix := 2
+			for used[finalName] {
+				tail := fmt.Sprintf(" #%d", suffix)
+				base := truncateRunes(candidate, maxMergedNodeNameLen-len([]rune(tail)))
+				if base == "" {
+					base = candidate
+				}
+				finalName = base + tail
+				suffix++
+			}
+			used[finalName] = true
+			cp := cloneProxyMap(node)
+			cp["name"] = finalName
+			merged = append(merged, cp)
+		}
+	}
+	if len(merged) > MaxTemplateNodes {
+		merged = merged[:MaxTemplateNodes]
+	}
+	return merged, nil
+}
+
 // RenderMihomoConfigWithState renders a Mihomo config using user-maintained rules and rule-sets when initialized.
 func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings Settings, rulesCfg RulesConfig, controllerSecret string, tsOpts TailscaleRenderOpts) ([]byte, error) {
+	var entries []NamedProfileYAML
+	if len(bytes.TrimSpace(profileYAML)) > 0 {
+		var p Profile
+		if profile != nil {
+			p = *profile
+		}
+		entries = []NamedProfileYAML{{Profile: p, RawYAML: profileYAML}}
+	}
+	return RenderMihomoConfigForProfiles(entries, settings, rulesCfg, controllerSecret, tsOpts)
+}
+
+// RenderMihomoConfigForProfiles renders a Mihomo config by merging all supplied active profiles.
+func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings, rulesCfg RulesConfig, controllerSecret string, tsOpts TailscaleRenderOpts) ([]byte, error) {
 	norm, err := ValidateSettings(settings)
 	if err != nil {
 		return nil, err
@@ -241,18 +420,28 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 		rulesPtr = &cp
 	}
 
+	nodes, err := ExtractMergedProxyNodes(entries)
+	if err != nil {
+		return nil, err
+	}
+
+	var profile *Profile
+	nonEmptyCount := 0
+	for i := range entries {
+		if len(bytes.TrimSpace(entries[i].RawYAML)) > 0 {
+			nonEmptyCount++
+			if nonEmptyCount == 1 {
+				p := entries[i].Profile
+				profile = &p
+			} else {
+				profile = nil
+			}
+		}
+	}
+
 	root := make(map[string]any)
-	trimmed := bytes.TrimSpace(profileYAML)
-	if len(trimmed) > 0 {
-		nodes, err := ExtractProxyNodes(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		if len(nodes) > 0 {
-			root = buildTemplateConfig(nodes, rulesPtr)
-		} else {
-			root["rules"] = emptyProfileRules(rulesPtr, norm)
-		}
+	if len(nodes) > 0 {
+		root = buildTemplateConfig(nodes, rulesPtr)
 	} else {
 		root["rules"] = emptyProfileRules(rulesPtr, norm)
 	}
@@ -308,7 +497,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			if isMobile {
 				dnsCfg["proxy-server-nameserver"] = defaultAndroidBootstrapDNS
 			} else {
-				dnsCfg["proxy-server-nameserver"] = []string{"system", "223.5.5.5", "119.29.29.29", "1.1.1.1"}
+				dnsCfg["proxy-server-nameserver"] = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "system"}
 			}
 		}
 		if _, ok := dnsCfg["direct-nameserver"]; !ok {
@@ -318,7 +507,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 			if isMobile {
 				dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
 			} else {
-				dnsCfg["nameserver"] = []string{"system", "119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"}
+				dnsCfg["nameserver"] = []string{"223.5.5.5", "119.29.29.29", "https://dns.alidns.com/dns-query", "system"}
 			}
 		}
 		if isMobile {
@@ -346,7 +535,7 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 				"strict-route":          false,
 			}
 		} else {
-			root["tun"] = map[string]any{
+			tunCfg := map[string]any{
 				"enable":                true,
 				"stack":                 norm.TUNStack,
 				"dns-hijack":            []string{"any:53", "tcp://any:53"},
@@ -355,6 +544,27 @@ func RenderMihomoConfigWithState(profileYAML []byte, profile *Profile, settings 
 				"auto-detect-interface": true,
 				"strict-route":          true,
 			}
+			tsEnabled, _ := ResolveTailscaleEffective(norm, profile)
+			if !isMobile && !tsEnabled && tsOpts.ExternalTailscaleCoexist {
+				tunCfg["route-exclude-address"] = []string{
+					"100.64.0.0/10",
+					"fd7a:115c:a1e0::/48",
+					"100.100.100.100/32",
+				}
+				dnsCfg["fake-ip-filter"] = appendUniqueStrings(toStringSlice(dnsCfg["fake-ip-filter"]), "*.ts.net", "+.ts.net")
+				root["dns"] = dnsCfg
+				coexistRules := []string{
+					"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+					"IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve",
+					"IP-CIDR,100.100.100.100/32,DIRECT,no-resolve",
+				}
+				existingRules := toStringSlice(root["rules"])
+				if len(existingRules) == 0 {
+					existingRules = []string{"MATCH,DIRECT"}
+				}
+				root["rules"] = append(coexistRules, existingRules...)
+			}
+			root["tun"] = tunCfg
 		}
 	} else {
 		// Always explicitly override any tun block carried by third-party subscriptions.

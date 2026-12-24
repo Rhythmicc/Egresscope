@@ -16,6 +16,24 @@ struct OverviewView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(spacing: gap) {
+                if appState.serviceNeedsUpgrade {
+                    WorkspaceCard(inset: 14, radius: 16) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.orange)
+                            Text("检测到 Service Mode 后台版本过旧（\(appState.status.daemonVersion.isEmpty ? "旧版" : appState.status.daemonVersion)），建议立即升级以启用最新 TUN 与组网修复。")
+                                .font(.subheadline)
+                                .foregroundStyle(EgressTheme.primaryText)
+                            Spacer(minLength: 8)
+                            Button("升级后台服务") {
+                                Task { await appState.installServiceMode(enableTUNAfterward: appState.status.settings.tunEnabled) }
+                            }
+                            .primaryGlassButton()
+                        }
+                    }
+                }
+
                 // Row 1: Hero Status/Exit-IP (50%) + Upload (25%) + Download (25%)
                 HStack(spacing: gap) {
                     heroConnectionCard
@@ -63,7 +81,7 @@ struct OverviewView: View {
                             title: "虚拟网卡",
                             symbol: "shield.lefthalf.filled",
                             isOn: appState.status.settings.tunEnabled,
-                            subtitle: appState.status.settings.tunEnabled ? "已开启" : (appState.status.privileged ? "已关闭" : "需授权"),
+                            subtitle: tunToggleSubtitle,
                             accentIcon: true
                         ) { next in
                             Task { await appState.setTUNEnabled(next) }
@@ -106,6 +124,19 @@ struct OverviewView: View {
     }
 
     // MARK: - Row 1: Hero Connection Card
+
+    private var tunToggleSubtitle: String {
+        if appState.status.settings.tunEnabled {
+            if appState.status.tunInterfaceActive {
+                if !appState.status.tunDevice.isEmpty {
+                    return "已开启 · \(appState.status.tunDevice)"
+                }
+                return "已开启"
+            }
+            return appState.status.running ? "开启失败" : "待启动"
+        }
+        return appState.status.privileged ? "已关闭" : "需授权"
+    }
 
     private var heroConnectionCard: some View {
         let running = appState.status.running
@@ -394,14 +425,16 @@ struct OverviewView: View {
     }
 
     private var profileCard: some View {
-        let active = appState.status.activeProfile
+        let activeList = appState.status.effectiveActiveProfiles
+        let active = activeList.first
+        let isHybrid = activeList.count >= 2
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Label("配置", systemImage: "doc.text")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(EgressTheme.secondaryText)
                 Spacer()
-                if let active, !active.isLocalYAML {
+                if let active, !isHybrid, !active.isLocalYAML {
                     Button {
                         Task { await appState.updateProfile(active) }
                     } label: {
@@ -421,7 +454,29 @@ struct OverviewView: View {
                 .buttonStyle(.plain)
             }
 
-            if let active {
+            if isHybrid {
+                HStack(spacing: 5) {
+                    Text("混合节点池 · \(activeList.count) 个订阅")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(EgressTheme.primaryText)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                Text(activeList.map(\.name).joined(separator: " + "))
+                    .font(.system(size: 11))
+                    .foregroundStyle(EgressTheme.tertiaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                HStack {
+                    Text("\(appState.status.activeTotalNodeCount) 个节点")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(EgressTheme.secondaryText)
+                    Spacer()
+                    Text("多订阅混用")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(EgressTheme.tertiaryText)
+                }
+            } else if let active {
                 Menu {
                     ForEach(appState.profiles) { prof in
                         Button {

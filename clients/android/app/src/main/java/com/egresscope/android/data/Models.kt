@@ -193,6 +193,8 @@ data class DaemonStatus(
     val lastError: String = "",
     val settings: AppSettings = AppSettings(),
     val activeProfile: ProfileItem? = null,
+    val activeProfileIds: List<String> = emptyList(),
+    val activeProfiles: List<ProfileItem> = emptyList(),
     val traffic: TrafficSample = TrafficSample(),
     val uploadTotal: Long = 0,
     val downloadTotal: Long = 0,
@@ -204,11 +206,18 @@ data class DaemonStatus(
     val rulesSummary: RulesSummary = RulesSummary(),
     val egress: EgressInfo = EgressInfo(),
     val services: ServiceProbesSnapshot = ServiceProbesSnapshot(),
-)
+) {
+    val effectiveActiveProfiles: List<ProfileItem>
+        get() = activeProfiles.ifEmpty { listOfNotNull(activeProfile) }
+
+    val hasActiveProfile: Boolean
+        get() = effectiveActiveProfiles.isNotEmpty() || activeProfileIds.isNotEmpty()
+}
 
 @Serializable
 data class ProfilesResponse(
     val activeProfileId: String = "",
+    val activeProfileIds: List<String> = emptyList(),
     val profiles: List<ProfileItem> = emptyList(),
 )
 

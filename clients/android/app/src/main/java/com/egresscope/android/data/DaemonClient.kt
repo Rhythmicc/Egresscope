@@ -104,6 +104,11 @@ class DaemonClient(
     suspend fun activateProfile(id: String): Unit =
         request("POST", "/api/v1/profiles/${encodePath(id)}/activate")
 
+    suspend fun toggleProfile(id: String, enabled: Boolean): Unit {
+        val payload = buildJsonObject { put("enabled", enabled) }
+        request<Unit>("POST", "/api/v1/profiles/${encodePath(id)}/toggle", json.encodeToString(JsonObject.serializer(), payload))
+    }
+
     suspend fun deleteProfile(id: String): Unit =
         request("DELETE", "/api/v1/profiles/${encodePath(id)}")
 

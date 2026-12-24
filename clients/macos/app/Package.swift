@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "EgresscopeApp",
             path: "Sources/EgresscopeApp"
+        ),
+        .testTarget(
+            name: "EgresscopeAppTests",
+            dependencies: ["EgresscopeApp"],
+            path: "Tests/EgresscopeAppTests"
         )
     ]
 )

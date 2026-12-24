@@ -37,6 +37,7 @@ data class EgresscopeUiState(
     val trafficHistory: List<TrafficSample> = emptyList(),
     val profiles: List<ProfileItem> = emptyList(),
     val activeProfileId: String = "",
+    val activeProfileIds: List<String> = emptyList(),
     val proxies: Map<String, ProxyNode> = emptyMap(),
     val smartStatus: SmartStatus = SmartStatus(),
     val rules: RulesWorkspace = RulesWorkspace(),
@@ -110,13 +111,16 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 val c = client
                 if (c != null) {
                     runCatching { c.getStatus() }.onSuccess { st ->
-                        DaemonController.setHasConnectableConfig(st.activeProfile != null || st.tailscale.enabled)
+                        DaemonController.setHasConnectableConfig(st.hasActiveProfile || st.tailscale.enabled)
                         _uiState.update { prev ->
                             val hist = (prev.trafficHistory + st.traffic).takeLast(36)
+                            val nextIds = st.activeProfileIds.ifEmpty { st.activeProfile?.id?.let(::listOf).orEmpty() }
                             prev.copy(
                                 daemonReady = true,
                                 daemonError = null,
                                 status = st,
+                                activeProfileId = nextIds.firstOrNull().orEmpty(),
+                                activeProfileIds = nextIds,
                                 trafficHistory = hist,
                             )
                         }
@@ -145,11 +149,15 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
         val c = client ?: return
         viewModelScope.launch {
             runCatching { c.getStatus() }.onSuccess { st ->
-                DaemonController.setHasConnectableConfig(st.activeProfile != null || st.tailscale.enabled)
-                _uiState.update { it.copy(status = st, daemonReady = true) }
+                DaemonController.setHasConnectableConfig(st.hasActiveProfile || st.tailscale.enabled)
+                val nextIds = st.activeProfileIds.ifEmpty { st.activeProfile?.id?.let(::listOf).orEmpty() }
+                _uiState.update { it.copy(status = st, activeProfileIds = nextIds, daemonReady = true) }
             }
             runCatching { c.getProfiles() }.onSuccess { resp ->
-                _uiState.update { it.copy(profiles = resp.profiles, activeProfileId = resp.activeProfileId) }
+                val effectiveIds = resp.activeProfileIds.ifEmpty {
+                    if (resp.activeProfileId.isNotBlank()) listOf(resp.activeProfileId) else emptyList()
+                }
+                _uiState.update { it.copy(profiles = resp.profiles, activeProfileId = resp.activeProfileId, activeProfileIds = effectiveIds) }
             }
             runCatching { c.getProxies() }.onSuccess { resp ->
                 _uiState.update { it.copy(proxies = resp.proxies) }
@@ -255,6 +263,10 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
 
     fun activateProfile(id: String) = runAction("已切换订阅") { it.activateProfile(id) }
 
+    fun toggleProfile(id: String, enabled: Boolean) = runAction(
+        if (enabled) "已加入节点池" else "已移出节点池",
+    ) { it.toggleProfile(id, enabled) }
+
     fun deleteProfile(id: String) = runAction("订阅已删除") { it.deleteProfile(id) }
 
     fun addCustomRule(content: String, placement: String, note: String) = runAction("规则已添加并热重载") { c ->
@@ -312,7 +324,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
         defaultUpstream: String,
     ) = runAction("Tailscale 配置已应用") { c ->
         val resp = c.updateTailscale(enabled, hostname, controlUrl, authKey, acceptRoutes, acceptDns, defaultUpstream)
-        DaemonController.setHasConnectableConfig(resp.activeProfile != null || resp.tailscale.enabled)
+        DaemonController.setHasConnectableConfig(resp.hasActiveProfile || resp.tailscale.enabled)
         _uiState.update { it.copy(status = resp, daemonReady = true) }
     }
 
@@ -326,7 +338,7 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
             showToast("正在获取认证链接…")
             runCatching { c.loginTailscale() }
                 .onSuccess { resp ->
-                    DaemonController.setHasConnectableConfig(resp.activeProfile != null || resp.tailscale.enabled)
+                    DaemonController.setHasConnectableConfig(resp.hasActiveProfile || resp.tailscale.enabled)
                     _uiState.update { it.copy(status = resp, daemonReady = true) }
                     val ts = resp.tailscale
                     when {

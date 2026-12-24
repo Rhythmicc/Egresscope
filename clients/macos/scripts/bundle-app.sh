@@ -36,7 +36,10 @@ if [[ ! -f "${BUILD_DIR}/AppIcon.icns" ]] || [[ ! -f "${BUILD_DIR}/AppIcon.png" 
   swift "${ROOT_DIR}/scripts/generate-icon.swift" "${ICON_SRC}" "${BUILD_DIR}/AppIcon.icns" "${BUILD_DIR}/AppIcon.png"
 fi
 
-DAEMON_LDFLAGS="-s -w -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/tailscale/version.shortStamp=1.102.3 -X github.com/metacubex/tailscale/version.longStamp=1.102.3-tff0ecd818 -X github.com/metacubex/tailscale/version.gitCommitStamp=ff0ecd818181"
+APP_VERSION="${APP_VERSION:-0.2.1}"
+APP_BUILD="${APP_BUILD:-12}"
+
+DAEMON_LDFLAGS="-s -w -X github.com/Rhythmicc/Egresscope/clients/core/service.DaemonVersion=${APP_VERSION}-${APP_BUILD} -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/tailscale/version.shortStamp=1.102.3 -X github.com/metacubex/tailscale/version.longStamp=1.102.3-tff0ecd818 -X github.com/metacubex/tailscale/version.gitCommitStamp=ff0ecd818181"
 
 build_daemon_slice() {
   local goarch="$1"
@@ -111,9 +114,6 @@ install -m 0755 "${BUILD_DIR}/egresscoped" "${APP_BUNDLE}/Contents/MacOS/egressc
 install -m 0644 "${CORE_DIR}/geoip.metadb" "${APP_BUNDLE}/Contents/Resources/core/geoip.metadb"
 install -m 0644 "${BUILD_DIR}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 install -m 0644 "${BUILD_DIR}/AppIcon.png" "${APP_BUNDLE}/Contents/Resources/AppIcon.png"
-
-APP_VERSION="${APP_VERSION:-0.2.0}"
-APP_BUILD="${APP_BUILD:-11}"
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -30,7 +30,7 @@ rules:
 
 	smartEng := smart.NewEngine(smart.EngineOptions{})
 	defer smartEng.Close()
-	eng := NewMihomoEmbeddedEngine(nil, smartEng)
+	eng := NewMihomoEmbeddedEngine(nil, smartEng, nil)
 	if err := eng.Start(coreDir, validCfg, tmp); err != nil {
 		t.Fatalf("embedded Start failed: %v", err)
 	}

@@ -350,6 +350,7 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                         onEditProfile = vm::editProfile,
                         onRefreshProfile = vm::refreshProfile,
                         onActivateProfile = vm::activateProfile,
+                        onToggleProfile = vm::toggleProfile,
                         onDeleteProfile = vm::deleteProfile,
                     )
                     MainTab.Rules -> RulesScreen(

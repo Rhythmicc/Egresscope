@@ -57,6 +57,9 @@ struct ProfilesTabView: View {
                             .frame(maxWidth: .infinity)
                         }
                     } else {
+                        if appState.activeProfiles.count >= 2 {
+                            hybridPoolCard
+                        }
                         ForEach(appState.profiles) { profile in
                             profileCard(profile)
                         }
@@ -82,8 +85,29 @@ struct ProfilesTabView: View {
         }
     }
 
+    private var hybridPoolCard: some View {
+        let activeList = appState.activeProfiles
+        let totalNodes = activeList.reduce(0) { $0 + $1.nodeCount }
+        return IOSCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Label("混合节点池", systemImage: "square.stack.3d.up.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.accent)
+                    Spacer()
+                    StatusPill(text: "\(activeList.count) 个订阅 · \(totalNodes) 节点", tint: IOSTheme.green)
+                }
+                Text("已合并：\(activeList.map(\.name).joined(separator: " + "))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
     private func profileCard(_ profile: Profile) -> some View {
-        let active = profile.id == appState.activeProfileID
+        let active = appState.isProfileActive(profile.id)
+        let isHybrid = appState.activeProfiles.count >= 2
         return IOSCard(padding: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -92,7 +116,7 @@ struct ProfilesTabView: View {
                             Text(profile.name)
                                 .font(.subheadline.weight(.semibold))
                             if active {
-                                StatusPill(text: "当前使用", tint: IOSTheme.accent)
+                                StatusPill(text: isHybrid ? "节点池中" : "当前使用", tint: IOSTheme.accent)
                             }
                         }
                         Text("\(profile.nodeCount) 个节点 · 更新于 \(profile.updatedAt.formatted(date: .abbreviated, time: .shortened))")
@@ -100,6 +124,11 @@ struct ProfilesTabView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Toggle("参与节点池", isOn: Binding(
+                        get: { active },
+                        set: { next in Task { await appState.toggleProfile(id: profile.id, enabled: next) } }
+                    ))
+                    .labelsHidden()
                 }
 
                 if profile.total > 0 {
@@ -120,13 +149,6 @@ struct ProfilesTabView: View {
                 }
 
                 HStack(spacing: 10) {
-                    if !active {
-                        Button("启用") {
-                            Task { await appState.activateProfile(id: profile.id) }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent)
-                    }
                     if !profile.isLocalYAML && !profile.url.isEmpty {
                         Button("刷新订阅") {
                             Task { await appState.updateProfile(id: profile.id) }

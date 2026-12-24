@@ -198,6 +198,11 @@ final class DaemonClient {
         try await request("POST", path: "/api/v1/profiles/\(escapePath(id))/activate")
     }
 
+    func toggleProfile(id: String, enabled: Bool) async throws -> DaemonStatus {
+        struct Body: Encodable { let enabled: Bool }
+        return try await request("POST", path: "/api/v1/profiles/\(escapePath(id))/toggle", body: Body(enabled: enabled))
+    }
+
     func deleteProfile(id: String) async throws -> ProfilesResponse {
         try await request("DELETE", path: "/api/v1/profiles/\(escapePath(id))")
     }

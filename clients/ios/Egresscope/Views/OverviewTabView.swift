@@ -103,7 +103,7 @@ struct OverviewTabView: View {
                             Text(appState.vpnManager.statusLabel)
                                 .font(.headline)
                         }
-                        Text(appState.activeProfile?.name ?? "尚未导入订阅")
+                        Text(appState.activeProfileSummaryTitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

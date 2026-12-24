@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rhythmicc/Egresscope/clients/core/config"
+	"github.com/metacubex/tailscale/client/local"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -294,5 +296,62 @@ func TestDNSForwarderAndPeerSort(t *testing.T) {
 	sortPeers(peers)
 	if peers[0].Name != "Beta" || peers[1].Name != "zebra" || peers[2].Name != "alpha" {
 		t.Fatalf("unexpected peer sort order: %+v", peers)
+	}
+}
+
+func TestShouldHandleICMPAndPingSelf(t *testing.T) {
+	svc := &Service{
+		peerRoutes:    []string{"10.20.0.0/16"},
+		extraPrefixes: parseRoutePrefixes([]string{"172.20.5.0/24", "192.168.50.10", "example.internal"}),
+		status: RuntimeStatus{
+			Self: &MeshPeer{
+				Name:  "self",
+				Addrs: []string{"100.64.0.19"},
+			},
+		},
+	}
+	// Disabled (lc == nil) must never intercept ICMP.
+	if svc.ShouldHandleICMP(netip.MustParseAddr("100.64.0.1")) {
+		t.Fatal("expected ShouldHandleICMP=false when lc is nil")
+	}
+
+	svc.lc = &local.Client{}
+	wantTrue := []string{
+		"100.64.0.1",
+		"100.127.255.254",
+		"fd7a:115c:a1e0::1",
+		"10.20.1.5",
+		"172.20.5.42",
+		"192.168.50.10",
+	}
+	for _, raw := range wantTrue {
+		if !svc.ShouldHandleICMP(netip.MustParseAddr(raw)) {
+			t.Fatalf("expected ShouldHandleICMP(%s)=true", raw)
+		}
+	}
+	wantFalse := []string{
+		"8.8.8.8",
+		"1.1.1.1",
+		"127.0.0.1",
+		"::1",
+		"192.168.50.11",
+	}
+	for _, raw := range wantFalse {
+		if svc.ShouldHandleICMP(netip.MustParseAddr(raw)) {
+			t.Fatalf("expected ShouldHandleICMP(%s)=false", raw)
+		}
+	}
+
+	// Self-IP PingICMP succeeds immediately without hitting network.
+	if d, err := svc.PingICMP(context.Background(), netip.MustParseAddr("100.64.0.19")); err != nil || d != 0 {
+		t.Fatalf("expected self PingICMP=(0, nil), got (%v, %v)", d, err)
+	}
+
+	// Restart signature changes when bindBypass flips on darwin TUN transitions.
+	cfg := config.TailscaleConfig{ControlURL: "https://vpn.example.test"}
+	sigOff := buildRestartSig(cfg, "host", "DIRECT", 0, false)
+	sigOn := buildRestartSig(cfg, "host", "DIRECT", 0, true)
+	if sigOff == sigOn {
+		t.Fatalf("expected restart sig to change when bindBypass changes: %s", sigOff)
 	}
 }

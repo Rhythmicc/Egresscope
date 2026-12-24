@@ -634,7 +634,7 @@ struct TailscaleView: View {
                 let options = TailscaleUpstreamHelper.options(for: appState, includeInherit: true)
                 VStack(spacing: 0) {
                     ForEach(Array(appState.profiles.enumerated()), id: \.element.id) { idx, profile in
-                        let isActive = profile.id == appState.activeProfileId
+                        let isActive = appState.isProfileActive(profile.id)
                         HStack(spacing: 12) {
                             HStack(spacing: 8) {
                                 Text(profile.name)

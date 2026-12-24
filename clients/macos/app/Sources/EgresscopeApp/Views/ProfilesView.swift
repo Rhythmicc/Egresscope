@@ -26,6 +26,9 @@ struct ProfilesView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
+                        if appState.activeProfiles.count >= 2 {
+                            hybridPoolBanner
+                        }
                         ForEach(appState.profiles) { profile in
                             profileRow(profile)
                         }
@@ -55,8 +58,45 @@ struct ProfilesView: View {
         }
     }
 
+    private var hybridPoolBanner: some View {
+        let activeList = appState.activeProfiles
+        let totalNodes = activeList.reduce(0) { $0 + $1.nodeCount }
+        return WorkspaceCard(inset: 16, radius: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    FeatureIcon(symbol: "square.stack.3d.up.fill", tone: EgressTheme.accent, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text("混合节点池")
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(EgressTheme.primaryText)
+                            StatusPill(label: "\(activeList.count) 个订阅 · \(totalNodes) 节点", symbol: "checkmark.circle.fill", tone: .green)
+                        }
+                        Text("节点已自动添加 [订阅名] 前缀并按地区汇入智能 / 最佳 / 均衡策略组")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                    }
+                    Spacer()
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(activeList) { prof in
+                            Text("\(prof.name) · \(prof.nodeCount)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(EgressTheme.primaryText)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(EgressTheme.bentoInsetSurface, in: Capsule())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func profileRow(_ profile: Profile) -> some View {
-        let active = profile.id == appState.activeProfileId
+        let active = appState.isProfileActive(profile.id)
+        let isHybrid = appState.activeProfiles.count >= 2
         return WorkspaceCard(inset: 20, radius: 20) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
@@ -72,7 +112,7 @@ struct ProfilesView: View {
                                 .foregroundStyle(EgressTheme.primaryText)
                                 .lineLimit(1)
                             if active {
-                                StatusPill(label: "使用中", symbol: "checkmark", tone: .green)
+                                StatusPill(label: isHybrid ? "节点池中" : "使用中", symbol: "checkmark", tone: .green)
                             }
                             if profile.isLocalYAML {
                                 StatusPill(label: "本地 YAML", symbol: "doc.text", tone: EgressTheme.teal)
@@ -86,11 +126,12 @@ struct ProfilesView: View {
                     Spacer(minLength: 8)
 
                     GlassCluster(spacing: 8) {
-                        if !active {
-                            Button("启用") { Task { await appState.activateProfile(profile) } }
-                                .primaryGlassButton()
-                                .controlSize(.regular)
-                        }
+                        Toggle("参与节点池", isOn: Binding(
+                            get: { active },
+                            set: { next in Task { await appState.setProfileEnabled(profile, enabled: next) } }
+                        ))
+                        .toggleStyle(.egressSwitch(showsLabel: false))
+                        .help(active ? "移出混合节点池" : "加入混合节点池")
                         if !profile.isLocalYAML {
                             Button {
                                 Task { await appState.updateProfile(profile) }
@@ -332,6 +373,7 @@ struct ProfileImportSheet: View {
     }
 
     private func pickYAMLFile() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.yaml, .plainText]
         panel.allowsMultipleSelection = false
@@ -580,6 +622,7 @@ struct ProfileEditSheet: View {
     }
 
     private func pickYAMLFile() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.yaml, .plainText]
         panel.allowsMultipleSelection = false

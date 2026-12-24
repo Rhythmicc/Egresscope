@@ -487,15 +487,20 @@ struct Profile: Codable, Identifiable, Equatable {
 
 struct ProfilesResponse: Codable {
     let activeProfileId: String
+    let activeProfileIds: [String]
     let profiles: [Profile]
 
     enum CodingKeys: String, CodingKey {
-        case activeProfileId, profiles
+        case activeProfileId, activeProfileIds, profiles
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        activeProfileId = try c.decodeIfPresent(String.self, forKey: .activeProfileId) ?? ""
+        let legacyId = try c.decodeIfPresent(String.self, forKey: .activeProfileId) ?? ""
+        let decodedIds = try c.decodeIfPresent([String].self, forKey: .activeProfileIds) ?? []
+        let effectiveIds = decodedIds.isEmpty ? (legacyId.isEmpty ? [] : [legacyId]) : decodedIds
+        activeProfileIds = effectiveIds
+        activeProfileId = legacyId.isEmpty ? (effectiveIds.first ?? "") : legacyId
         profiles = try c.decodeIfPresent([Profile].self, forKey: .profiles) ?? []
     }
 }
@@ -641,6 +646,8 @@ struct DaemonStatus: Codable, Equatable {
     var lastError: String
     var settings: Settings
     var activeProfile: Profile?
+    var activeProfileIds: [String]
+    var activeProfiles: [Profile]
     var traffic: TrafficSample
     var trafficHistory: [TrafficSample]
     var memory: Int64
@@ -659,7 +666,7 @@ struct DaemonStatus: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case running, mode, privileged, serviceInstalled, serviceLoaded, daemonPid, corePid
-        case coreVersion, coreStartedAt, lastError, settings, activeProfile, traffic, trafficHistory
+        case coreVersion, coreStartedAt, lastError, settings, activeProfile, activeProfileIds, activeProfiles, traffic, trafficHistory
         case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, geoip
         case lanIp, tailscale, rulesSummary, egress, services
     }
@@ -676,6 +683,8 @@ struct DaemonStatus: Codable, Equatable {
         lastError: String,
         settings: Settings,
         activeProfile: Profile?,
+        activeProfileIds: [String]? = nil,
+        activeProfiles: [Profile]? = nil,
         traffic: TrafficSample,
         trafficHistory: [TrafficSample],
         memory: Int64,
@@ -703,6 +712,9 @@ struct DaemonStatus: Codable, Equatable {
         self.lastError = lastError
         self.settings = settings
         self.activeProfile = activeProfile
+        let resolvedActive = activeProfiles ?? (activeProfile.map { [$0] } ?? [])
+        self.activeProfiles = resolvedActive
+        self.activeProfileIds = activeProfileIds ?? resolvedActive.map(\.id)
         self.traffic = traffic
         self.trafficHistory = trafficHistory
         self.memory = memory
@@ -734,6 +746,16 @@ struct DaemonStatus: Codable, Equatable {
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
         settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
         activeProfile = try c.decodeIfPresent(Profile.self, forKey: .activeProfile)
+        let decodedProfiles = try c.decodeIfPresent([Profile].self, forKey: .activeProfiles) ?? []
+        let decodedIds = try c.decodeIfPresent([String].self, forKey: .activeProfileIds) ?? []
+        if !decodedProfiles.isEmpty {
+            activeProfiles = decodedProfiles
+        } else if let activeProfile {
+            activeProfiles = [activeProfile]
+        } else {
+            activeProfiles = []
+        }
+        activeProfileIds = decodedIds.isEmpty ? activeProfiles.map(\.id) : decodedIds
         traffic = try c.decodeIfPresent(TrafficSample.self, forKey: .traffic) ?? TrafficSample(up: 0, down: 0, timestamp: Date())
         trafficHistory = try c.decodeIfPresent([TrafficSample].self, forKey: .trafficHistory) ?? []
         memory = try c.decodeIfPresent(Int64.self, forKey: .memory) ?? 0
@@ -771,6 +793,11 @@ struct DaemonStatus: Codable, Equatable {
         tunInterfaceActive: false,
         geoip: .empty
     )
+
+    var effectiveActiveProfiles: [Profile] {
+        if !activeProfiles.isEmpty { return activeProfiles }
+        return activeProfile.map { [$0] } ?? []
+    }
 }
 
 struct DelayHistoryPoint: Codable, Equatable {

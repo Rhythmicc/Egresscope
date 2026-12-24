@@ -88,18 +88,40 @@ struct MainWindowView: View {
                     .padding(.top, 8)
             }
             .overlay(alignment: .bottomTrailing) {
-                if let toast = appState.toastMessage, !toast.isEmpty {
-                    HStack(spacing: 7) {
+                if let toast = appState.activeToast {
+                    HStack(spacing: 9) {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(EgressTheme.teal)
-                        Text(toast)
+                        Text(toast.message)
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(EgressTheme.primaryText)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                        if let actionLabel = toast.actionLabel, let action = toast.action {
+                            Button(actionLabel) {
+                                action()
+                                appState.dismissToast()
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(EgressTheme.accentText)
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(EgressTheme.accent.opacity(0.14), in: Capsule())
+                        }
+                        Button {
+                            appState.dismissToast()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(EgressTheme.secondaryText)
+                                .padding(3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭提示")
                     }
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                     .background(EgressTheme.bentoSurface, in: Capsule())
                     .overlay { Capsule().strokeBorder(EgressTheme.controlBorder, lineWidth: 1) }
                     .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 3)
@@ -107,7 +129,7 @@ struct MainWindowView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeOut(duration: 0.18), value: appState.toastMessage)
+            .animation(.easeOut(duration: 0.18), value: appState.activeToast?.id)
         }
     }
 

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LogsView: View {
     @EnvironmentObject private var appState: AppState
@@ -7,6 +8,7 @@ struct LogsView: View {
     @State private var searchText: String = ""
     @State private var autoScroll: Bool = true
     @State private var copiedHint: Bool = false
+    @State private var refreshing: Bool = false
 
     var body: some View {
         let rows = filteredLogs
@@ -69,6 +71,22 @@ struct LogsView: View {
         }
     }
 
+    private var isFiltered: Bool {
+        selectedLevel != "all" || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var currentFilterSummary: String? {
+        var parts: [String] = []
+        if selectedLevel != "all" {
+            parts.append("level=\(selectedLevel)")
+        }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            parts.append("query=\"\(q)\"")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
     private func toolbar(hasRows: Bool, rows: [LogEntry]) -> some View {
         HStack(spacing: 10) {
             EgressSegmentedControl(
@@ -82,23 +100,25 @@ struct LogsView: View {
                     EgressPickerOption("Debug", value: "debug"),
                 ]
             )
-            .frame(maxWidth: 320)
+            .frame(maxWidth: 300)
 
             Spacer(minLength: 8)
 
             SearchFieldPill(placeholder: "筛选日志关键词", text: $searchText)
-                .frame(minWidth: 160, idealWidth: 210, maxWidth: 250)
+                .frame(minWidth: 140, idealWidth: 190, maxWidth: 230)
 
             GlassCluster(spacing: 8) {
                 Button {
                     autoScroll.toggle()
+                    appState.showToast(autoScroll ? "已开启自动跟随最新日志" : "已暂停自动滚动")
                 } label: {
-                    Image(systemName: autoScroll ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
+                    Label(autoScroll ? "跟随" : "已暂停", systemImage: autoScroll ? "pin.fill" : "pin.slash")
                         .foregroundStyle(autoScroll ? EgressTheme.accentText : EgressTheme.secondaryText)
-                        .accessibilityLabel(autoScroll ? "已开启自动滚动" : "已暂停自动滚动")
                 }
                 .secondaryGlassButton()
-                .help(autoScroll ? "自动滚动：开" : "自动滚动：关")
+                .help(autoScroll ? "新日志到达时自动滚动到底部（点击暂停）" : "已暂停自动滚动（点击恢复）")
+
+                exportControl(rows: rows)
 
                 Button {
                     copyVisibleLogs(rows)
@@ -109,12 +129,47 @@ struct LogsView: View {
                 .disabled(!hasRows)
 
                 Button {
-                    Task { await appState.refreshLogs() }
+                    Task {
+                        refreshing = true
+                        defer { refreshing = false }
+                        await appState.refreshLogs(userInitiated: true)
+                    }
                 } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
+                    Label(refreshing ? "刷新中" : "刷新", systemImage: "arrow.clockwise")
                 }
                 .secondaryGlassButton()
+                .disabled(refreshing)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func exportControl(rows: [LogEntry]) -> some View {
+        let hasAnyLogs = !appState.logs.isEmpty
+        if isFiltered && !rows.isEmpty && rows.count != appState.logs.count {
+            Menu {
+                Button("导出全部日志（\(appState.logs.count) 条）") {
+                    presentExportSavePanel(entries: appState.logs, filterSummary: nil)
+                }
+                Button("导出当前筛选（\(rows.count) 条）") {
+                    presentExportSavePanel(entries: rows, filterSummary: currentFilterSummary)
+                }
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }
+            .menuStyle(.borderlessButton)
+            .secondaryGlassButton()
+            .help("导出诊断日志到本地文件…")
+            .disabled(!hasAnyLogs)
+        } else {
+            Button {
+                presentExportSavePanel(entries: rows.isEmpty ? appState.logs : rows, filterSummary: currentFilterSummary)
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }
+            .secondaryGlassButton()
+            .help("导出诊断日志到本地文件…")
+            .disabled(!hasAnyLogs)
         }
     }
 
@@ -136,9 +191,52 @@ struct LogsView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         copiedHint = true
+        appState.showToast("已复制 \(rows.count) 条日志到剪贴板")
         Task {
             try? await Task.sleep(for: .seconds(1.5))
             copiedHint = false
+        }
+    }
+
+    private func presentExportSavePanel(entries: [LogEntry], filterSummary: String?) {
+        guard !entries.isEmpty else {
+            appState.errorBanner = "当前没有可导出的日志。"
+            return
+        }
+        let context = DiagnosticContext.from(appState: appState)
+        let content = LogExporter.format(entries: entries, context: context, filterSummary: filterSummary)
+
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSSavePanel()
+        panel.title = "导出 Egresscope 日志"
+        panel.message = "将包含运行环境诊断信息（已脱敏）与 \(entries.count) 条日志记录"
+        panel.prompt = "保存日志"
+        panel.directoryURL = LogExporter.defaultExportDirectory()
+        panel.nameFieldStringValue = LogExporter.defaultFilename()
+        panel.allowedContentTypes = [.log, .plainText]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+
+        let finishSave: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try LogExporter.write(content: content, to: url)
+                appState.errorBanner = nil
+                appState.showToast(
+                    "已导出 \(entries.count) 条日志：\(url.lastPathComponent)",
+                    actionLabel: "在 Finder 中显示"
+                ) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            } catch {
+                appState.errorBanner = "导出日志失败：\(error.localizedDescription)"
+            }
+        }
+
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            panel.beginSheetModal(for: window, completionHandler: finishSave)
+        } else {
+            finishSave(panel.runModal())
         }
     }
 }

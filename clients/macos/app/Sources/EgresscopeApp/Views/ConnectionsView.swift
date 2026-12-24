@@ -88,7 +88,7 @@ struct ConnectionsView: View {
 
             GlassCluster(spacing: 8) {
                 Button {
-                    Task { await appState.refreshConnections() }
+                    Task { await appState.refreshConnections(userInitiated: true) }
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }

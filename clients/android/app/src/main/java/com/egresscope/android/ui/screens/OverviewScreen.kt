@@ -58,7 +58,8 @@ fun OverviewScreen(
 ) {
     val c = LocalBeColors.current
     val st = state.status
-    val canConnect = state.vpnActive || st.activeProfile != null || st.tailscale.enabled
+    val activeList = st.effectiveActiveProfiles
+    val canConnect = state.vpnActive || st.hasActiveProfile || st.tailscale.enabled
 
     Column(
         modifier = Modifier
@@ -127,7 +128,11 @@ fun OverviewScreen(
                                 append(st.egress.org)
                             }
                             if (isEmpty()) {
-                                append(st.activeProfile?.name ?: "尚未导入订阅")
+                                when {
+                                    activeList.size >= 2 -> append("混合池 · ${activeList.size} 个订阅 · ${activeList.sumOf { it.nodeCount }} 节点")
+                                    activeList.size == 1 -> append(activeList[0].name)
+                                    else -> append("尚未导入订阅")
+                                }
                             }
                         }
                     }

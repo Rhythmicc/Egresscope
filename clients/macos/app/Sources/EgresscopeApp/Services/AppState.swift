@@ -29,6 +29,7 @@ final class AppState: ObservableObject {
     @Published var status: DaemonStatus = .empty
     @Published var profiles: [Profile] = []
     @Published var activeProfileId: String = ""
+    @Published var activeProfileIds: [String] = []
     @Published var proxies: [String: ProxyNode] = [:]
     @Published private(set) var sortedProxyGroups: [ProxyNode] = []
     @Published var groupDelays: [String: Int] = [:]
@@ -40,6 +41,7 @@ final class AppState: ObservableObject {
     @Published var busyMessage: String?
     @Published var errorBanner: String?
     @Published var toastMessage: String?
+    @Published var activeToast: ToastPayload?
     @Published var showServiceInstallPrompt: Bool = false
     @Published var testingLatencyGroup: String?
     @Published var updatingGeoIP: Bool = false
@@ -103,6 +105,7 @@ final class AppState: ObservableObject {
         status: DaemonStatus,
         profiles: [Profile] = [],
         activeProfileId: String = "",
+        activeProfileIds: [String]? = nil,
         proxies: [String: ProxyNode] = [:],
         groupDelays: [String: Int] = [:],
         connections: ConnectionsSnapshot = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: []),
@@ -119,6 +122,7 @@ final class AppState: ObservableObject {
         self.status = status
         self.profiles = profiles
         self.activeProfileId = activeProfileId
+        self.activeProfileIds = activeProfileIds ?? (activeProfileId.isEmpty ? [] : [activeProfileId])
         self.proxies = proxies
         self.groupDelays = groupDelays
         self.connections = connections
@@ -248,11 +252,34 @@ final class AppState: ObservableObject {
         return 5_000
     }
 
+    func isProfileActive(_ id: String) -> Bool {
+        if !activeProfileIds.isEmpty {
+            return activeProfileIds.contains(id)
+        }
+        return !activeProfileId.isEmpty && activeProfileId == id
+    }
+
+    var activeProfiles: [Profile] {
+        let ids = activeProfileIds.isEmpty ? (activeProfileId.isEmpty ? [] : [activeProfileId]) : activeProfileIds
+        let byId = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let resolved = ids.compactMap { byId[$0] }
+        if !resolved.isEmpty { return resolved }
+        return status.effectiveActiveProfiles
+    }
+
     private func applyStatus(_ next: DaemonStatus) {
         telemetry.apply(from: next)
         let modeChanged = status.settings.mode != next.settings.mode
         if !Self.isStructurallyEqual(status, next) {
             status = next
+            let nextIds = next.activeProfileIds
+            if activeProfileIds != nextIds {
+                activeProfileIds = nextIds
+            }
+            let nextFirst = nextIds.first ?? ""
+            if activeProfileId != nextFirst {
+                activeProfileId = nextFirst
+            }
             if modeChanged {
                 rebuildSortedProxyGroups()
             }
@@ -265,14 +292,20 @@ final class AppState: ObservableObject {
             && lhs.privileged == rhs.privileged
             && lhs.serviceInstalled == rhs.serviceInstalled
             && lhs.serviceLoaded == rhs.serviceLoaded
+            && lhs.daemonVersion == rhs.daemonVersion
             && lhs.daemonPid == rhs.daemonPid
             && lhs.corePid == rhs.corePid
             && lhs.coreVersion == rhs.coreVersion
             && lhs.lastError == rhs.lastError
             && lhs.settings == rhs.settings
             && lhs.activeProfile == rhs.activeProfile
+            && lhs.activeProfileIds == rhs.activeProfileIds
+            && lhs.activeProfiles == rhs.activeProfiles
             && lhs.sysproxyServices == rhs.sysproxyServices
             && lhs.tunInterfaceActive == rhs.tunInterfaceActive
+            && lhs.tunDevice == rhs.tunDevice
+            && lhs.externalTailscaleDetected == rhs.externalTailscaleDetected
+            && lhs.externalTailscaleIface == rhs.externalTailscaleIface
             && lhs.geoip == rhs.geoip
             && lhs.coreStartedAt == rhs.coreStartedAt
             && lhs.lanIp == rhs.lanIp
@@ -520,6 +553,9 @@ final class AppState: ObservableObject {
             if self.activeProfileId != resp.activeProfileId {
                 self.activeProfileId = resp.activeProfileId
             }
+            if self.activeProfileIds != resp.activeProfileIds {
+                self.activeProfileIds = resp.activeProfileIds
+            }
         } catch {
             // Keep existing list on transient poll failure.
         }
@@ -537,14 +573,20 @@ final class AppState: ObservableObject {
         }
     }
 
-    func refreshSmartStatus() async {
+    func refreshSmartStatus(userInitiated: Bool = false) async {
         do {
             let next = try await client.getSmartStatus()
             if self.smartStatus != next {
                 self.smartStatus = next
             }
+            if userInitiated {
+                errorBanner = nil
+                showToast("智能选路评分已刷新")
+            }
         } catch {
-            // Keep existing snapshot on transient error.
+            if userInitiated {
+                errorBanner = "刷新智能选路状态失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -560,25 +602,37 @@ final class AppState: ObservableObject {
         }
     }
 
-    func refreshConnections() async {
+    func refreshConnections(userInitiated: Bool = false) async {
         do {
             let next = try await client.getConnections()
             if self.connections != next {
                 self.connections = next
             }
+            if userInitiated {
+                errorBanner = nil
+                showToast("连接列表已刷新（\(next.connections.count) 条活跃连接）")
+            }
         } catch {
-            // Ignore transient error.
+            if userInitiated {
+                errorBanner = "刷新连接列表失败：\(error.localizedDescription)"
+            }
         }
     }
 
-    func refreshLogs() async {
+    func refreshLogs(userInitiated: Bool = false) async {
         do {
             let next = try await client.getLogs()
             if self.logs != next {
                 self.logs = next
             }
+            if userInitiated {
+                errorBanner = nil
+                showToast("已刷新日志（共 \(next.count) 条）")
+            }
         } catch {
-            // Ignore transient error.
+            if userInitiated {
+                errorBanner = "刷新日志失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -597,9 +651,29 @@ final class AppState: ObservableObject {
         }
     }
 
+    var expectedDaemonVersion: String {
+        let info = Bundle.main.infoDictionary
+        let shortVer = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !shortVer.isEmpty, !build.isEmpty else { return "" }
+        return "\(shortVer)-\(build)"
+    }
+
+    var serviceNeedsUpgrade: Bool {
+        guard connected, status.mode == "service" else { return false }
+        let expected = expectedDaemonVersion
+        guard !expected.isEmpty else { return false }
+        let live = status.daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if live == "dev" { return false }
+        return live.isEmpty || live != expected
+    }
+
     func setSystemProxy(_ enabled: Bool) async {
         var next = status.settings
         next.systemProxy = enabled
+        if enabled {
+            next.tunEnabled = false
+        }
         await applySettings(next)
     }
 
@@ -610,6 +684,9 @@ final class AppState: ObservableObject {
         }
         var next = status.settings
         next.tunEnabled = enabled
+        if enabled {
+            next.systemProxy = false
+        }
         await applySettings(next)
     }
 
@@ -761,6 +838,7 @@ final class AppState: ObservableObject {
             _ = try await client.updateGeoIP()
             await refreshAll()
             errorBanner = nil
+            showToast("GeoIP 数据库已更新")
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -780,12 +858,13 @@ final class AppState: ObservableObject {
             _ = try await client.importGeoIP(data: data)
             await refreshAll()
             errorBanner = nil
+            showToast("GeoIP 数据库已导入：\(fileURL.lastPathComponent)")
         } catch {
             errorBanner = error.localizedDescription
         }
     }
 
-    func applySettings(_ settings: Settings) async {
+    func applySettings(_ settings: Settings, toastMessage: String? = nil) async {
         busyMessage = "正在应用配置..."
         defer { busyMessage = nil }
         do {
@@ -794,6 +873,9 @@ final class AppState: ObservableObject {
             errorBanner = nil
             if next.running {
                 await refreshProxies()
+            }
+            if let toastMessage {
+                showToast(toastMessage)
             }
         } catch let err as DaemonClientError where err.apiCode == "service_required" {
             showServiceInstallPrompt = true
@@ -861,6 +943,7 @@ final class AppState: ObservableObject {
             _ = try await client.updateProfile(id: profile.id)
             await refreshAll()
             errorBanner = nil
+            showToast("订阅「\(profile.name)」已刷新")
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -874,6 +957,29 @@ final class AppState: ObservableObject {
             applyStatus(next)
             await refreshAll()
             errorBanner = nil
+            showToast("已切换至「\(profile.name)」")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func setProfileEnabled(_ profile: Profile, enabled: Bool) async {
+        busyMessage = enabled ? "正在加入节点池：\(profile.name)..." : "正在移出节点池：\(profile.name)..."
+        defer { busyMessage = nil }
+        do {
+            let next = try await client.toggleProfile(id: profile.id, enabled: enabled)
+            applyStatus(next)
+            await refreshAll()
+            errorBanner = nil
+            if enabled {
+                if next.activeProfileIds.count >= 2 {
+                    showToast("已将「\(profile.name)」加入混合节点池（共 \(next.activeProfileIds.count) 个订阅）")
+                } else {
+                    showToast("已启用「\(profile.name)」")
+                }
+            } else {
+                showToast("已停用「\(profile.name)」")
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -886,8 +992,10 @@ final class AppState: ObservableObject {
             let resp = try await client.deleteProfile(id: profile.id)
             self.profiles = resp.profiles
             self.activeProfileId = resp.activeProfileId
+            self.activeProfileIds = resp.activeProfileIds
             await refreshAll()
             errorBanner = nil
+            showToast("已删除配置「\(profile.name)」")
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -932,6 +1040,7 @@ final class AppState: ObservableObject {
         do {
             try await client.closeAllConnections()
             await refreshConnections()
+            showToast("已断开全部活跃连接")
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -941,6 +1050,7 @@ final class AppState: ObservableObject {
         do {
             try await client.closeConnection(id: id)
             await refreshConnections()
+            showToast("已断开该连接")
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -948,14 +1058,26 @@ final class AppState: ObservableObject {
 
     // MARK: - Rules
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, actionLabel: String? = nil, action: (() -> Void)? = nil) {
         toastDismissTask?.cancel()
         toastMessage = message
+        let payload = ToastPayload(message: message, actionLabel: actionLabel, action: action)
+        activeToast = payload
+        let duration: Duration = actionLabel == nil ? .seconds(2.8) : .seconds(6.0)
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.8))
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
-            self?.toastMessage = nil
+            if self?.activeToast?.id == payload.id {
+                self?.activeToast = nil
+                self?.toastMessage = nil
+            }
         }
+    }
+
+    func dismissToast() {
+        toastDismissTask?.cancel()
+        activeToast = nil
+        toastMessage = nil
     }
 
     private func applyRulesWorkspace(_ ws: RulesWorkspace) {

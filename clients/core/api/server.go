@@ -21,9 +21,11 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	authed.HandleFunc("GET /api/v1/profiles", h.handleListProfiles)
 	authed.HandleFunc("POST /api/v1/profiles", h.handleAddProfile)
+	authed.HandleFunc("PUT /api/v1/profiles/active", h.handleSetActiveProfiles)
 	authed.HandleFunc("PUT /api/v1/profiles/{id}", h.handleEditProfile)
 	authed.HandleFunc("POST /api/v1/profiles/{id}/update", h.handleUpdateProfile)
 	authed.HandleFunc("POST /api/v1/profiles/{id}/activate", h.handleActivateProfile)
+	authed.HandleFunc("POST /api/v1/profiles/{id}/toggle", h.handleToggleProfile)
 	authed.HandleFunc("DELETE /api/v1/profiles/{id}", h.handleDeleteProfile)
 
 	authed.HandleFunc("GET /api/v1/settings", h.handleGetSettings)

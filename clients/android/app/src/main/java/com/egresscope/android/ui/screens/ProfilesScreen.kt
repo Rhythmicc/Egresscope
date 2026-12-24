@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,11 +45,17 @@ fun ProfilesScreen(
     onEditProfile: (id: String, name: String, url: String?) -> Unit,
     onRefreshProfile: (id: String) -> Unit,
     onActivateProfile: (id: String) -> Unit,
+    onToggleProfile: (id: String, enabled: Boolean) -> Unit,
     onDeleteProfile: (id: String) -> Unit,
 ) {
     val c = LocalBeColors.current
     var showAddDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<ProfileItem?>(null) }
+    val activeIds = state.activeProfileIds.ifEmpty {
+        if (state.activeProfileId.isNotBlank()) listOf(state.activeProfileId) else emptyList()
+    }
+    val activeProfiles = state.profiles.filter { it.id in activeIds }
+    val isHybridPool = activeProfiles.size >= 2
 
     Column(
         modifier = Modifier
@@ -87,8 +94,39 @@ fun ProfilesScreen(
                 verticalArrangement = Arrangement.spacedBy(7.dp),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
+                if (isHybridPool) {
+                    item(key = "hybrid-pool-banner") {
+                        val totalNodes = activeProfiles.sumOf { it.nodeCount }
+                        BeCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "混合节点池",
+                                    color = c.primaryText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                BeStatusPill(
+                                    label = "${activeProfiles.size} 个订阅 · $totalNodes 节点",
+                                    tone = c.green,
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "已开启多订阅混用：${activeProfiles.joinToString(" + ") { it.name }}",
+                                color = c.secondaryText,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 items(state.profiles, key = { it.id }) { prof ->
-                    val active = prof.id == state.activeProfileId
+                    val active = prof.id in activeIds
                     BeCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -109,7 +147,7 @@ fun ProfilesScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (active) {
-                                        BeStatusPill(label = "使用中", tone = c.green)
+                                        BeStatusPill(label = if (isHybridPool) "节点池中" else "使用中", tone = c.green)
                                     }
                                 }
                                 Text(
@@ -118,6 +156,10 @@ fun ProfilesScreen(
                                     fontSize = 12.sp,
                                 )
                             }
+                            Switch(
+                                checked = active,
+                                onCheckedChange = { checked -> onToggleProfile(prof.id, checked) },
+                            )
                         }
 
                         if (prof.totalBytes > 0) {
@@ -143,12 +185,6 @@ fun ProfilesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (!active) {
-                                BePrimaryButton(
-                                    text = "启用",
-                                    onClick = { onActivateProfile(prof.id) },
-                                )
-                            }
                             if (prof.sourceType == "subscription") {
                                 BeSecondaryButton(
                                     text = "刷新",

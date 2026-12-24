@@ -21,7 +21,7 @@ struct ProxiesView: View {
                         .controlSize(.large)
                         .disabled(!appState.connected)
                 }
-            } else if appState.status.activeProfile == nil {
+            } else if !appState.status.hasActiveProfile {
                 WorkspaceEmptyState(title: "暂无节点", symbol: "point.3.connected.trianglepath.dotted") {
                     GlassCluster(spacing: 10) {
                         Button("导入订阅链接") { addProfile(.subscription) }
@@ -92,17 +92,18 @@ struct ProxiesView: View {
                         for group in visibleGroups {
                             await appState.testGroupLatency(group: group.name)
                         }
+                        appState.showToast("已完成 \(visibleGroups.count) 个策略组测速")
                     }
                 } label: {
                     Label(testingAll ? "测速中…" : "全部测速", systemImage: "timer")
                 }
                 .secondaryGlassButton()
-                .disabled(!appState.status.running || appState.status.activeProfile == nil || visibleGroups.isEmpty
+                .disabled(!appState.status.running || !appState.status.hasActiveProfile || visibleGroups.isEmpty
                           || testingAll || appState.testingLatencyGroup != nil)
                 .fixedSize()
             } else {
                 Button {
-                    Task { await appState.refreshSmartStatus() }
+                    Task { await appState.refreshSmartStatus(userInitiated: true) }
                 } label: {
                     Label("刷新评分", systemImage: "arrow.clockwise")
                 }

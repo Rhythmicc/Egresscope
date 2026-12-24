@@ -124,9 +124,10 @@ func startDaemon(dataDir, coreDir string, ipcPort int, isExtension bool) string 
 	mgr := core.NewManager(store, coreDir, -1, -1)
 	mgr.SetAndroidMode(true)
 	engine := mihomoengine.New(mihomoengine.Options{
-		AndroidMode: true,
-		SmartEngine: mgr.SmartEngine(),
-		AppendLog:   mgr.AppendLog,
+		AndroidMode:   true,
+		SmartEngine:   mgr.SmartEngine(),
+		ICMPForwarder: mgr.TailscaleService(),
+		AppendLog:     mgr.AppendLog,
 	})
 	mgr.SetEmbeddedEngine(engine)
 
@@ -197,7 +198,7 @@ func startDaemon(dataDir, coreDir string, ipcPort int, isExtension bool) string 
 	// In Main App standby mode, keep core dormant so users can import subscriptions and edit rules
 	// without allocating proxy/TUN resources.
 	if isExtension {
-		if initState.ActiveProfileID != "" || initState.Settings.Tailscale.Enabled {
+		if len(initState.EffectiveActiveProfileIDs()) > 0 || initState.Settings.Tailscale.Enabled {
 			startCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			if err := mgr.Start(startCtx); err != nil {

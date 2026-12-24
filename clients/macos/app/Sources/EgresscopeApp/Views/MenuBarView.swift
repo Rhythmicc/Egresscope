@@ -54,8 +54,8 @@ struct MenuBarView: View {
                     Text("Egresscope")
                         .font(.system(size: 16, weight: .bold, design: .rounded))
                         .foregroundStyle(EgressTheme.primaryText)
-                    if let profile = appState.status.activeProfile {
-                        Text(profile.name)
+                    if appState.status.hasActiveProfile {
+                        Text(appState.status.activeProfileSummaryTitle)
                             .font(.caption2)
                             .foregroundStyle(EgressTheme.secondaryText)
                             .lineLimit(1)

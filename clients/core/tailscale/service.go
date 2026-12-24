@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -48,10 +49,12 @@ type Service struct {
 	runCancel        context.CancelFunc
 	sig              string
 	lastUpstreamPort int
+	tunActive        bool
 	acceptRoutes     bool
 	loginRequested   bool
 	status           RuntimeStatus
 	peerRoutes       []string
+	extraPrefixes    []netip.Prefix
 	magicDNSSuffix   string
 }
 
@@ -211,7 +214,7 @@ func (s *Service) lookupPeerAddrs(name string) ([]netip.Addr, bool) {
 	return nil, false
 }
 
-func buildRestartSig(tsCfg config.TailscaleConfig, hostname, upstream string, upstreamPort int) string {
+func buildRestartSig(tsCfg config.TailscaleConfig, hostname, upstream string, upstreamPort int, bindBypass bool) string {
 	b, _ := json.Marshal(struct {
 		H string `json:"h"`
 		K string `json:"k"`
@@ -219,6 +222,7 @@ func buildRestartSig(tsCfg config.TailscaleConfig, hostname, upstream string, up
 		E bool   `json:"e"`
 		U string `json:"u"`
 		P int    `json:"p"`
+		B bool   `json:"b,omitempty"`
 	}{
 		H: hostname,
 		K: tsCfg.AuthKey,
@@ -226,8 +230,115 @@ func buildRestartSig(tsCfg config.TailscaleConfig, hostname, upstream string, up
 		E: tsCfg.Ephemeral,
 		U: upstream,
 		P: upstreamPort,
+		B: bindBypass,
 	})
 	return string(b)
+}
+
+var (
+	tailscaleCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleULAPrefix   = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+)
+
+// SetTUNActive records whether Mihomo TUN is currently active so macOS direct-mode tsnet
+// can rebind its UDP sockets to the physical default interface when TUN transitions.
+func (s *Service) SetTUNActive(active bool) {
+	s.mu.Lock()
+	s.tunActive = active
+	s.mu.Unlock()
+}
+
+// ShouldHandleICMP reports whether dst belongs to the joined Tailscale mesh (100.64.0.0/10,
+// fd7a:115c:a1e0::/48, accepted peer subnet routes, or configured extra CIDR routes) and
+// built-in Tailscale is running.
+func (s *Service) ShouldHandleICMP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	ip := addr.Unmap()
+	if ip.IsLoopback() {
+		return false
+	}
+
+	s.mu.RLock()
+	lc := s.lc
+	peerRoutes := s.peerRoutes
+	extraPrefixes := s.extraPrefixes
+	s.mu.RUnlock()
+
+	if lc == nil {
+		return false
+	}
+	if tailscaleCGNATPrefix.Contains(ip) || tailscaleULAPrefix.Contains(ip) {
+		return true
+	}
+	for _, raw := range peerRoutes {
+		if pfx, err := netip.ParsePrefix(strings.TrimSpace(raw)); err == nil && pfx.Contains(ip) {
+			return true
+		}
+	}
+	for _, pfx := range extraPrefixes {
+		if pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// PingICMP sends a real WireGuard/DERP ICMP Echo Request via tsnet LocalClient.Ping(PingICMP).
+// Returns nil error ONLY when the target genuinely replies (never fabricates fake replies).
+func (s *Service) PingICMP(ctx context.Context, addr netip.Addr) (time.Duration, error) {
+	if !addr.IsValid() {
+		return 0, errors.New("invalid IP address")
+	}
+	ip := addr.Unmap()
+
+	s.mu.RLock()
+	lc := s.lc
+	self := s.status.Self
+	s.mu.RUnlock()
+
+	if lc == nil {
+		return 0, errors.New("tailscale is not running")
+	}
+	if self != nil {
+		for _, raw := range self.Addrs {
+			if selfIP, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && selfIP.Unmap() == ip {
+				return 0, nil
+			}
+		}
+	}
+
+	res, err := lc.Ping(ctx, ip, tailcfg.PingICMP)
+	if err != nil {
+		return 0, err
+	}
+	if res == nil {
+		return 0, errors.New("empty ping response")
+	}
+	if strings.TrimSpace(res.Err) != "" {
+		return 0, errors.New(res.Err)
+	}
+	return time.Duration(res.LatencySeconds * float64(time.Second)), nil
+}
+
+func parseRoutePrefixes(entries []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if pfx, err := netip.ParsePrefix(trimmed); err == nil {
+			out = append(out, pfx.Masked())
+			continue
+		}
+		if ip, err := netip.ParseAddr(trimmed); err == nil {
+			ip = ip.Unmap()
+			out = append(out, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	return out
 }
 
 // Reconcile brings the in-process tsnet.Server in line with persisted settings and active profile.
@@ -258,13 +369,19 @@ func (s *Service) reconcileLocked(ctx context.Context, st config.AppState, activ
 		return
 	}
 
-	sig := buildRestartSig(tsCfg, hostname, upstream, upstreamPort)
+	s.mu.RLock()
+	tunActive := s.tunActive
+	s.mu.RUnlock()
+	bindBypass := tunActive && upstream == "DIRECT" && runtime.GOOS == "darwin"
+	sig := buildRestartSig(tsCfg, hostname, upstream, upstreamPort, bindBypass)
 
+	extraPrefixes := parseRoutePrefixes(tsCfg.ExtraRoutes)
 	s.mu.Lock()
 	alreadyRunning := s.tsServer != nil && s.lc != nil && s.sig == sig
 	lc := s.lc
 	s.acceptRoutes = tsCfg.AcceptRoutes
 	s.lastUpstreamPort = upstreamPort
+	s.extraPrefixes = extraPrefixes
 	s.mu.Unlock()
 
 	if alreadyRunning {
@@ -312,7 +429,10 @@ func (s *Service) reconcileLocked(ctx context.Context, st config.AppState, activ
 		}
 		s.logFn("tailscale", "info", fmt.Sprintf("starting tsnet via upstream %s (%s)", upstream, proxyAddr))
 	} else {
-		s.logFn("tailscale", "info", "starting tsnet directly (DIRECT)")
+		srv.SystemDialer = dialDirectBypassTUN
+		srv.SystemPacketListener = listenPacketDirectBypassTUN
+		srv.LookupHook = lookupDirectBypassTUN
+		s.logFn("tailscale", "info", fmt.Sprintf("starting tsnet directly (DIRECT, tunBypass=%v)", bindBypass))
 	}
 
 	if err := srv.Start(); err != nil {

@@ -11,6 +11,7 @@ final class IOSAppState: ObservableObject {
     @Published var smartStatus: SmartStatus = .empty
     @Published var profiles: [Profile] = []
     @Published var activeProfileID: String = ""
+    @Published var activeProfileIds: [String] = []
     @Published var rulesWorkspace: RulesWorkspace = .empty
     @Published var logs: [LogEntry] = []
 
@@ -44,11 +45,33 @@ final class IOSAppState: ObservableObject {
     }
 
     var hasActiveProfile: Bool {
-        !activeProfileID.isEmpty || !profiles.isEmpty
+        !activeProfileIds.isEmpty || !activeProfileID.isEmpty || !profiles.isEmpty
+    }
+
+    func isProfileActive(_ id: String) -> Bool {
+        if !activeProfileIds.isEmpty {
+            return activeProfileIds.contains(id)
+        }
+        return !activeProfileID.isEmpty && activeProfileID == id
+    }
+
+    var activeProfiles: [Profile] {
+        let ids = activeProfileIds.isEmpty ? (activeProfileID.isEmpty ? [] : [activeProfileID]) : activeProfileIds
+        let byId = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let resolved = ids.compactMap { byId[$0] }
+        return resolved.isEmpty ? status.effectiveActiveProfiles : resolved
     }
 
     var activeProfile: Profile? {
-        profiles.first(where: { $0.id == activeProfileID }) ?? profiles.first
+        activeProfiles.first ?? profiles.first
+    }
+
+    var activeProfileSummaryTitle: String {
+        let list = activeProfiles
+        if list.isEmpty { return "尚未导入订阅" }
+        if list.count == 1 { return list[0].name }
+        let total = list.reduce(0) { $0 + $1.nodeCount }
+        return "混合池 · \(list.count) 个订阅 · \(total) 节点"
     }
 
     var primaryEgressName: String {
@@ -223,7 +246,10 @@ final class IOSAppState: ObservableObject {
 
     func refreshStatus() async {
         do {
-            status = try await client.getStatus()
+            let next = try await client.getStatus()
+            status = next
+            activeProfileIds = next.activeProfileIds
+            activeProfileID = next.activeProfileIds.first ?? ""
         } catch {
             // Silently ignore transient reconnect frames during tunnel handoff.
         }
@@ -250,6 +276,7 @@ final class IOSAppState: ObservableObject {
             let resp = try await client.getProfiles()
             profiles = resp.profiles
             activeProfileID = resp.activeProfileId
+            activeProfileIds = resp.activeProfileIds
         } catch {
             bannerError = error.localizedDescription
         }
@@ -350,9 +377,29 @@ final class IOSAppState: ObservableObject {
 
     func activateProfile(id: String) async {
         do {
-            status = try await client.activateProfile(id: id)
+            let next = try await client.activateProfile(id: id)
+            status = next
+            activeProfileIds = next.activeProfileIds
+            activeProfileID = next.activeProfileIds.first ?? ""
             await refreshAll()
             bannerNotice = "已切换订阅"
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func toggleProfile(id: String, enabled: Bool) async {
+        do {
+            let next = try await client.toggleProfile(id: id, enabled: enabled)
+            status = next
+            activeProfileIds = next.activeProfileIds
+            activeProfileID = next.activeProfileIds.first ?? ""
+            await refreshAll()
+            if enabled {
+                bannerNotice = next.activeProfileIds.count >= 2 ? "已加入混合节点池（共 \(next.activeProfileIds.count) 个订阅）" : "已启用订阅"
+            } else {
+                bannerNotice = "已移出节点池"
+            }
         } catch {
             bannerError = error.localizedDescription
         }
@@ -363,6 +410,7 @@ final class IOSAppState: ObservableObject {
             let resp = try await client.deleteProfile(id: id)
             profiles = resp.profiles
             activeProfileID = resp.activeProfileId
+            activeProfileIds = resp.activeProfileIds
             bannerNotice = "已删除订阅"
         } catch {
             bannerError = error.localizedDescription

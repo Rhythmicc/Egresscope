@@ -27,6 +27,7 @@ type Options struct {
 	AndroidMode   bool
 	SocketProtect func(fd int) bool
 	SmartEngine   *smart.Engine
+	ICMPForwarder ICMPForwarder
 	AppendLog     func(source, level, msg string)
 }
 
@@ -37,6 +38,8 @@ type Engine struct {
 	androidMode bool
 	protectFn   func(fd int) bool
 	smart       *smart.Engine
+	icmpFwd     ICMPForwarder
+	managedTUN  *managedTUN
 	smartGroups []*SmartGroup
 	appendFn    func(source, level, msg string)
 	logStop     chan struct{}
@@ -49,8 +52,70 @@ func New(opts Options) *Engine {
 		androidMode: opts.AndroidMode,
 		protectFn:   opts.SocketProtect,
 		smart:       opts.SmartEngine,
+		icmpFwd:     opts.ICMPForwarder,
 		appendFn:    opts.AppendLog,
 	}
+}
+
+// SetICMPForwarder updates the Tailscale ICMP forwarder used by the managed TUN listener.
+func (e *Engine) SetICMPForwarder(fwd ICMPForwarder) {
+	e.tunMu.Lock()
+	e.icmpFwd = fwd
+	e.tunMu.Unlock()
+}
+
+// TUNActive reports whether the embedded managed TUN interface is actually open and running.
+func (e *Engine) TUNActive() bool {
+	e.tunMu.Lock()
+	defer e.tunMu.Unlock()
+	return e.managedTUN != nil
+}
+
+// TUNDeviceName returns the live OS TUN device name (e.g. "utun5") when active.
+func (e *Engine) TUNDeviceName() string {
+	e.tunMu.Lock()
+	defer e.tunMu.Unlock()
+	if e.managedTUN == nil {
+		return ""
+	}
+	return e.managedTUN.DeviceName()
+}
+
+func (e *Engine) reconcileManagedTUN(tunConf LC.Tun) error {
+	tunConf.Sort()
+	e.tunMu.Lock()
+	defer e.tunMu.Unlock()
+
+	if !tunConf.Enable {
+		if e.managedTUN != nil {
+			_ = e.managedTUN.Close()
+			e.managedTUN = nil
+		}
+		listener.LastTunConf = LC.Tun{Enable: false}
+		return nil
+	}
+
+	if e.managedTUN != nil && e.managedTUN.conf.Equal(tunConf) {
+		e.managedTUN.OnReload()
+		listener.LastTunConf = tunConf
+		return nil
+	}
+
+	if e.managedTUN != nil {
+		_ = e.managedTUN.Close()
+		e.managedTUN = nil
+	}
+
+	lister, err := newManagedTUN(tunConf, tunnel.Tunnel, e.icmpFwd)
+	if err != nil {
+		listener.LastTunConf = LC.Tun{Enable: false}
+		mlog.Errorln("Start TUN listening error: %s", err.Error())
+		return fmt.Errorf("start TUN listener: %w", err)
+	}
+	e.managedTUN = lister
+	listener.LastTunConf = lister.conf
+	mlog.Infoln("[TUN] Tun adapter listening at: %s", lister.Address())
+	return nil
 }
 
 func (e *Engine) installSocketHook() {
@@ -95,17 +160,22 @@ func (e *Engine) StartWithInfo(coreDir, cfgPath, dataDir string) (string, int, e
 	groups := wrapSmartGroupsCollect(cfg, e.smart)
 	e.smartGroups = groups
 	wrapped := len(groups)
-	hub.ApplyConfig(cfg)
 
-	if e.androidMode && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
-		return "", wrapped, fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
-	}
-
+	// Start logs before ApplyConfig/TUN so any TUN startup diagnostics are captured.
 	if e.logStop == nil && e.appendFn != nil {
 		stopCh := make(chan struct{})
 		e.logStop = stopCh
 		go e.pumpLogs(stopCh)
 	}
+
+	desiredTUN := cfg.General.Tun
+	cfg.General.Tun = LC.Tun{Enable: false}
+	hub.ApplyConfig(cfg)
+
+	if err := e.reconcileManagedTUN(desiredTUN); err != nil {
+		return "", wrapped, err
+	}
+
 	if wrapped > 0 && e.appendFn != nil {
 		e.appendFn("smart", "info", fmt.Sprintf("activated %d Egresscope SmartGroups (algorithm=%s)", wrapped, e.smart.Snapshot().Algorithm))
 	}
@@ -133,13 +203,12 @@ func (e *Engine) ReloadBytes(raw []byte, cfgPath string) (string, int, error) {
 	}
 
 	if e.androidMode {
-		// Preserve the exact live TUN config when reloading with the same Android VpnService fd
-		// so listener.ReCreateTun sees tunConf.Equal(LastTunConf)==true and invokes OnReload()
-		// instead of closing and trying to reopen the already-owned file descriptor (EBADF).
+		// Preserve the exact live TUN config when reloading with the same Android VpnService / iOS PacketTunnel fd
+		// so reconcileManagedTUN invokes OnReload() instead of closing and reopening the already-owned fd (EBADF).
 		e.tunMu.Lock()
-		liveTun := listener.GetTunConf()
-		if liveTun.Enable && liveTun.FileDescriptor > 0 && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor == liveTun.FileDescriptor {
-			cfg.General.Tun = liveTun
+		if e.managedTUN != nil && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 &&
+			cfg.General.Tun.FileDescriptor == e.managedTUN.conf.FileDescriptor {
+			cfg.General.Tun = e.managedTUN.conf
 		}
 		e.tunMu.Unlock()
 	}
@@ -150,10 +219,12 @@ func (e *Engine) ReloadBytes(raw []byte, cfgPath string) (string, int, error) {
 	if cfgPath != "" {
 		constant.SetConfig(cfgPath)
 	}
+	desiredTUN := cfg.General.Tun
+	cfg.General.Tun = LC.Tun{Enable: false}
 	hub.ApplyConfig(cfg)
 
-	if e.androidMode && cfg.General.Tun.Enable && cfg.General.Tun.FileDescriptor > 0 && !listener.GetTunConf().Enable {
-		return "", wrapped, fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", cfg.General.Tun.FileDescriptor, cfg.General.Tun.Stack)
+	if err := e.reconcileManagedTUN(desiredTUN); err != nil {
+		return "", wrapped, err
 	}
 	if wrapped > 0 && e.appendFn != nil {
 		e.appendFn("smart", "info", fmt.Sprintf("reloaded %d Egresscope SmartGroups", wrapped))
@@ -161,15 +232,11 @@ func (e *Engine) ReloadBytes(raw []byte, cfgPath string) (string, int, error) {
 	return strings.TrimSpace(cfg.Controller.Secret), wrapped, nil
 }
 
-// UpdateTUN attaches or detaches Mihomo's Android TUN listener directly without triggering a full
+// UpdateTUN attaches or detaches Mihomo's Android/iOS TUN listener directly without triggering a full
 // hub.ApplyConfig reload (which would synchronously block on HTTP rule-provider initialization).
 func (e *Engine) UpdateTUN(enabled bool, fd int, stack string) error {
-	e.tunMu.Lock()
-	defer e.tunMu.Unlock()
-
 	if !enabled || fd <= 0 {
-		listener.ReCreateTun(LC.Tun{Enable: false}, tunnel.Tunnel)
-		return nil
+		return e.reconcileManagedTUN(LC.Tun{Enable: false})
 	}
 
 	stackVal := constant.TunGvisor
@@ -197,11 +264,7 @@ func (e *Engine) UpdateTUN(enabled bool, fd int, stack string) error {
 		ProcessorsPerChannel: 1,
 		FileDescriptor:       fd,
 	}
-	listener.ReCreateTun(tunConf, tunnel.Tunnel)
-	if !listener.GetTunConf().Enable {
-		return fmt.Errorf("mihomo TUN listener failed to start on fd %d (stack=%s)", fd, stackVal)
-	}
-	return nil
+	return e.reconcileManagedTUN(tunConf)
 }
 
 // SyncSmartHealth refreshes live Mihomo proxy alive/delay status into the Smart Engine for all wrapped groups.
@@ -219,6 +282,7 @@ func (e *Engine) Stop() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	_ = e.reconcileManagedTUN(LC.Tun{Enable: false})
 	if e.logStop != nil {
 		close(e.logStop)
 		e.logStop = nil

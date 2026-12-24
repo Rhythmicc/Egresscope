@@ -56,6 +56,12 @@ struct SettingsView: View {
                 Spacer(minLength: 10)
 
                 GlassCluster(spacing: 8) {
+                    if appState.serviceNeedsUpgrade {
+                        Button("升级服务") {
+                            Task { await appState.installServiceMode(enableTUNAfterward: appState.status.settings.tunEnabled) }
+                        }
+                        .primaryGlassButton()
+                    }
                     if appState.status.privileged || appState.status.serviceInstalled {
                         Button("卸载服务") {
                             Task { await appState.uninstallServiceMode() }
@@ -128,11 +134,26 @@ struct SettingsView: View {
                 }
 
                 settingRow("网卡状态") {
+                    let tunLabel: String = {
+                        if appState.status.tunInterfaceActive {
+                            return appState.status.tunDevice.isEmpty ? "utun 活跃" : "\(appState.status.tunDevice) 活跃"
+                        }
+                        return appState.status.settings.tunEnabled && appState.status.running ? "启动失败" : "未激活"
+                    }()
                     StatusPill(
-                        label: appState.status.tunInterfaceActive ? "utun 活跃" : "未激活",
+                        label: tunLabel,
                         symbol: appState.status.tunInterfaceActive ? "checkmark.shield.fill" : "shield.slash",
-                        tone: appState.status.tunInterfaceActive ? .green : EgressTheme.secondaryText
+                        tone: appState.status.tunInterfaceActive ? .green : (appState.status.settings.tunEnabled && appState.status.running ? .red : EgressTheme.secondaryText)
                     )
+                }
+
+                if appState.status.externalTailscaleDetected && !appState.status.settings.tailscale.enabled {
+                    settingRow("Tailscale 共存") {
+                        Text("已检测到系统官方 Tailscale（\(appState.status.externalTailscaleIface)），TUN 已自动放行 100.64.0.0/10")
+                            .font(.caption)
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
             }
         }
@@ -248,7 +269,7 @@ struct SettingsView: View {
                             .foregroundStyle(EgressTheme.secondaryText)
                         if geoip.available, !geoip.path.isEmpty {
                             Button {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: geoip.path)])
+                                revealInFinder(path: geoip.path)
                             } label: {
                                 Image(systemName: "folder")
                             }
@@ -306,6 +327,7 @@ struct SettingsView: View {
     }
 
     private func openGeoIPPicker() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -321,6 +343,14 @@ struct SettingsView: View {
         }
     }
 
+    private func revealInFinder(path: String) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            appState.errorBanner = "文件或目录不存在：\(path)"
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
     private var runtimeInfoCard: some View {
         WorkspaceCard(inset: 20, radius: 20) {
             VStack(alignment: .leading, spacing: 12) {
@@ -334,7 +364,7 @@ struct SettingsView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: appState.dataDir)])
+                            revealInFinder(path: appState.dataDir)
                         } label: {
                             Image(systemName: "folder")
                         }
@@ -399,17 +429,17 @@ struct SettingsView: View {
 
     private func commitDraftSettings() async {
         guard synced else { return }
-        var next = appState.status.settings
-        if let port = Int(draftPort.trimmingCharacters(in: .whitespaces)), (1...65535).contains(port) {
-            next.mixedPort = port
+        do {
+            let validated = try SettingsValidator.validate(portText: draftPort, controllerText: draftController)
+            var next = appState.status.settings
+            next.mixedPort = validated.mixedPort
+            next.allowLan = draftAllowLan
+            next.logLevel = draftLogLevel
+            next.tunStack = draftTunStack
+            next.controllerAddr = validated.controllerAddr
+            await appState.applySettings(next, toastMessage: "内核设置已保存并生效")
+        } catch {
+            appState.errorBanner = error.localizedDescription
         }
-        next.allowLan = draftAllowLan
-        next.logLevel = draftLogLevel
-        next.tunStack = draftTunStack
-        let ctrl = draftController.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ctrl.isEmpty {
-            next.controllerAddr = ctrl
-        }
-        await appState.applySettings(next)
     }
 }

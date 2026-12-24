@@ -20,7 +20,7 @@ struct SmartRoutingView: View {
                         symbol: "cpu"
                     ) {
                         Button("刷新状态") {
-                            Task { await appState.refreshSmartStatus() }
+                            Task { await appState.refreshSmartStatus(userInitiated: true) }
                         }
                         .secondaryGlassButton()
                     }

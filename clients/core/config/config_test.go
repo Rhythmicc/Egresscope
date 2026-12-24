@@ -1061,3 +1061,158 @@ func TestAndroidTUNFileDescriptorAndNonSystemDNS(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderExternalTailscaleCoexistence(t *testing.T) {
+	subYAML := `proxies:
+  - name: "🇺🇸 US-01"
+    type: ss
+    server: 198.51.100.10
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+`
+	settings := DefaultSettings()
+	settings.TUNEnabled = true
+	settings.Tailscale.Enabled = false
+
+	rendered, err := RenderMihomoConfigWithOptions([]byte(subYAML), nil, settings, "sec", TailscaleRenderOpts{
+		ExternalTailscaleCoexist: true,
+	})
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigWithOptions failed: %v", err)
+	}
+
+	var parsed struct {
+		Tun   map[string]any `yaml:"tun"`
+		DNS   map[string]any `yaml:"dns"`
+		Rules []string       `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(rendered, &parsed); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	excludes := toStringSlice(parsed.Tun["route-exclude-address"])
+	if !slices.Contains(excludes, "100.64.0.0/10") || !slices.Contains(excludes, "100.100.100.100/32") {
+		t.Fatalf("expected Tailscale CIDRs in route-exclude-address, got %v", excludes)
+	}
+	if len(parsed.Rules) < 3 ||
+		parsed.Rules[0] != "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve" ||
+		parsed.Rules[2] != "IP-CIDR,100.100.100.100/32,DIRECT,no-resolve" {
+		t.Fatalf("expected leading coexistence DIRECT rules, got %v", parsed.Rules[:min(4, len(parsed.Rules))])
+	}
+
+	// When built-in Tailscale IS enabled, route-exclude-address must NOT exclude 100.64.0.0/10.
+	settings.Tailscale.Enabled = true
+	renderedBuiltIn, err := RenderMihomoConfigWithOptions([]byte(subYAML), nil, settings, "sec", TailscaleRenderOpts{
+		BridgePort:               12345,
+		DNSPort:                  12346,
+		ExternalTailscaleCoexist: true,
+	})
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigWithOptions built-in failed: %v", err)
+	}
+	var parsedBuiltIn struct {
+		Tun map[string]any `yaml:"tun"`
+	}
+	if err := yaml.Unmarshal(renderedBuiltIn, &parsedBuiltIn); err != nil {
+		t.Fatal(err)
+	}
+	if len(toStringSlice(parsedBuiltIn.Tun["route-exclude-address"])) != 0 {
+		t.Fatalf("built-in Tailscale must not exclude 100.64.0.0/10, got %v", parsedBuiltIn.Tun["route-exclude-address"])
+	}
+}
+
+func TestMultiProfileMergeAndLegacyMigration(t *testing.T) {
+	subA := []byte(`proxies:
+  - {name: "🇺🇸 Los Angeles 01", type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: p1}
+  - {name: "🇭🇰 Hong Kong 01", type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: p1}
+`)
+	subB := []byte(`proxies:
+  - {name: "🇺🇸 Los Angeles 01", type: ss, server: 198.51.100.3, port: 443, cipher: aes-128-gcm, password: p2}
+  - {name: "🇯🇵 Tokyo 01", type: ss, server: 198.51.100.4, port: 443, cipher: aes-128-gcm, password: p2}
+`)
+
+	// Single profile preserves original names verbatim.
+	singleNodes, err := ExtractMergedProxyNodes([]NamedProfileYAML{
+		{Profile: Profile{ID: "aaa111", Name: "Alpha"}, RawYAML: subA},
+	})
+	if err != nil {
+		t.Fatalf("single ExtractMergedProxyNodes failed: %v", err)
+	}
+	if len(singleNodes) != 2 || singleNodes[0]["name"] != "🇺🇸 Los Angeles 01" {
+		t.Fatalf("expected verbatim single profile node names, got %+v", singleNodes)
+	}
+
+	// Two profiles get flag-preserving [Provider] prefixes and region grouping.
+	entries := []NamedProfileYAML{
+		{Profile: Profile{ID: "aaa111", Name: "Alpha"}, RawYAML: subA},
+		{Profile: Profile{ID: "bbb222", Name: "Beta"}, RawYAML: subB},
+	}
+	mergedYAML, err := RenderMihomoConfigForProfiles(entries, DefaultSettings(), RulesConfig{}, "sec", TailscaleRenderOpts{})
+	if err != nil {
+		t.Fatalf("RenderMihomoConfigForProfiles failed: %v", err)
+	}
+	var parsed struct {
+		Proxies     []map[string]any `yaml:"proxies"`
+		ProxyGroups []map[string]any `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(mergedYAML, &parsed); err != nil {
+		t.Fatalf("unmarshal merged YAML failed: %v", err)
+	}
+	if len(parsed.Proxies) != 4 {
+		t.Fatalf("expected 4 merged proxies, got %d", len(parsed.Proxies))
+	}
+	names := make([]string, 0, 4)
+	for _, p := range parsed.Proxies {
+		names = append(names, stringField(p["name"]))
+	}
+	for _, want := range []string{
+		"🇺🇸 [Alpha] Los Angeles 01",
+		"🇭🇰 [Alpha] Hong Kong 01",
+		"🇺🇸 [Beta] Los Angeles 01",
+		"🇯🇵 [Beta] Tokyo 01",
+	} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("expected %q in merged proxies %v", want, names)
+		}
+	}
+
+	// Duplicate display names are disambiguated with ID prefix, and cross-profile collisions get #2.
+	dupNodes, err := ExtractMergedProxyNodes([]NamedProfileYAML{
+		{Profile: Profile{ID: "111aaa", Name: "Same"}, RawYAML: []byte("proxies:\n  - {name: '🇺🇸 US', type: ss, server: 1.1.1.1, port: 443}\n")},
+		{Profile: Profile{ID: "222bbb", Name: "Same"}, RawYAML: []byte("proxies:\n  - {name: '🇺🇸 US', type: ss, server: 2.2.2.1, port: 443}\n")},
+		{Profile: Profile{ID: "111aaa", Name: "Same"}, RawYAML: []byte("proxies:\n  - {name: '🇺🇸 US', type: ss, server: 3.3.3.1, port: 443}\n")},
+	})
+	if err != nil {
+		t.Fatalf("dup ExtractMergedProxyNodes failed: %v", err)
+	}
+	if len(dupNodes) != 3 {
+		t.Fatalf("expected 3 dup nodes, got %d: %+v", len(dupNodes), dupNodes)
+	}
+	dupNames := []string{stringField(dupNodes[0]["name"]), stringField(dupNodes[1]["name"]), stringField(dupNodes[2]["name"])}
+	if !slices.Contains(dupNames, "🇺🇸 [Same·111aaa] US") ||
+		!slices.Contains(dupNames, "🇺🇸 [Same·111aaa] US #2") ||
+		!slices.Contains(dupNames, "🇺🇸 [Same·222bbb] US") {
+		t.Fatalf("unexpected disambiguated names: %v", dupNames)
+	}
+
+	// Legacy state.json migration: activeProfileId -> activeProfileIds.
+	dir := t.TempDir()
+	legacyJSON := `{
+  "activeProfileId": "p1",
+  "profiles": [
+    {"id": "p1", "name": "One", "rawFile": "p1.yaml"},
+    {"id": "p2", "name": "Two", "rawFile": "p2.yaml"}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore legacy failed: %v", err)
+	}
+	st := store.GetState()
+	if !slices.Equal(st.EffectiveActiveProfileIDs(), []string{"p1"}) || st.ActiveProfileID != "p1" {
+		t.Fatalf("expected legacy migration to [p1], got ids=%v id=%s", st.EffectiveActiveProfileIDs(), st.ActiveProfileID)
+	}
+}

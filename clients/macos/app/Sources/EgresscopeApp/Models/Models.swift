@@ -487,15 +487,20 @@ struct Profile: Codable, Identifiable, Equatable {
 
 struct ProfilesResponse: Codable {
     let activeProfileId: String
+    let activeProfileIds: [String]
     let profiles: [Profile]
 
     enum CodingKeys: String, CodingKey {
-        case activeProfileId, profiles
+        case activeProfileId, activeProfileIds, profiles
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        activeProfileId = try c.decodeIfPresent(String.self, forKey: .activeProfileId) ?? ""
+        let legacyId = try c.decodeIfPresent(String.self, forKey: .activeProfileId) ?? ""
+        let decodedIds = try c.decodeIfPresent([String].self, forKey: .activeProfileIds) ?? []
+        let effectiveIds = decodedIds.isEmpty ? (legacyId.isEmpty ? [] : [legacyId]) : decodedIds
+        activeProfileIds = effectiveIds
+        activeProfileId = legacyId.isEmpty ? (effectiveIds.first ?? "") : legacyId
         profiles = try c.decodeIfPresent([Profile].self, forKey: .profiles) ?? []
     }
 }
@@ -635,12 +640,15 @@ struct DaemonStatus: Codable, Equatable {
     var privileged: Bool
     var serviceInstalled: Bool
     var serviceLoaded: Bool
+    var daemonVersion: String
     var daemonPid: Int
     var corePid: Int
     var coreVersion: String
     var lastError: String
     var settings: Settings
     var activeProfile: Profile?
+    var activeProfileIds: [String]
+    var activeProfiles: [Profile]
     var traffic: TrafficSample
     var trafficHistory: [TrafficSample]
     var memory: Int64
@@ -649,6 +657,9 @@ struct DaemonStatus: Codable, Equatable {
     var activeConnections: Int
     var sysproxyServices: [String]
     var tunInterfaceActive: Bool
+    var tunDevice: String
+    var externalTailscaleDetected: Bool
+    var externalTailscaleIface: String
     var geoip: GeoIPStatus
     var coreStartedAt: Date?
     var lanIp: String
@@ -658,9 +669,10 @@ struct DaemonStatus: Codable, Equatable {
     var services: ServiceProbesSnapshot?
 
     enum CodingKeys: String, CodingKey {
-        case running, mode, privileged, serviceInstalled, serviceLoaded, daemonPid, corePid
-        case coreVersion, coreStartedAt, lastError, settings, activeProfile, traffic, trafficHistory
-        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, geoip
+        case running, mode, privileged, serviceInstalled, serviceLoaded, daemonVersion, daemonPid, corePid
+        case coreVersion, coreStartedAt, lastError, settings, activeProfile, activeProfileIds, activeProfiles, traffic, trafficHistory
+        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunDevice
+        case externalTailscaleDetected, externalTailscaleIface, geoip
         case lanIp, tailscale, rulesSummary, egress, services
     }
 
@@ -670,12 +682,15 @@ struct DaemonStatus: Codable, Equatable {
         privileged: Bool,
         serviceInstalled: Bool,
         serviceLoaded: Bool,
+        daemonVersion: String = "",
         daemonPid: Int,
         corePid: Int,
         coreVersion: String,
         lastError: String,
         settings: Settings,
         activeProfile: Profile?,
+        activeProfileIds: [String]? = nil,
+        activeProfiles: [Profile]? = nil,
         traffic: TrafficSample,
         trafficHistory: [TrafficSample],
         memory: Int64,
@@ -684,6 +699,9 @@ struct DaemonStatus: Codable, Equatable {
         activeConnections: Int = 0,
         sysproxyServices: [String],
         tunInterfaceActive: Bool,
+        tunDevice: String = "",
+        externalTailscaleDetected: Bool = false,
+        externalTailscaleIface: String = "",
         geoip: GeoIPStatus = .empty,
         coreStartedAt: Date? = nil,
         lanIp: String = "",
@@ -697,12 +715,16 @@ struct DaemonStatus: Codable, Equatable {
         self.privileged = privileged
         self.serviceInstalled = serviceInstalled
         self.serviceLoaded = serviceLoaded
+        self.daemonVersion = daemonVersion
         self.daemonPid = daemonPid
         self.corePid = corePid
         self.coreVersion = coreVersion
         self.lastError = lastError
         self.settings = settings
         self.activeProfile = activeProfile
+        let resolvedActiveProfiles = activeProfiles ?? (activeProfile.map { [$0] } ?? [])
+        self.activeProfiles = resolvedActiveProfiles
+        self.activeProfileIds = activeProfileIds ?? resolvedActiveProfiles.map(\.id)
         self.traffic = traffic
         self.trafficHistory = trafficHistory
         self.memory = memory
@@ -711,6 +733,9 @@ struct DaemonStatus: Codable, Equatable {
         self.activeConnections = activeConnections
         self.sysproxyServices = sysproxyServices
         self.tunInterfaceActive = tunInterfaceActive
+        self.tunDevice = tunDevice
+        self.externalTailscaleDetected = externalTailscaleDetected
+        self.externalTailscaleIface = externalTailscaleIface
         self.geoip = geoip
         self.coreStartedAt = coreStartedAt
         self.lanIp = lanIp
@@ -727,6 +752,7 @@ struct DaemonStatus: Codable, Equatable {
         privileged = try c.decodeIfPresent(Bool.self, forKey: .privileged) ?? false
         serviceInstalled = try c.decodeIfPresent(Bool.self, forKey: .serviceInstalled) ?? false
         serviceLoaded = try c.decodeIfPresent(Bool.self, forKey: .serviceLoaded) ?? false
+        daemonVersion = try c.decodeIfPresent(String.self, forKey: .daemonVersion) ?? ""
         daemonPid = try c.decodeIfPresent(Int.self, forKey: .daemonPid) ?? 0
         corePid = try c.decodeIfPresent(Int.self, forKey: .corePid) ?? 0
         coreVersion = try c.decodeIfPresent(String.self, forKey: .coreVersion) ?? ""
@@ -734,6 +760,20 @@ struct DaemonStatus: Codable, Equatable {
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
         settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? .default
         activeProfile = try c.decodeIfPresent(Profile.self, forKey: .activeProfile)
+        let decodedProfiles = try c.decodeIfPresent([Profile].self, forKey: .activeProfiles) ?? []
+        let decodedIds = try c.decodeIfPresent([String].self, forKey: .activeProfileIds) ?? []
+        if !decodedProfiles.isEmpty {
+            activeProfiles = decodedProfiles
+        } else if let activeProfile {
+            activeProfiles = [activeProfile]
+        } else {
+            activeProfiles = []
+        }
+        if !decodedIds.isEmpty {
+            activeProfileIds = decodedIds
+        } else {
+            activeProfileIds = activeProfiles.map(\.id)
+        }
         traffic = try c.decodeIfPresent(TrafficSample.self, forKey: .traffic) ?? TrafficSample(up: 0, down: 0, timestamp: Date())
         trafficHistory = try c.decodeIfPresent([TrafficSample].self, forKey: .trafficHistory) ?? []
         memory = try c.decodeIfPresent(Int64.self, forKey: .memory) ?? 0
@@ -742,6 +782,9 @@ struct DaemonStatus: Codable, Equatable {
         activeConnections = try c.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
         sysproxyServices = try c.decodeIfPresent([String].self, forKey: .sysproxyServices) ?? []
         tunInterfaceActive = try c.decodeIfPresent(Bool.self, forKey: .tunInterfaceActive) ?? false
+        tunDevice = try c.decodeIfPresent(String.self, forKey: .tunDevice) ?? ""
+        externalTailscaleDetected = try c.decodeIfPresent(Bool.self, forKey: .externalTailscaleDetected) ?? false
+        externalTailscaleIface = try c.decodeIfPresent(String.self, forKey: .externalTailscaleIface) ?? ""
         geoip = try c.decodeIfPresent(GeoIPStatus.self, forKey: .geoip) ?? .empty
         lanIp = try c.decodeIfPresent(String.self, forKey: .lanIp) ?? ""
         tailscale = try c.decodeIfPresent(TailscaleRuntime.self, forKey: .tailscale) ?? .empty
@@ -771,6 +814,26 @@ struct DaemonStatus: Codable, Equatable {
         tunInterfaceActive: false,
         geoip: .empty
     )
+
+    var effectiveActiveProfiles: [Profile] {
+        if !activeProfiles.isEmpty { return activeProfiles }
+        return activeProfile.map { [$0] } ?? []
+    }
+
+    var hasActiveProfile: Bool {
+        !effectiveActiveProfiles.isEmpty || !activeProfileIds.isEmpty
+    }
+
+    var activeTotalNodeCount: Int {
+        effectiveActiveProfiles.reduce(0) { $0 + $1.nodeCount }
+    }
+
+    var activeProfileSummaryTitle: String {
+        let list = effectiveActiveProfiles
+        if list.isEmpty { return "未启用配置" }
+        if list.count == 1 { return list[0].name }
+        return "混合节点池 · \(list.count) 个订阅"
+    }
 }
 
 struct DelayHistoryPoint: Codable, Equatable {
