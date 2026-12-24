@@ -90,6 +90,21 @@ rules:
             self.assertEqual(before_ids, [r3["id"], r1["id"]])
             self.assertEqual(after_ids, [r2["id"]])
 
+    def test_default_rule_sets_matches_shared_catalog(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        docker_catalog = Path(__file__).resolve().parents[1] / "server" / "default-rule-sets.json"
+        docker_bytes = docker_catalog.read_bytes()
+        for other in (
+            repo_root / "shared" / "default-rule-sets.json",
+            repo_root / "clients" / "core" / "config" / "default_rule_sets.json",
+        ):
+            if other.exists():
+                self.assertEqual(
+                    docker_bytes,
+                    other.read_bytes(),
+                    f"default rule-sets catalog drifted between {docker_catalog} and {other}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
