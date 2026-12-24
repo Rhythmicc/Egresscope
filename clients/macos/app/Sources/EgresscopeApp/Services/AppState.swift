@@ -711,7 +711,6 @@ final class AppState: ObservableObject {
         next.systemProxy = enabled
         if enabled {
             next.proxyEnabled = true
-            next.tunEnabled = false
         }
         await applySettings(next)
     }
@@ -725,7 +724,6 @@ final class AppState: ObservableObject {
         next.tunEnabled = enabled
         if enabled {
             next.proxyEnabled = true
-            next.systemProxy = false
         }
         await applySettings(next)
     }

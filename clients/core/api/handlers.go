@@ -1029,16 +1029,6 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Keep TUN and desktop System Proxy mutually exclusive so Electron/CLI apps (e.g. Codex)
-	// do not silently route through macOS HTTP/SOCKS5 system proxy while TUN is active.
-	if h.deps.Sysproxy != nil && h.deps.Mode != "android" && h.deps.Mode != "ios-app" && h.deps.Mode != "ios-extension" {
-		if nextSettings.TUNEnabled && !prevState.Settings.TUNEnabled {
-			nextSettings.SystemProxy = false
-		} else if nextSettings.SystemProxy && !prevState.Settings.SystemProxy && nextSettings.TUNEnabled {
-			nextSettings.TUNEnabled = false
-		}
-	}
-
 	if (nextSettings.TUNEnabled && !prevState.Settings.TUNEnabled) ||
 		(nextSettings.SystemProxy && !prevState.Settings.SystemProxy) {
 		nextSettings.ProxyEnabled = true

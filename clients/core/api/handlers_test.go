@@ -1282,7 +1282,7 @@ func TestSmartRoutingEndpoints(t *testing.T) {
 	}
 }
 
-func TestTUNAndSystemProxyMutualExclusionAndStatusFields(t *testing.T) {
+func TestTUNAndSystemProxyIndependentAndCoexistent(t *testing.T) {
 	store, err := config.NewStore(t.TempDir(), -1, -1)
 	if err != nil {
 		t.Fatal(err)
@@ -1320,16 +1320,16 @@ func TestTUNAndSystemProxyMutualExclusionAndStatusFields(t *testing.T) {
 		t.Fatalf("expected SystemProxy enabled, code=%d enabled=%v", rec.Code, fs.enabled)
 	}
 
-	// 2. Enabling TUN automatically turns System Proxy OFF.
+	// 2. Enabling TUN while System Proxy is ON keeps BOTH enabled.
 	st = store.GetState().Settings
 	st.TUNEnabled = true
 	rec = putSettings(st)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 enabling TUN, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 enabling TUN alongside SystemProxy, got %d: %s", rec.Code, rec.Body.String())
 	}
 	cur := store.GetState().Settings
-	if !cur.TUNEnabled || cur.SystemProxy || fs.enabled {
-		t.Fatalf("expected TUN=true & SystemProxy=false (disabled), got settings=%+v sysproxy=%v", cur, fs.enabled)
+	if !cur.TUNEnabled || !cur.SystemProxy || !fs.enabled {
+		t.Fatalf("expected TUN=true & SystemProxy=true (coexistent), got settings=%+v sysproxy=%v", cur, fs.enabled)
 	}
 	var statusResp map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
@@ -1342,12 +1342,36 @@ func TestTUNAndSystemProxyMutualExclusionAndStatusFields(t *testing.T) {
 		t.Fatalf("expected tunDevice in /api/v1/status, got %v", statusResp)
 	}
 
-	// 3. Enabling System Proxy while TUN is ON automatically turns TUN OFF.
+	// 3. Disabling System Proxy while TUN is ON turns off only System Proxy.
+	st = store.GetState().Settings
+	st.SystemProxy = false
+	rec = putSettings(st)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling SystemProxy while TUN ON, got %d: %s", rec.Code, rec.Body.String())
+	}
+	cur = store.GetState().Settings
+	if !cur.TUNEnabled || cur.SystemProxy || fs.enabled {
+		t.Fatalf("expected TUN=true & SystemProxy=false, got settings=%+v sysproxy=%v", cur, fs.enabled)
+	}
+
+	// 4. Re-enabling System Proxy while TUN is ON keeps BOTH enabled again.
 	st = store.GetState().Settings
 	st.SystemProxy = true
 	rec = putSettings(st)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 switching back to SystemProxy, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 re-enabling SystemProxy alongside TUN, got %d: %s", rec.Code, rec.Body.String())
+	}
+	cur = store.GetState().Settings
+	if !cur.TUNEnabled || !cur.SystemProxy || !fs.enabled {
+		t.Fatalf("expected TUN=true & SystemProxy=true, got settings=%+v sysproxy=%v", cur, fs.enabled)
+	}
+
+	// 5. Disabling TUN while System Proxy is ON turns off only TUN.
+	st = store.GetState().Settings
+	st.TUNEnabled = false
+	rec = putSettings(st)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling TUN while SystemProxy ON, got %d: %s", rec.Code, rec.Body.String())
 	}
 	cur = store.GetState().Settings
 	if cur.TUNEnabled || !cur.SystemProxy || !fs.enabled {
