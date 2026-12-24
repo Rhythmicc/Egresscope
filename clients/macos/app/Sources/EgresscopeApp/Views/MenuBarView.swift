@@ -44,6 +44,10 @@ struct MenuBarView: View {
         .background(EgressTheme.canvas)
         .onAppear { appState.setMenuBarVisible(true) }
         .onDisappear { appState.setMenuBarVisible(false) }
+        .onReceive(NotificationCenter.default.publisher(for: AppDockPolicy.openMainWindowNotification)) { _ in
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     private var headerSection: some View {
@@ -215,7 +219,7 @@ struct MenuBarView: View {
     private var footerButtons: some View {
         GlassCluster(spacing: 8) {
             Button {
-                NSApp.setActivationPolicy(.regular)
+                AppDockPolicy.apply(AppDockPolicy.showInDock)
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             } label: {

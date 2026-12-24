@@ -1,6 +1,23 @@
 import AppKit
 import SwiftUI
 
+enum AppDockPolicy {
+    static let defaultsKey = "egresscope.showInDock"
+    static let openMainWindowNotification = Notification.Name("egresscope.openMainWindow")
+
+    static var showInDock: Bool {
+        UserDefaults.standard.bool(forKey: defaultsKey)
+    }
+
+    @MainActor
+    static func apply(_ show: Bool) {
+        let target: NSApplication.ActivationPolicy = show ? .regular : .accessory
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var onLaunch: (() -> Void)?
 
@@ -12,7 +29,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        AppDockPolicy.apply(AppDockPolicy.showInDock)
         onLaunch?()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            NotificationCenter.default.post(name: AppDockPolicy.openMainWindowNotification, object: nil)
+        } else {
+            sender.activate(ignoringOtherApps: true)
+        }
+        return true
     }
 }
 

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
+    @AppStorage(AppDockPolicy.defaultsKey) private var showInDock: Bool = false
     @FocusState private var focusedField: SettingsField?
     @State private var draftPort: String = "7890"
     @State private var draftController: String = "127.0.0.1:9090"
@@ -86,7 +87,7 @@ struct SettingsView: View {
 
                 settingRow("系统代理") {
                     Toggle("系统代理", isOn: Binding(
-                        get: { appState.status.settings.systemProxy },
+                        get: { appState.status.proxyRunning && appState.status.settings.systemProxy },
                         set: { enabled in Task { await appState.setSystemProxy(enabled) } }
                     ))
                     .toggleStyle(.egressSwitch(showsLabel: false))
@@ -113,7 +114,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.orange)
                         }
                         Toggle("TUN 虚拟网卡", isOn: Binding(
-                            get: { appState.status.settings.tunEnabled },
+                            get: { appState.status.proxyRunning && appState.status.settings.tunEnabled },
                             set: { enabled in Task { await appState.setTUNEnabled(enabled) } }
                         ))
                         .toggleStyle(.egressSwitch(showsLabel: false))
@@ -195,6 +196,21 @@ struct SettingsView: View {
                         .primaryGlassButton()
                         .disabled(!appState.connected)
                     }
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("在程序坞中显示图标") {
+                    Toggle("在程序坞中显示图标", isOn: Binding(
+                        get: { showInDock },
+                        set: { next in
+                            showInDock = next
+                            AppDockPolicy.apply(next)
+                        }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
                 }
 
                 Rectangle()
