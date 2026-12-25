@@ -175,14 +175,7 @@ struct SettingsView: View {
                     }
                 }
 
-                if appState.status.tunInterfaceActive && appState.status.tunScope == "tailscale" {
-                    settingRow("组网共存") {
-                        Text("当前仅接管 100.64.0.0/10 与 MagicDNS，常规公网流量与 Surge 等其他代理不受影响")
-                            .font(.caption)
-                            .foregroundStyle(EgressTheme.secondaryText)
-                            .multilineTextAlignment(.trailing)
-                    }
-                } else if appState.status.externalTailscaleDetected && !appState.status.settings.tailscale.enabled {
+                if appState.status.externalTailscaleDetected && !appState.status.settings.tailscale.enabled {
                     settingRow("Tailscale 共存") {
                         Text("已检测到系统官方 Tailscale（\(appState.status.externalTailscaleIface)），TUN 已自动放行 100.64.0.0/10")
                             .font(.caption)

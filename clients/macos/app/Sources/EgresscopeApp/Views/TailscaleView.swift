@@ -244,7 +244,7 @@ struct TailscaleView: View {
                     Text("安装 Service Mode 以开启独立组网通道")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(EgressTheme.primaryText)
-                    Text("无需开启全局代理或 TUN，也能原生 ping Tailscale IP 并解析 MagicDNS（可与 Surge 共存）。")
+                    Text("无需开启全局代理或 TUN，也能原生 ping Tailscale IP 并解析 MagicDNS。")
                         .font(.system(size: 12))
                         .foregroundStyle(EgressTheme.secondaryText)
                 }
@@ -257,23 +257,6 @@ struct TailscaleView: View {
             }
             .padding(14)
             .bentoCard(cornerRadius: 16)
-        } else if savedConfig.enabled && appState.status.tunInterfaceActive && appState.status.tunScope == "tailscale" {
-            let dev = appState.status.tunDevice.isEmpty ? "utun" : appState.status.tunDevice
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(EgressTheme.teal)
-                Text(
-                    appState.status.proxyRunning
-                        ? "独立组网通道已就绪（\(dev)）：仅接管 Tailscale 网段与 MagicDNS，公网流量按代理策略执行。"
-                        : "Tailscale 独立组网运行中（\(dev)）：网络代理已关闭，公网流量保持直连，可与 Surge 共存。"
-                )
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(EgressTheme.secondaryText)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(EgressTheme.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         switch runtime.state {
         case "needs_login":
