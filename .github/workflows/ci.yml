@@ -32,7 +32,7 @@ jobs:
         run: go test -tags "with_gvisor" ./...
 
   macos-swift-tests:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: Run macOS Swift unit tests
