@@ -521,6 +521,15 @@ final class IOSAppState: ObservableObject {
         }
     }
 
+    func setTailscaleExitNode(_ exitNode: String) async {
+        do {
+            status = try await client.setTailscaleExitNode(exitNode)
+            bannerNotice = exitNode.isEmpty ? "已取消 Tailscale 出口节点" : "已更新 Tailscale 出口节点"
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
     func pingPeer(_ addr: String) async -> String {
         do {
             let res = try await client.pingTailscalePeer(addr)

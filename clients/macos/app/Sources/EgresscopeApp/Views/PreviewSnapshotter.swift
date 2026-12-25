@@ -436,8 +436,7 @@ enum PreviewSnapshotter {
             expire: Int64(Date().addingTimeInterval(86400 * 120).timeIntervalSince1970),
             rawFile: "sub-main-1.yaml",
             kind: "subscription",
-            sourceHint: "sub.example.net",
-            tailscaleUpstream: "🇺🇸 美国"
+            sourceHint: "sub.example.net"
         )
         let secondaryProfile = Profile(
             id: "sub-backup-2",
@@ -451,8 +450,7 @@ enum PreviewSnapshotter {
             expire: Int64(Date().addingTimeInterval(86400 * 18).timeIntervalSince1970),
             rawFile: "sub-backup-2.yaml",
             kind: "subscription",
-            sourceHint: "backup.example.org",
-            tailscaleUpstream: "DIRECT"
+            sourceHint: "backup.example.org"
         )
         let localProfile = Profile(
             id: "local-backup-1",

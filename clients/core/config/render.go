@@ -176,21 +176,13 @@ func DefaultTailscaleHostname() string {
 	return host
 }
 
-// ResolveTailscaleEffective computes whether Tailscale is enabled for the active profile
-// and the raw effective upstream ("DIRECT" when direct dialing, or a proxy/group name).
-func ResolveTailscaleEffective(settings Settings, profile *Profile) (enabled bool, upstream string) {
+// ResolveTailscaleEffective computes whether Tailscale is enabled and the raw effective
+// upstream ("DIRECT" when direct dialing, or a proxy/group name).
+func ResolveTailscaleEffective(settings Settings) (enabled bool, upstream string) {
 	if !settings.Tailscale.Enabled {
 		return false, "DIRECT"
 	}
-	if profile != nil && profile.TailscaleDisabled {
-		return false, "DIRECT"
-	}
 	raw := strings.TrimSpace(settings.Tailscale.DefaultUpstream)
-	if profile != nil {
-		if override := strings.TrimSpace(profile.TailscaleUpstream); override != "" {
-			raw = override
-		}
-	}
 	if raw == "" || strings.EqualFold(raw, "DIRECT") {
 		return true, "DIRECT"
 	}
@@ -297,7 +289,7 @@ func TailscaleScopedRouteAddresses(tsCfg TailscaleConfig, peerRoutes []string) [
 	return out
 }
 
-// RenderMihomoConfigWithProfile renders a Mihomo config including per-profile Tailscale upstream overrides.
+// RenderMihomoConfigWithProfile renders a Mihomo config for a single profile with default render options.
 func RenderMihomoConfigWithProfile(profileYAML []byte, profile *Profile, settings Settings, controllerSecret string) ([]byte, error) {
 	return RenderMihomoConfigWithOptions(profileYAML, profile, settings, controllerSecret, TailscaleRenderOpts{})
 }
@@ -499,7 +491,6 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	}
 
 	var nodes []map[string]any
-	var profile *Profile
 	if tsOpts.ProxyDisabled {
 		norm.TUNEnabled = false
 		norm.SystemProxy = false
@@ -508,18 +499,6 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		nodes, err = ExtractMergedProxyNodes(entries)
 		if err != nil {
 			return nil, err
-		}
-		nonEmptyCount := 0
-		for i := range entries {
-			if len(bytes.TrimSpace(entries[i].RawYAML)) > 0 {
-				nonEmptyCount++
-				if nonEmptyCount == 1 {
-					p := entries[i].Profile
-					profile = &p
-				} else {
-					profile = nil
-				}
-			}
 		}
 	}
 
@@ -559,7 +538,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	profileCfg["store-selected"] = true
 	root["profile"] = profileCfg
 
-	tsEnabled, _ := ResolveTailscaleEffective(norm, profile)
+	tsEnabled, _ := ResolveTailscaleEffective(norm)
 	if tsEnabled && norm.Mode == "direct" {
 		// Mihomo's `direct` mode bypasses all `rules:`, which would break Tailscale routing.
 		// Render `rule` mode with MATCH,DIRECT so non-Tailscale traffic stays 100% direct.
@@ -765,7 +744,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		}
 	}
 
-	injectTailscaleConfig(root, norm, profile, tsOpts)
+	injectTailscaleConfig(root, norm, tsOpts)
 
 	out, err := yaml.Marshal(root)
 	if err != nil {
@@ -774,8 +753,8 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	return out, nil
 }
 
-func injectTailscaleConfig(root map[string]any, settings Settings, profile *Profile, opts TailscaleRenderOpts) {
-	enabled, rawUpstream := ResolveTailscaleEffective(settings, profile)
+func injectTailscaleConfig(root map[string]any, settings Settings, opts TailscaleRenderOpts) {
+	enabled, rawUpstream := ResolveTailscaleEffective(settings)
 	if !enabled {
 		return
 	}

@@ -1054,25 +1054,16 @@ func TestTailscaleAndDiagnosticsEndpoints(t *testing.T) {
 		t.Fatalf("expected logout call=1, got code=%d calls=%d", rec.Code, fc.tsLogoutCalls)
 	}
 
-	// 5. Add profile and edit tailscaleUpstream -> calls ApplyState when active & tailscale enabled.
-	rec = reqJSON(http.MethodPost, "/api/v1/profiles", map[string]any{
-		"name": "主订阅",
-		"yaml": "proxies:\n  - {name: US-1, type: trojan, server: 1.2.3.4, port: 443, password: p}\n",
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/v1/profiles failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var prof config.Profile
-	_ = json.Unmarshal(rec.Body.Bytes(), &prof)
+	// 5. Updating global defaultUpstream via PUT /api/v1/tailscale persists and applies state.
 	appliedBefore := len(fc.applied)
-	rec = reqJSON(http.MethodPut, "/api/v1/profiles/"+prof.ID, map[string]any{
-		"tailscaleUpstream": "🇺🇸 美国",
+	rec = reqJSON(http.MethodPut, "/api/v1/tailscale", map[string]any{
+		"defaultUpstream": "🇺🇸 美国",
 	})
 	if rec.Code != http.StatusOK || len(fc.applied) != appliedBefore+1 {
-		t.Fatalf("expected ApplyState on active profile tailscaleUpstream change, got code=%d applied=%d", rec.Code, len(fc.applied))
+		t.Fatalf("expected ApplyState on tailscale defaultUpstream change, got code=%d applied=%d", rec.Code, len(fc.applied))
 	}
-	if store.GetState().Profiles[0].TailscaleUpstream != "🇺🇸 美国" {
-		t.Fatalf("expected tailscaleUpstream persisted, got %+v", store.GetState().Profiles[0])
+	if store.GetState().Settings.Tailscale.DefaultUpstream != "🇺🇸 美国" {
+		t.Fatalf("expected defaultUpstream persisted, got %+v", store.GetState().Settings.Tailscale)
 	}
 }
 

@@ -1,7 +1,10 @@
 package com.egresscope.android
 
 import com.egresscope.android.data.DaemonStatus
+import com.egresscope.android.data.ProxyNode
 import com.egresscope.android.data.TailscalePingResult
+import com.egresscope.android.ui.screens.buildTailscaleUpstreamOptions
+import com.egresscope.android.ui.screens.normalizeTailscaleUpstream
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -132,5 +135,39 @@ class TailscaleModelsTest {
         assertTrue(full.proxyRunning)
         assertTrue(full.settings.proxyEnabled)
         assertFalse(full.isTailscaleOnlyScope)
+    }
+
+    @Test
+    fun buildsTailscaleUpstreamOptionsMatchingMacSemantics() {
+        assertEquals("", normalizeTailscaleUpstream(""))
+        assertEquals("", normalizeTailscaleUpstream("  direct  "))
+        assertEquals("🇺🇸 美国", normalizeTailscaleUpstream(" 🇺🇸 美国 "))
+
+        val proxies = mapOf(
+            "GLOBAL" to ProxyNode(name = "GLOBAL", type = "Selector"),
+            "🌐 Tailscale" to ProxyNode(name = "🌐 Tailscale", type = "Selector"),
+            "🛑 全球拦截" to ProxyNode(name = "🛑 全球拦截", type = "Selector"),
+            "🍃 应用净化" to ProxyNode(name = "🍃 应用净化", type = "Selector"),
+            "🇺🇸 美国" to ProxyNode(name = "🇺🇸 美国", type = "Selector"),
+            "🇯🇵 日本" to ProxyNode(name = "🇯🇵 日本", type = "Selector"),
+            "🇺🇸 美国最佳" to ProxyNode(name = "🇺🇸 美国最佳", type = "URLTest"),
+        )
+        val opts = buildTailscaleUpstreamOptions(proxies, "CUSTOM_GROUP")
+        assertEquals("" to "直连 (DIRECT)", opts[0])
+        assertEquals("🚀 节点选择" to "🚀 节点选择", opts[1])
+        assertEquals("🔧 手动切换" to "🔧 手动切换", opts[2])
+
+        val values = opts.map { it.first }
+        assertTrue("🇺🇸 美国" in values)
+        assertTrue("🇯🇵 日本" in values)
+        assertTrue("CUSTOM_GROUP" in values)
+        assertFalse("GLOBAL" in values)
+        assertFalse("🌐 Tailscale" in values)
+        assertFalse("🛑 全球拦截" in values)
+        assertFalse("🍃 应用净化" in values)
+        assertFalse("🇺🇸 美国最佳" in values)
+
+        val directOpts = buildTailscaleUpstreamOptions(proxies, "DIRECT")
+        assertFalse("DIRECT" in directOpts.map { it.first })
     }
 }

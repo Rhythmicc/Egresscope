@@ -439,7 +439,6 @@ struct ProfileEditSheet: View {
     @State private var name: String
     @State private var url = ""
     @State private var yamlText = ""
-    @State private var tailscaleUpstream: String
     @State private var selectedFileName = ""
     @State private var dropTargeted = false
     @State private var error: String?
@@ -452,7 +451,6 @@ struct ProfileEditSheet: View {
     init(profile: Profile) {
         self.profile = profile
         _name = State(initialValue: profile.name)
-        _tailscaleUpstream = State(initialValue: profile.tailscaleUpstream)
     }
 
     var body: some View {
@@ -541,14 +539,6 @@ struct ProfileEditSheet: View {
                 }
             }
 
-            field("Tailscale 上游") {
-                EgressMenuPicker(
-                    title: "Tailscale 上游",
-                    selection: $tailscaleUpstream,
-                    options: TailscaleUpstreamHelper.options(for: appState, includeInherit: true)
-                )
-            }
-
             if let error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
                     .foregroundStyle(EgressTheme.destructive)
@@ -603,7 +593,6 @@ struct ProfileEditSheet: View {
         let changed = trimmedName != profile.name
             || !trimmedURL.isEmpty
             || !trimmedYAML.isEmpty
-            || tailscaleUpstream != profile.tailscaleUpstream
         guard changed else { return false }
         if !profile.isLocalYAML && !trimmedURL.isEmpty {
             let value = URLComponents(string: trimmedURL)
@@ -667,8 +656,7 @@ struct ProfileEditSheet: View {
                 profile,
                 name: trimmedName,
                 url: (!profile.isLocalYAML && !trimmedURL.isEmpty) ? trimmedURL : nil,
-                yaml: (profile.isLocalYAML && !trimmedYAML.isEmpty) ? trimmedYAML : nil,
-                tailscaleUpstream: tailscaleUpstream != profile.tailscaleUpstream ? tailscaleUpstream : nil
+                yaml: (profile.isLocalYAML && !trimmedYAML.isEmpty) ? trimmedYAML : nil
             )
             dismiss()
         } catch {

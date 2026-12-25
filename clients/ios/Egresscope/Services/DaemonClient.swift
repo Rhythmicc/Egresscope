@@ -166,16 +166,12 @@ final class DaemonClient {
         id: String,
         name: String,
         url: String? = nil,
-        yaml: String? = nil,
-        tailscaleUpstream: String? = nil,
-        tailscaleDisabled: Bool? = nil
+        yaml: String? = nil
     ) async throws -> Profile {
         struct EditBody: Encodable {
             let name: String
             let url: String?
             let yaml: String?
-            let tailscaleUpstream: String?
-            let tailscaleDisabled: Bool?
         }
         let cleanedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedURL = url?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,9 +179,7 @@ final class DaemonClient {
         let body = EditBody(
             name: cleanedName,
             url: (cleanedURL?.isEmpty == false) ? cleanedURL : nil,
-            yaml: (cleanedYAML?.isEmpty == false) ? yaml : nil,
-            tailscaleUpstream: tailscaleUpstream,
-            tailscaleDisabled: tailscaleDisabled
+            yaml: (cleanedYAML?.isEmpty == false) ? yaml : nil
         )
         return try await request("PUT", path: "/api/v1/profiles/\(escapePath(id))", body: body)
     }

@@ -22,7 +22,11 @@ struct OverviewView: View {
                             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                                 .font(.title3)
                                 .foregroundStyle(.orange)
-                            Text("检测到 Service Mode 后台版本过旧（\(appState.status.daemonVersion.isEmpty ? "旧版" : appState.status.daemonVersion)），建议立即升级以启用最新 TUN 与组网修复。")
+                            Text(
+                                appState.serviceUpgradeReasonIsBinaryHash
+                                    ? "检测到 Service Mode 后台核心与当前应用不一致（\(appState.status.daemonVersion)），建议立即升级以同步最新改动。"
+                                    : "检测到 Service Mode 后台版本过旧（\(appState.status.daemonVersion.isEmpty ? "旧版" : appState.status.daemonVersion)），建议立即升级以启用最新 TUN 与组网修复。"
+                            )
                                 .font(.subheadline)
                                 .foregroundStyle(EgressTheme.primaryText)
                             Spacer(minLength: 8)

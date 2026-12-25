@@ -24,13 +24,11 @@ func (h *handler) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
 }
 func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name              string  `json:"name"`
-		URL               string  `json:"url"`
-		YAML              string  `json:"yaml"`
-		Kind              string  `json:"kind"`
-		Activate          *bool   `json:"activate"`
-		TailscaleUpstream *string `json:"tailscaleUpstream"`
-		TailscaleDisabled *bool   `json:"tailscaleDisabled"`
+		Name     string `json:"name"`
+		URL      string `json:"url"`
+		YAML     string `json:"yaml"`
+		Kind     string `json:"kind"`
+		Activate *bool  `json:"activate"`
 	}
 	if err := decodeJSONWithLimit(r, &req, 18<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -104,20 +102,18 @@ func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prof := config.Profile{
-		ID:                id,
-		Name:              name,
-		URL:               rawURL,
-		Kind:              kind,
-		SourceHint:        res.SourceHint,
-		UpdatedAt:         time.Now().UTC(),
-		NodeCount:         nodeCount,
-		Upload:            res.Upload,
-		Download:          res.Download,
-		Total:             res.Total,
-		Expire:            res.Expire,
-		RawFile:           rawFile,
-		TailscaleUpstream: strings.TrimSpace(derefString(req.TailscaleUpstream)),
-		TailscaleDisabled: derefBool(req.TailscaleDisabled),
+		ID:         id,
+		Name:       name,
+		URL:        rawURL,
+		Kind:       kind,
+		SourceHint: res.SourceHint,
+		UpdatedAt:  time.Now().UTC(),
+		NodeCount:  nodeCount,
+		Upload:     res.Upload,
+		Download:   res.Download,
+		Total:      res.Total,
+		Expire:     res.Expire,
+		RawFile:    rawFile,
 	}
 
 	var previousActive string
@@ -183,11 +179,9 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 	target := st.Profiles[idx]
 
 	var req struct {
-		Name              string  `json:"name"`
-		URL               string  `json:"url"`
-		YAML              string  `json:"yaml"`
-		TailscaleUpstream *string `json:"tailscaleUpstream"`
-		TailscaleDisabled *bool   `json:"tailscaleDisabled"`
+		Name string `json:"name"`
+		URL  string `json:"url"`
+		YAML string `json:"yaml"`
 	}
 	if err := decodeJSONWithLimit(r, &req, 18<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -215,11 +209,10 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Case C: metadata-only edit (name / per-profile Tailscale overrides) without network fetch.
+	// Case C: metadata-only edit (rename) without network fetch.
 	if rawURL == "" && rawYAMLText == "" {
 		prevProfile := target
 		var updated config.Profile
-		var tsChanged bool
 		nextState, err := h.deps.Store.Update(func(s *config.AppState) error {
 			i := findProfileIndex(s.Profiles, id)
 			if i < 0 {
@@ -227,19 +220,6 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 			}
 			prevProfile = s.Profiles[i]
 			s.Profiles[i].Name = nextName
-			if req.TailscaleUpstream != nil {
-				nextUp := strings.TrimSpace(*req.TailscaleUpstream)
-				if s.Profiles[i].TailscaleUpstream != nextUp {
-					s.Profiles[i].TailscaleUpstream = nextUp
-					tsChanged = true
-				}
-			}
-			if req.TailscaleDisabled != nil {
-				if s.Profiles[i].TailscaleDisabled != *req.TailscaleDisabled {
-					s.Profiles[i].TailscaleDisabled = *req.TailscaleDisabled
-					tsChanged = true
-				}
-			}
 			updated = s.Profiles[i]
 			return nil
 		})
@@ -253,8 +233,7 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		nameChanged := nextName != prevProfile.Name
 		shouldReload := nextState.IsProfileActive(id) && h.deps.Core.Status().Running &&
-			((tsChanged && nextState.Settings.Tailscale.Enabled) ||
-				(nameChanged && len(nextState.EffectiveActiveProfileIDs()) >= 2))
+			nameChanged && len(nextState.EffectiveActiveProfileIDs()) >= 2
 		if shouldReload {
 			if applyErr := h.deps.Core.ApplyState(r.Context(), nextState, false); applyErr != nil {
 				if restored, restoreErr := h.deps.Store.Update(func(s *config.AppState) error {
@@ -319,12 +298,6 @@ func (h *handler) handleEditProfile(w http.ResponseWriter, r *http.Request) {
 		s.Profiles[i].NodeCount = nodeCount
 		s.Profiles[i].UpdatedAt = time.Now().UTC()
 		s.Profiles[i].RawFile = rawFile
-		if req.TailscaleUpstream != nil {
-			s.Profiles[i].TailscaleUpstream = strings.TrimSpace(*req.TailscaleUpstream)
-		}
-		if req.TailscaleDisabled != nil {
-			s.Profiles[i].TailscaleDisabled = *req.TailscaleDisabled
-		}
 		if rawURL != "" {
 			s.Profiles[i].URL = rawURL
 			s.Profiles[i].SourceHint = res.SourceHint
@@ -719,18 +692,6 @@ func (h *handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		"activeProfileIds": nextState.EffectiveActiveProfileIDs(),
 		"profiles":         redactProfiles(nextState.Profiles),
 	})
-}
-func derefString(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-func derefBool(p *bool) bool {
-	if p == nil {
-		return false
-	}
-	return *p
 }
 func findProfileIndex(profiles []config.Profile, id string) int {
 	for i := range profiles {

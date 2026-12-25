@@ -88,12 +88,10 @@ class DaemonClient(
         return request("POST", "/api/v1/profiles", json.encodeToString(JsonObject.serializer(), payload))
     }
 
-    suspend fun editProfile(id: String, name: String, url: String? = null, tailscaleUpstream: String? = null, tailscaleDisabled: Boolean? = null): ProfileItem {
+    suspend fun editProfile(id: String, name: String, url: String? = null): ProfileItem {
         val payload = buildJsonObject {
             put("name", name)
             if (!url.isNullOrBlank()) put("url", url)
-            if (tailscaleUpstream != null) put("tailscaleUpstream", tailscaleUpstream)
-            if (tailscaleDisabled != null) put("tailscaleDisabled", tailscaleDisabled)
         }
         return request("PUT", "/api/v1/profiles/${encodePath(id)}", json.encodeToString(JsonObject.serializer(), payload))
     }
@@ -187,7 +185,7 @@ class DaemonClient(
         authKey: String? = null,
         acceptRoutes: Boolean = true,
         acceptDns: Boolean = true,
-        defaultUpstream: String = "DIRECT",
+        defaultUpstream: String = "",
     ): DaemonStatus {
         val payload = buildJsonObject {
             put("enabled", enabled)

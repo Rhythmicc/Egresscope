@@ -242,4 +242,28 @@ final class EgresscopeAppTests: XCTestCase {
             .paragraph("**Full Changelog**: https://example.com"),
         ])
     }
+
+    func testServiceBinaryVerifierDetectsSizeAndSha256Mismatch() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("egresscope-svc-verify-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let bundled = dir.appendingPathComponent("bundled-egresscoped")
+        let installed = dir.appendingPathComponent("installed-egresscoped")
+        let missing = dir.appendingPathComponent("missing-egresscoped")
+
+        try Data("egresscoped-v1".utf8).write(to: bundled)
+        try Data("egresscoped-v1".utf8).write(to: installed)
+        XCTAssertFalse(ServiceBinaryVerifier.binaryDiffers(bundledURL: bundled, installedURL: installed))
+        XCTAssertFalse(ServiceBinaryVerifier.binaryDiffers(bundledURL: bundled, installedURL: bundled))
+        XCTAssertFalse(ServiceBinaryVerifier.binaryDiffers(bundledURL: bundled, installedURL: missing))
+
+        // Same size, different bytes (SHA-256 path).
+        try Data("egresscoped-v2".utf8).write(to: installed)
+        XCTAssertTrue(ServiceBinaryVerifier.binaryDiffers(bundledURL: bundled, installedURL: installed))
+
+        // Different size (fast stat path).
+        try Data("egresscoped-v2-longer".utf8).write(to: installed)
+        XCTAssertTrue(ServiceBinaryVerifier.binaryDiffers(bundledURL: bundled, installedURL: installed))
+    }
 }

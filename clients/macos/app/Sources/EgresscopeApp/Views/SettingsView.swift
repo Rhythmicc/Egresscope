@@ -54,6 +54,13 @@ struct SettingsView: View {
                     symbol: appState.status.privileged ? "checkmark.circle.fill" : "exclamationmark.circle",
                     tone: appState.status.privileged ? .green : .orange
                 )
+                if appState.serviceNeedsUpgrade {
+                    StatusPill(
+                        label: "待升级",
+                        symbol: "arrow.triangle.2.circlepath",
+                        tone: .orange
+                    )
+                }
 
                 Spacer(minLength: 10)
 

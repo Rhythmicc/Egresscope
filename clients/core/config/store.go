@@ -41,10 +41,8 @@ type Profile struct {
 	Upload            int64     `json:"upload"`
 	Download          int64     `json:"download"`
 	Total             int64     `json:"total"`
-	Expire            int64     `json:"expire"`
-	RawFile           string    `json:"rawFile"`
-	TailscaleUpstream string    `json:"tailscaleUpstream,omitempty"`
-	TailscaleDisabled bool      `json:"tailscaleDisabled,omitempty"`
+	Expire     int64     `json:"expire"`
+	RawFile    string    `json:"rawFile"`
 }
 
 // Settings holds persisted daemon and core preferences.

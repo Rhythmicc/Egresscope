@@ -150,7 +150,7 @@ struct OverviewTabView: View {
                     if appState.status.tailscale.enabled {
                         StatusPill(
                             text: appState.status.tailscale.tailscaleIp.isEmpty ? "Tailscale" : appState.status.tailscale.tailscaleIp,
-                            tint: IOSTheme.green
+                            tint: appState.status.tailscale.state == "connected" ? IOSTheme.green : IOSTheme.orange
                         )
                     }
                 }

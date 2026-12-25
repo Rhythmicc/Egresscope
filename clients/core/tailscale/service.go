@@ -341,15 +341,15 @@ func parseRoutePrefixes(entries []string) []netip.Prefix {
 	return out
 }
 
-// Reconcile brings the in-process tsnet.Server in line with persisted settings and active profile.
-func (s *Service) Reconcile(ctx context.Context, st config.AppState, activeProf *config.Profile, upstreamPort int) {
+// Reconcile brings the in-process tsnet.Server in line with persisted settings.
+func (s *Service) Reconcile(ctx context.Context, st config.AppState, upstreamPort int) {
 	s.reconcileMu.Lock()
 	defer s.reconcileMu.Unlock()
-	s.reconcileLocked(ctx, st, activeProf, upstreamPort)
+	s.reconcileLocked(ctx, st, upstreamPort)
 }
 
-func (s *Service) reconcileLocked(ctx context.Context, st config.AppState, activeProf *config.Profile, upstreamPort int) {
-	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeProf)
+func (s *Service) reconcileLocked(ctx context.Context, st config.AppState, upstreamPort int) {
+	enabled, upstream := config.ResolveTailscaleEffective(st.Settings)
 	tsCfg := st.Settings.Tailscale
 	hostname := strings.TrimSpace(tsCfg.Hostname)
 	if hostname == "" {
@@ -1080,7 +1080,7 @@ func (s *Service) PingPeer(ctx context.Context, addr string) (PingResult, error)
 
 // Logout retires any persisted AuthKey FIRST, calls LocalClient.Logout to unregister from
 // the control plane, wipes local state, and restarts into needs_login if still enabled.
-func (s *Service) Logout(ctx context.Context, activeProf *config.Profile) error {
+func (s *Service) Logout(ctx context.Context) error {
 	s.reconcileMu.Lock()
 	defer s.reconcileMu.Unlock()
 
@@ -1119,8 +1119,8 @@ func (s *Service) Logout(ctx context.Context, activeProf *config.Profile) error 
 	}
 	s.logFn("tailscale", "info", "logged out and cleared Tailscale state")
 
-	if enabled, _ := config.ResolveTailscaleEffective(nextState.Settings, activeProf); enabled {
-		s.reconcileLocked(ctx, nextState, activeProf, upstreamPort)
+	if enabled, _ := config.ResolveTailscaleEffective(nextState.Settings); enabled {
+		s.reconcileLocked(ctx, nextState, upstreamPort)
 	}
 	return nil
 }

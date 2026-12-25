@@ -3,6 +3,34 @@ import Darwin
 import Foundation
 import SwiftUI
 
+enum ServiceBinaryVerifier {
+    static let installedDaemonURL = URL(fileURLWithPath: "/Library/Application Support/Egresscope/egresscoped")
+
+    /// Returns true when both binaries exist as distinct readable files and their SHA-256 digests differ.
+    static func binaryDiffers(bundledURL: URL, installedURL: URL = installedDaemonURL) -> Bool {
+        let fm = FileManager.default
+        let bundledPath = bundledURL.standardizedFileURL.path
+        let installedPath = installedURL.standardizedFileURL.path
+        guard bundledPath != installedPath,
+              fm.isReadableFile(atPath: bundledPath),
+              fm.isReadableFile(atPath: installedPath) else {
+            return false
+        }
+        if let bundledAttrs = try? fm.attributesOfItem(atPath: bundledPath),
+           let installedAttrs = try? fm.attributesOfItem(atPath: installedPath),
+           let bundledSize = bundledAttrs[.size] as? NSNumber,
+           let installedSize = installedAttrs[.size] as? NSNumber,
+           bundledSize.int64Value != installedSize.int64Value {
+            return true
+        }
+        guard let bundledHash = try? AppUpdater.sha256Hex(ofFileAt: bundledURL),
+              let installedHash = try? AppUpdater.sha256Hex(ofFileAt: installedURL) else {
+            return false
+        }
+        return bundledHash != installedHash
+    }
+}
+
 @MainActor
 final class TelemetryStore: ObservableObject {
     @Published var traffic: TrafficSample = TrafficSample(up: 0, down: 0, timestamp: Date())
@@ -51,6 +79,7 @@ final class AppState: ObservableObject {
     @Published var switchingExitNode: Bool = false
     @Published var refreshingRuleSets: Bool = false
     @Published var updateState: AppUpdateState = AppUpdateState()
+    @Published var serviceBinaryMismatch: Bool = false
 
     let telemetry = TelemetryStore()
     let client = DaemonClient()
@@ -60,6 +89,8 @@ final class AppState: ObservableObject {
     private var spawnedDaemon: Process?
     private var pollingTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private var serviceBinaryCheckTask: Task<Void, Never>?
+    private var lastVerifiedServiceKey: String?
     private var activeDownloadHandle: UpdateDownloadHandle?
     private var bootstrapping: Bool = false
     private let previewMode: Bool
@@ -97,6 +128,7 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, !self.previewMode, self.connected else { return }
                 await self.pollTick(tick: 0)
+                self.scheduleServiceBinaryCheck(force: true)
             }
         }
     }
@@ -286,6 +318,7 @@ final class AppState: ObservableObject {
                 rebuildSortedProxyGroups()
             }
         }
+        scheduleServiceBinaryCheck(force: false)
     }
 
     private static func isStructurallyEqual(_ lhs: DaemonStatus, _ rhs: DaemonStatus) -> Bool {
@@ -347,6 +380,8 @@ final class AppState: ObservableObject {
     func cleanupOnAppExit() {
         pollingTask?.cancel()
         pollingTask = nil
+        serviceBinaryCheckTask?.cancel()
+        serviceBinaryCheckTask = nil
         activeDownloadHandle?.cancel()
         activeDownloadHandle = nil
         if let proc = spawnedDaemon, proc.isRunning {
@@ -699,11 +734,68 @@ final class AppState: ObservableObject {
 
     var serviceNeedsUpgrade: Bool {
         guard connected, status.mode == "service" else { return false }
+        if serviceBinaryMismatch { return true }
         let expected = expectedDaemonVersion
         guard !expected.isEmpty else { return false }
         let live = status.daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         if live == "dev" { return false }
         return live.isEmpty || live != expected
+    }
+
+    var serviceUpgradeReasonIsBinaryHash: Bool {
+        guard serviceBinaryMismatch else { return false }
+        let expected = expectedDaemonVersion
+        let live = status.daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !expected.isEmpty && live == expected
+    }
+
+    private func scheduleServiceBinaryCheck(force: Bool) {
+        guard !previewMode else { return }
+        guard connected, status.mode == "service" else {
+            serviceBinaryCheckTask?.cancel()
+            serviceBinaryCheckTask = nil
+            lastVerifiedServiceKey = nil
+            if serviceBinaryMismatch {
+                serviceBinaryMismatch = false
+            }
+            return
+        }
+        let checkKey = "\(status.mode):\(status.daemonPid):\(status.daemonVersion):\(status.serviceInstalled)"
+        if !force && lastVerifiedServiceKey == checkKey {
+            return
+        }
+        lastVerifiedServiceKey = checkKey
+        guard let bundledURL = resolvedDaemonBinary() else {
+            if serviceBinaryMismatch {
+                serviceBinaryMismatch = false
+            }
+            return
+        }
+        serviceBinaryCheckTask?.cancel()
+        serviceBinaryCheckTask = Task { [weak self] in
+            let differs = await Task.detached(priority: .utility) {
+                ServiceBinaryVerifier.binaryDiffers(bundledURL: bundledURL)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            if self.serviceBinaryMismatch != differs {
+                self.serviceBinaryMismatch = differs
+            }
+        }
+    }
+
+    private func refreshServiceBinaryMismatchNow() async {
+        guard !previewMode, connected, status.mode == "service", let bundledURL = resolvedDaemonBinary() else {
+            serviceBinaryMismatch = false
+            lastVerifiedServiceKey = nil
+            return
+        }
+        serviceBinaryCheckTask?.cancel()
+        serviceBinaryCheckTask = nil
+        let differs = await Task.detached(priority: .utility) {
+            ServiceBinaryVerifier.binaryDiffers(bundledURL: bundledURL)
+        }.value
+        serviceBinaryMismatch = differs
+        lastVerifiedServiceKey = "\(status.mode):\(status.daemonPid):\(status.daemonVersion):\(status.serviceInstalled)"
     }
 
     func setSystemProxy(_ enabled: Bool) async {
@@ -840,23 +932,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    func updateProfileTailscale(profile: Profile, upstream: String, disabled: Bool) async {
-        busyMessage = "正在更新 Tailscale 上游..."
-        defer { busyMessage = nil }
-        do {
-            _ = try await client.editProfile(
-                id: profile.id,
-                name: profile.name,
-                tailscaleUpstream: upstream,
-                tailscaleDisabled: disabled
-            )
-            await refreshAll()
-            errorBanner = nil
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
     func setGeoAutoUpdate(_ enabled: Bool) async {
         var next = status.settings
         next.geoAutoUpdate = enabled
@@ -942,9 +1017,7 @@ final class AppState: ObservableObject {
         _ profile: Profile,
         name: String,
         url: String? = nil,
-        yaml: String? = nil,
-        tailscaleUpstream: String? = nil,
-        tailscaleDisabled: Bool? = nil
+        yaml: String? = nil
     ) async throws {
         let hasURL = !(url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasYAML = !(yaml?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -960,9 +1033,7 @@ final class AppState: ObservableObject {
             id: profile.id,
             name: name,
             url: url,
-            yaml: yaml,
-            tailscaleUpstream: tailscaleUpstream,
-            tailscaleDisabled: tailscaleDisabled
+            yaml: yaml
         )
         await refreshAll()
         errorBanner = nil
@@ -1287,7 +1358,12 @@ final class AppState: ObservableObject {
             return
         }
 
-        busyMessage = "正在等待管理员授权安装 Service Mode..."
+        let wasServiceMode = status.mode == "service"
+        let previousDaemonPid = status.daemonPid
+
+        busyMessage = wasServiceMode
+            ? "正在等待管理员授权升级 Service Mode..."
+            : "正在等待管理员授权安装 Service Mode..."
         defer { busyMessage = nil }
 
         do {
@@ -1300,31 +1376,40 @@ final class AppState: ObservableObject {
                 ipcPort: ipcPort
             )
 
-            // Shut down user-mode daemon cleanly before LaunchDaemon binds the IPC port.
-            try? await client.shutdownDaemon()
-            spawnedDaemon?.terminate()
-            spawnedDaemon = nil
-            connected = false
-            client.reset()
-            try? await Task.sleep(for: .milliseconds(250))
+            if !wasServiceMode {
+                // Shut down user-mode daemon cleanly before LaunchDaemon binds the IPC port.
+                try? await client.shutdownDaemon()
+                spawnedDaemon?.terminate()
+                spawnedDaemon = nil
+                connected = false
+                client.reset()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
 
             try runAdminShellScript(scripts.installScript)
+
+            connected = false
+            client.reset()
+            lastVerifiedServiceKey = nil
 
             busyMessage = "正在等待 Service Mode 后台服务就绪..."
             for _ in 0..<50 {
                 try? await Task.sleep(for: .milliseconds(150))
                 if await tryAttachRunningDaemon() {
                     let st = try? await client.getStatus()
-                    if st?.privileged == true {
-                        if let st { applyStatus(st) }
+                    if let st, st.privileged,
+                       (!wasServiceMode || previousDaemonPid <= 0 || st.daemonPid != previousDaemonPid) {
+                        applyStatus(st)
                         if enableTUNAfterward {
-                            var next = (st ?? self.status).settings
+                            var next = st.settings
                             next.tunEnabled = true
                             let updated = try await client.updateSettings(next)
                             applyStatus(updated)
                         }
                         await refreshAll()
+                        await refreshServiceBinaryMismatchNow()
                         errorBanner = nil
+                        showToast(wasServiceMode ? "Service Mode 已升级" : "Service Mode 已安装")
                         return
                     }
                 }
@@ -1332,7 +1417,9 @@ final class AppState: ObservableObject {
             errorBanner = "Service Mode 安装完成但等待服务连接超时，请检查 /Library/Logs/egresscope-daemon.err.log"
         } catch {
             errorBanner = error.localizedDescription
-            await connectOrStartDaemon()
+            if !connected {
+                await connectOrStartDaemon()
+            }
         }
     }
 
@@ -1369,6 +1456,8 @@ final class AppState: ObservableObject {
             }
 
             connected = false
+            serviceBinaryMismatch = false
+            lastVerifiedServiceKey = nil
             client.reset()
             try runAdminShellScript(uninstallScript)
             try? await Task.sleep(for: .milliseconds(300))

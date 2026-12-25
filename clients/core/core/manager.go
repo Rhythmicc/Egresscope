@@ -556,27 +556,11 @@ func activeProxyProfilesFromState(st config.AppState) []config.Profile {
 	return activeProfilesFromState(st)
 }
 
-func activeTailscaleProfileFromState(st config.AppState) *config.Profile {
-	active := activeProfilesFromState(st)
-	if len(active) == 1 {
-		p := active[0]
-		return &p
-	}
-	return nil
-}
-
-func activeTailscaleProfileForRuntime(st config.AppState) *config.Profile {
-	if !st.Settings.ProxyEnabled {
-		return nil
-	}
-	return activeTailscaleProfileFromState(st)
-}
-
 func effectiveTSUpstreamKey(st config.AppState) string {
 	if !st.Settings.ProxyEnabled || len(st.EffectiveActiveProfileIDs()) == 0 {
 		return ""
 	}
-	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, activeTailscaleProfileForRuntime(st))
+	enabled, upstream := config.ResolveTailscaleEffective(st.Settings)
 	if !enabled || upstream == "DIRECT" {
 		return ""
 	}
@@ -618,7 +602,6 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 			RawYAML: raw,
 		})
 	}
-	activeProf := activeTailscaleProfileForRuntime(st)
 
 	m.mu.Lock()
 	tunFD := m.activeTunFD
@@ -638,7 +621,7 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 	tsOpts.AndroidMode = androidMode
 	tsOpts.AllowScopedTailscaleTUN = privileged && !androidMode && tunFD == 0
 	tsOpts.ProxyDisabled = !st.Settings.ProxyEnabled
-	enabled, upstream := config.ResolveTailscaleEffective(renderSettings, activeProf)
+	enabled, upstream := config.ResolveTailscaleEffective(renderSettings)
 	hasProfile := len(entries) > 0
 	if enabled && m.ts != nil {
 		tsOpts.BridgePort = m.ts.BridgePort()
@@ -928,7 +911,7 @@ func (m *Manager) ApplyState(ctx context.Context, nextState config.AppState, for
 		nextRenderSettings.SystemProxy = false
 		nextRenderSettings.AllowLAN = false
 	}
-	nextTSEnabled, _ := config.ResolveTailscaleEffective(nextRenderSettings, activeTailscaleProfileForRuntime(nextState))
+	nextTSEnabled, _ := config.ResolveTailscaleEffective(nextRenderSettings)
 	nextTUNScope := config.ResolveTUNScope(nextRenderSettings, len(activeProxyProfilesFromState(nextState)) > 0, nextTSEnabled, nextTSOpts)
 	needsRestart := forceRestart ||
 		prev.ProxyEnabled != nextState.Settings.ProxyEnabled ||
@@ -1230,7 +1213,7 @@ func (m *Manager) reconcileTailscale(st config.AppState) {
 	m.mu.Lock()
 	upstreamPort := m.tsUpstreamPort
 	m.mu.Unlock()
-	m.ts.Reconcile(context.Background(), st, activeTailscaleProfileForRuntime(st), upstreamPort)
+	m.ts.Reconcile(context.Background(), st, upstreamPort)
 }
 
 func (m *Manager) handleTailscaleRoutesChanged(_ []string) {
@@ -1289,8 +1272,7 @@ func (m *Manager) KickstartTailscale() {
 // TailscaleStatus returns the current live state of the in-process Tailscale service.
 func (m *Manager) TailscaleStatus() TailscaleRuntime {
 	st := m.store.GetState()
-	prof := activeTailscaleProfileForRuntime(st)
-	enabled, upstream := config.ResolveTailscaleEffective(st.Settings, prof)
+	enabled, upstream := config.ResolveTailscaleEffective(st.Settings)
 	if !st.Settings.ProxyEnabled {
 		upstream = "DIRECT"
 	}
@@ -1368,7 +1350,7 @@ func (m *Manager) LogoutTailscale(ctx context.Context) error {
 	if m.ts == nil {
 		return errors.New("Tailscale 服务未初始化")
 	}
-	return m.ts.Logout(ctx, activeTailscaleProfileFromState(m.store.GetState()))
+	return m.ts.Logout(ctx)
 }
 
 func (m *Manager) drainLogs(source string, r io.Reader) {

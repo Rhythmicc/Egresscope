@@ -55,8 +55,6 @@ data class ProfileItem(
     val downloadBytes: Long = 0,
     val totalBytes: Long = 0,
     val expireUnix: Long = 0,
-    val tailscaleUpstream: String = "",
-    val tailscaleDisabled: Boolean = false,
 )
 
 @Serializable

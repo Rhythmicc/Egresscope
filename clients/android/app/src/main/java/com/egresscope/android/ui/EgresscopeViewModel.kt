@@ -255,10 +255,6 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
         it.editProfile(id, name, url)
     }
 
-    fun updateProfileTailscale(id: String, name: String, upstream: String, disabled: Boolean) = runAction("已更新该订阅的组网上游") {
-        it.editProfile(id = id, name = name, tailscaleUpstream = upstream, tailscaleDisabled = disabled)
-    }
-
     fun refreshProfile(id: String) = runAction("订阅已刷新") { it.refreshProfile(id) }
 
     fun activateProfile(id: String) = runAction("已切换订阅") { it.activateProfile(id) }

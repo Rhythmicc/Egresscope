@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -33,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.egresscope.android.data.ProxyNode
 import com.egresscope.android.ui.EgresscopeUiState
 import com.egresscope.android.ui.components.BeCard
 import com.egresscope.android.ui.components.BePrimaryButton
@@ -40,6 +45,39 @@ import com.egresscope.android.ui.components.BeSecondaryButton
 import com.egresscope.android.ui.components.BeStatusPill
 import com.egresscope.android.ui.theme.LocalBeColors
 
+internal fun normalizeTailscaleUpstream(raw: String): String {
+    val trimmed = raw.trim()
+    return if (trimmed.isEmpty() || trimmed.equals("DIRECT", ignoreCase = true)) "" else trimmed
+}
+
+internal fun buildTailscaleUpstreamOptions(
+    proxies: Map<String, ProxyNode>,
+    current: String,
+): List<Pair<String, String>> {
+    val opts = mutableListOf("" to "直连 (DIRECT)")
+    val seen = mutableSetOf("", "DIRECT", "direct", "GLOBAL", "Tailscale", "🌐 Tailscale")
+    val preferred = listOf("🚀 节点选择", "🔧 手动切换")
+    for (name in preferred) {
+        if (seen.add(name)) {
+            opts.add(name to name)
+        }
+    }
+    proxies.values
+        .filter { it.type == "Selector" && !it.name.startsWith("🛑") && !it.name.startsWith("🍃") }
+        .sortedBy { it.name }
+        .forEach { group ->
+            if (seen.add(group.name)) {
+                opts.add(group.name to group.name)
+            }
+        }
+    val normalizedCurrent = normalizeTailscaleUpstream(current)
+    if (normalizedCurrent.isNotEmpty() && seen.add(normalizedCurrent)) {
+        opts.add(normalizedCurrent to normalizedCurrent)
+    }
+    return opts
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MeshScreen(
     state: EgresscopeUiState,
@@ -69,15 +107,22 @@ fun MeshScreen(
     var authKey by remember { mutableStateOf("") }
     var acceptRoutes by remember { mutableStateOf(tsCfg.acceptRoutes) }
     var acceptDns by remember { mutableStateOf(tsCfg.acceptDns) }
-    var defaultUpstream by remember { mutableStateOf(tsCfg.defaultUpstream.ifBlank { "DIRECT" }) }
+    var defaultUpstream by remember { mutableStateOf(normalizeTailscaleUpstream(tsCfg.defaultUpstream)) }
+    var upstreamExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(tsCfg) {
         if (hostname.isBlank() && tsCfg.hostname.isNotBlank()) hostname = tsCfg.hostname
         if (controlUrl.isBlank() && tsCfg.controlUrl.isNotBlank()) controlUrl = tsCfg.controlUrl
         acceptRoutes = tsCfg.acceptRoutes
         acceptDns = tsCfg.acceptDns
-        defaultUpstream = tsCfg.defaultUpstream.ifBlank { "DIRECT" }
+        defaultUpstream = normalizeTailscaleUpstream(tsCfg.defaultUpstream)
     }
+
+    val upstreamOptions = remember(state.proxies, defaultUpstream) {
+        buildTailscaleUpstreamOptions(state.proxies, defaultUpstream)
+    }
+    val selectedUpstreamLabel = upstreamOptions.firstOrNull { it.first == defaultUpstream }?.second
+        ?: defaultUpstream.ifBlank { "直连 (DIRECT)" }
 
     val statusColor = when (ts.state) {
         "connected" -> c.green
@@ -331,6 +376,36 @@ fun MeshScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(8.dp))
+            ExposedDropdownMenuBox(
+                expanded = upstreamExpanded,
+                onExpandedChange = { upstreamExpanded = it },
+            ) {
+                OutlinedTextField(
+                    value = selectedUpstreamLabel,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("上游代理") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = upstreamExpanded) },
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth(),
+                )
+                ExposedDropdownMenu(
+                    expanded = upstreamExpanded,
+                    onDismissRequest = { upstreamExpanded = false },
+                ) {
+                    upstreamOptions.forEach { (value, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                defaultUpstream = value
+                                upstreamExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

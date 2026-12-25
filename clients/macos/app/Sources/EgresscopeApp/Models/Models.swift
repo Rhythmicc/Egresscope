@@ -418,12 +418,9 @@ struct Profile: Codable, Identifiable, Equatable {
     var rawFile: String
     var kind: String?
     var sourceHint: String?
-    var tailscaleUpstream: String
-    var tailscaleDisabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, url, updatedAt, nodeCount, upload, download, total, expire, rawFile, kind, sourceHint
-        case tailscaleUpstream, tailscaleDisabled
     }
 
     init(
@@ -438,9 +435,7 @@ struct Profile: Codable, Identifiable, Equatable {
         expire: Int64,
         rawFile: String,
         kind: String? = nil,
-        sourceHint: String? = nil,
-        tailscaleUpstream: String = "",
-        tailscaleDisabled: Bool = false
+        sourceHint: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -454,8 +449,6 @@ struct Profile: Codable, Identifiable, Equatable {
         self.rawFile = rawFile
         self.kind = kind
         self.sourceHint = sourceHint
-        self.tailscaleUpstream = tailscaleUpstream
-        self.tailscaleDisabled = tailscaleDisabled
     }
 
     init(from decoder: Decoder) throws {
@@ -472,8 +465,6 @@ struct Profile: Codable, Identifiable, Equatable {
         rawFile = try c.decodeIfPresent(String.self, forKey: .rawFile) ?? ""
         kind = try c.decodeIfPresent(String.self, forKey: .kind)
         sourceHint = try c.decodeIfPresent(String.self, forKey: .sourceHint)
-        tailscaleUpstream = try c.decodeIfPresent(String.self, forKey: .tailscaleUpstream) ?? ""
-        tailscaleDisabled = try c.decodeIfPresent(Bool.self, forKey: .tailscaleDisabled) ?? false
     }
 
     var isLocalYAML: Bool {

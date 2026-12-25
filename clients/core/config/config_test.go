@@ -507,9 +507,10 @@ func TestRenderTailscaleConfigAndMihomoValidation(t *testing.T) {
 		t.Fatalf("expected original settings authKey untouched")
 	}
 
-	// Per-profile upstream override to a regional group.
-	prof := &Profile{ID: "p1", TailscaleUpstream: "🇺🇸 美国"}
-	rendered, err := RenderMihomoConfigWithProfile([]byte(subYAML), prof, settings, "sec")
+	// Global upstream targeting a regional group.
+	regionalSettings := settings
+	regionalSettings.Tailscale.DefaultUpstream = "🇺🇸 美国"
+	rendered, err := RenderMihomoConfigWithProfile([]byte(subYAML), nil, regionalSettings, "sec")
 	if err != nil {
 		t.Fatalf("RenderMihomoConfigWithProfile failed: %v", err)
 	}
@@ -582,7 +583,9 @@ func TestRenderTailscaleConfigAndMihomoValidation(t *testing.T) {
 	}
 
 	// DIRECT upstream omits dialer-proxy.
-	directRendered, err := RenderMihomoConfigWithProfile([]byte(subYAML), &Profile{TailscaleUpstream: "DIRECT"}, settings, "sec")
+	directSettings := settings
+	directSettings.Tailscale.DefaultUpstream = "DIRECT"
+	directRendered, err := RenderMihomoConfigWithProfile([]byte(subYAML), nil, directSettings, "sec")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +594,9 @@ func TestRenderTailscaleConfigAndMihomoValidation(t *testing.T) {
 	}
 
 	// Unknown upstream safely falls back to MainPolicy.
-	fallbackRendered, err := RenderMihomoConfigWithProfile([]byte(subYAML), &Profile{TailscaleUpstream: "NonExistentNode"}, settings, "sec")
+	fallbackSettings := settings
+	fallbackSettings.Tailscale.DefaultUpstream = "NonExistentNode"
+	fallbackRendered, err := RenderMihomoConfigWithProfile([]byte(subYAML), nil, fallbackSettings, "sec")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +632,7 @@ func TestRenderTailscaleConfigAndMihomoValidation(t *testing.T) {
 		UpstreamPort: 19197,
 		PeerRoutes:   []string{"192.168.50.0/24", "10.20.0.0/16", "fd00:1234::/48"},
 	}
-	bridgeRendered, err := RenderMihomoConfigWithOptions([]byte(subYAML), prof, settings, "sec", bridgeOpts)
+	bridgeRendered, err := RenderMihomoConfigWithOptions([]byte(subYAML), nil, regionalSettings, "sec", bridgeOpts)
 	if err != nil {
 		t.Fatalf("RenderMihomoConfigWithOptions bridge mode failed: %v", err)
 	}

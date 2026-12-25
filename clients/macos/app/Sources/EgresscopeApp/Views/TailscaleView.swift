@@ -3,16 +3,10 @@ import SwiftUI
 
 @MainActor
 enum TailscaleUpstreamHelper {
-    static func options(for appState: AppState, includeInherit: Bool) -> [EgressPickerOption<String>] {
-        var opts: [EgressPickerOption<String>] = []
-        if includeInherit {
-            let globalLabel = appState.status.settings.tailscale.defaultUpstream.isEmpty
-                || appState.status.settings.tailscale.defaultUpstream.caseInsensitiveCompare("DIRECT") == .orderedSame
-                ? "跟随全局（直连）"
-                : "跟随全局（\(appState.status.settings.tailscale.defaultUpstream)）"
-            opts.append(.init(globalLabel, value: ""))
-        }
-        opts.append(.init("直连 (DIRECT)", value: includeInherit ? "DIRECT" : ""))
+    static func options(for appState: AppState) -> [EgressPickerOption<String>] {
+        var opts: [EgressPickerOption<String>] = [
+            .init("直连 (DIRECT)", value: "")
+        ]
 
         var seen: Set<String> = ["", "DIRECT", "direct", "GLOBAL", "Tailscale", "🌐 Tailscale"]
         let preferred = ["🚀 节点选择", "🔧 手动切换"]
@@ -75,7 +69,6 @@ struct TailscaleView: View {
                 if runtime.state == "connected" {
                     peersCard
                 }
-                profileUpstreamCard
                 configCard
             }
             .frame(maxWidth: EgressTheme.contentWidth)
@@ -626,100 +619,7 @@ struct TailscaleView: View {
         pingResults[peerID] = res
     }
 
-    // MARK: - Card 3: Per-Profile Upstream
-
-    private var profileUpstreamCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("按配置指定上游")
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(EgressTheme.primaryText)
-                Spacer()
-                Text("\(appState.profiles.count) 个配置")
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(EgressTheme.tertiaryText)
-            }
-
-            if appState.profiles.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "tray")
-                        .foregroundStyle(EgressTheme.tertiaryText)
-                    Text("尚未导入订阅配置，当前将直接使用全局默认上游")
-                        .font(.system(size: 13))
-                        .foregroundStyle(EgressTheme.secondaryText)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else {
-                let options = TailscaleUpstreamHelper.options(for: appState, includeInherit: true)
-                VStack(spacing: 0) {
-                    ForEach(Array(appState.profiles.enumerated()), id: \.element.id) { idx, profile in
-                        let isActive = appState.isProfileActive(profile.id)
-                        HStack(spacing: 12) {
-                            HStack(spacing: 8) {
-                                Text(profile.name)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(EgressTheme.primaryText)
-                                    .lineLimit(1)
-                                if isActive {
-                                    miniBadge("使用中", tone: .green)
-                                }
-                                Text("\(profile.nodeCount) 节点")
-                                    .font(.system(size: 11.5).monospacedDigit())
-                                    .foregroundStyle(EgressTheme.tertiaryText)
-                            }
-                            Spacer(minLength: 10)
-                            EgressMenuPicker(
-                                title: "\(profile.name) Tailscale 上游",
-                                selection: Binding(
-                                    get: { profile.tailscaleUpstream },
-                                    set: { nextUp in
-                                        Task {
-                                            await appState.updateProfileTailscale(
-                                                profile: profile,
-                                                upstream: nextUp,
-                                                disabled: profile.tailscaleDisabled
-                                            )
-                                        }
-                                    }
-                                ),
-                                options: mergedOptions(base: options, current: profile.tailscaleUpstream)
-                            )
-                            .frame(width: 220)
-                            .disabled(profile.tailscaleDisabled || !appState.connected)
-
-                            Toggle("启用", isOn: Binding(
-                                get: { !profile.tailscaleDisabled },
-                                set: { isOn in
-                                    Task {
-                                        await appState.updateProfileTailscale(
-                                            profile: profile,
-                                            upstream: profile.tailscaleUpstream,
-                                            disabled: !isOn
-                                        )
-                                    }
-                                }
-                            ))
-                            .toggleStyle(.egressSwitch(showsLabel: false))
-                            .disabled(!appState.connected)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-
-                        if idx < appState.profiles.count - 1 {
-                            rowDivider
-                        }
-                    }
-                }
-                .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-        }
-        .padding(18)
-        .bentoCard(cornerRadius: 18)
-    }
-
-    // MARK: - Card 4: Node & Network Settings
+    // MARK: - Card 3: Node & Network Settings
 
     private var configCard: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -770,10 +670,10 @@ struct TailscaleView: View {
                     }
                 }
                 rowDivider
-                settingRow("默认上游出口") {
-                    let base = TailscaleUpstreamHelper.options(for: appState, includeInherit: false)
+                settingRow("上游代理") {
+                    let base = TailscaleUpstreamHelper.options(for: appState)
                     EgressMenuPicker(
-                        title: "默认上游出口",
+                        title: "上游代理",
                         selection: $defaultUpstream,
                         options: mergedOptions(base: base, current: defaultUpstream)
                     )
