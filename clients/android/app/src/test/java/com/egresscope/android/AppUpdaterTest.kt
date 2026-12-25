@@ -5,8 +5,10 @@ import com.egresscope.android.update.GitHubAssetDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class AppUpdaterTest {
 
@@ -38,5 +40,28 @@ class AppUpdaterTest {
         val x86Pick = AppUpdater.selectApkAsset(assets, arrayOf("x86_64"))
         assertNotNull(x86Pick)
         assertEquals("Egresscope-v0.1.4-android-universal.apk", x86Pick!!.name)
+    }
+
+    @Test
+    fun parseSha256SumsAndVerifyFileDigest() {
+        val tmp = Files.createTempFile("egresscope-apk-test", ".apk").toFile()
+        try {
+            tmp.writeBytes("egresscope-android-update-payload".toByteArray())
+            val digest = AppUpdater.sha256Hex(tmp)
+            assertEquals(64, digest.length)
+
+            val sums = """
+                0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Egresscope-v0.2.2-macos-arm64.dmg
+                ${digest.uppercase()}  *release-artifacts/Egresscope-v0.2.2-android-arm64-v8a.apk
+            """.trimIndent()
+
+            assertEquals(
+                digest,
+                AppUpdater.parseExpectedSha256(sums, "Egresscope-v0.2.2-android-arm64-v8a.apk"),
+            )
+            assertNull(AppUpdater.parseExpectedSha256(sums, "Egresscope-v0.2.2-android-universal.apk"))
+        } finally {
+            tmp.delete()
+        }
     }
 }

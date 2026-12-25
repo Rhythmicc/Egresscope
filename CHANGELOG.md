@@ -15,6 +15,7 @@ All notable changes to Egresscope are documented in this file.
 
 ### Fixed
 
+- **Android APK Upgrade Hang Fix & In-App Installer**: Excluded system and OEM package installers / install-time cloud verifiers (`com.miui.packageinstaller`, `com.miui.securitycenter`, `com.oplus.appdetail`, etc.) from `EgresscopeVpnService`, bounded `onDestroy()` TUN teardown so `tun0` always closes immediately without disk I/O stalls, and added native in-app APK downloading (with `SHA256SUMS.txt` verification) that automatically disconnects VPN before invoking `PackageInstaller`.
 - Fixed iOS Tailscale runtime state matching (`connected`/`needs_login`/`needs_approval`/`starting`/`error`) and added auth URL actions and Exit Node toggle parity.
 - Removed redundant Tailscale standalone coexistence banners and third-party proxy hints in the macOS UI.
 - Fixed desktop/tablet vertical scrolling and anchored wide-screen page scrollbars to the viewport right edge on the Docker console's Subscriptions, Strategies, and Gateway tabs, and refined tablet responsive grids.

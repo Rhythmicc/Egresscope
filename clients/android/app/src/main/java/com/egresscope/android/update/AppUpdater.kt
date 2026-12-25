@@ -1,17 +1,24 @@
 package com.egresscope.android.update
 
+import android.content.Context
+import android.content.Intent
 import android.os.Build
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 @Serializable
 data class GitHubAssetDto(
@@ -43,6 +50,7 @@ data class AppUpdateInfo(
     val apkName: String,
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
+    val sha256DownloadUrl: String? = null,
 )
 
 data class UpdateUiState(
@@ -50,6 +58,9 @@ data class UpdateUiState(
     val checkedOnce: Boolean = false,
     val upToDate: Boolean = false,
     val available: AppUpdateInfo? = null,
+    val downloading: Boolean = false,
+    val downloadProgress: Float? = null,
+    val downloadedApkPath: String? = null,
     val error: String? = null,
 )
 
@@ -101,9 +112,53 @@ object AppUpdater {
         return apks.firstOrNull()
     }
 
+    fun parseExpectedSha256(sumsText: String, fileName: String): String? {
+        val target = fileName.trim()
+        if (target.isEmpty()) return null
+        val hexRegex = Regex("^[0-9a-fA-F]{64}$")
+        for (rawLine in sumsText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            if (parts.size < 2) continue
+            val hash = parts[0].trim()
+            val name = parts[1].trim().removePrefix("*").substringAfterLast('/')
+            if (name == target && hexRegex.matches(hash)) {
+                return hash.lowercase(Locale.US)
+            }
+        }
+        return null
+    }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(64 * 1024).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+    }
+
+    fun buildInstallApkIntent(context: Context, apkFile: File): Intent {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
     private fun buildClient(proxyPort: Int?, readTimeoutSec: Long): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -154,6 +209,9 @@ object AppUpdater {
         }
         val apkAsset = selectApkAsset(release.assets, supportedAbis)
             ?: throw IllegalStateException("发布页未找到适用于当前架构的 APK")
+        val sumsAsset = release.assets.firstOrNull {
+            it.name.equals("SHA256SUMS.txt", ignoreCase = true) && it.downloadUrl.isNotBlank()
+        }
 
         AppUpdateInfo(
             tagName = release.tagName,
@@ -164,6 +222,116 @@ object AppUpdater {
             apkName = apkAsset.name,
             apkDownloadUrl = apkAsset.downloadUrl,
             apkSizeBytes = apkAsset.size,
+            sha256DownloadUrl = sumsAsset?.downloadUrl,
         )
+    }
+
+    suspend fun downloadUpdateApk(
+        info: AppUpdateInfo,
+        cacheDir: File,
+        proxyPort: Int?,
+        onProgress: (Float?) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        val safeName = info.apkName.substringAfterLast('/').ifBlank { "Egresscope-${info.versionName}.apk" }
+        val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+        val targetFile = File(updatesDir, safeName)
+        val partFile = File(updatesDir, "$safeName.part")
+
+        // Remove stale APKs from previous versions to avoid wasting app cache space.
+        updatesDir.listFiles()?.forEach { f ->
+            if (f != targetFile && f != partFile) {
+                runCatching { f.delete() }
+            }
+        }
+
+        val expectedSha256: String? = info.sha256DownloadUrl?.takeIf { it.isNotBlank() }?.let { sumsUrl ->
+            runCatching {
+                executeWithProxyFallback(proxyPort, readTimeoutSec = 15) { client ->
+                    val req = Request.Builder()
+                        .url(sumsUrl)
+                        .header("User-Agent", "Egresscope-Android/${info.versionName}")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+                    }
+                }
+            }.getOrNull()?.let { parseExpectedSha256(it, safeName) }
+        }
+
+        // Reuse existing downloaded file if size and SHA-256 already match.
+        if (targetFile.isFile && targetFile.length() > 0L &&
+            (info.apkSizeBytes <= 0L || targetFile.length() == info.apkSizeBytes)
+        ) {
+            val hashOk = expectedSha256 == null || runCatching { sha256Hex(targetFile) == expectedSha256 }.getOrDefault(false)
+            if (hashOk) {
+                onProgress(1f)
+                return@withContext targetFile
+            }
+        }
+
+        runCatching { partFile.delete() }
+        onProgress(0f)
+
+        executeWithProxyFallback(proxyPort, readTimeoutSec = 90) { client ->
+            val req = Request.Builder()
+                .url(info.apkDownloadUrl)
+                .header("User-Agent", "Egresscope-Android/${info.versionName}")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("下载安装包失败 (HTTP ${resp.code})")
+                }
+                val body = resp.body ?: throw IllegalStateException("安装包响应为空")
+                val total = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                var lastReportedPermille = -1
+
+                body.byteStream().use { input ->
+                    partFile.outputStream().buffered(64 * 1024).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            downloaded += n
+                            if (total > 0L) {
+                                val permille = ((downloaded * 1000L) / total).toInt().coerceIn(0, 1000)
+                                if (permille != lastReportedPermille) {
+                                    lastReportedPermille = permille
+                                    onProgress(permille / 1000f)
+                                }
+                            } else {
+                                onProgress(null)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (downloaded <= 0L || (info.apkSizeBytes > 0L && downloaded != info.apkSizeBytes)) {
+                    runCatching { partFile.delete() }
+                    throw IllegalStateException("安装包下载不完整（已接收 $downloaded 字节）")
+                }
+
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+                if (expectedSha256 != null && actualSha256 != expectedSha256) {
+                    runCatching { partFile.delete() }
+                    throw IllegalStateException("安装包 SHA-256 校验未通过，请重新下载")
+                }
+            }
+        }
+
+        runCatching { targetFile.delete() }
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            runCatching { partFile.delete() }
+        }
+        onProgress(1f)
+        targetFile
     }
 }

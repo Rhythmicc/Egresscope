@@ -8,6 +8,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -45,6 +46,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -81,6 +83,8 @@ import com.egresscope.android.ui.screens.RulesScreen
 import com.egresscope.android.ui.screens.SettingsScreen
 import com.egresscope.android.ui.theme.EgresscopeTheme
 import com.egresscope.android.ui.theme.LocalBeColors
+import com.egresscope.android.update.AppUpdater
+import java.io.File
 
 private enum class MainTab(val title: String) {
     Overview("概览"),
@@ -121,9 +125,34 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
     var showUpdateDialog by remember { mutableStateOf(false) }
 
     val openBrowserUrl: (String) -> Unit = { url ->
+        if (state.vpnActive && url.endsWith(".apk", ignoreCase = true)) {
+            vm.showToast("下载完成后请先断开 VPN 再点击安装，避免系统安装器卡住")
+        }
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure { vm.showToast("无法打开浏览器: ${it.message}") }
+    }
+
+    val launchApkInstaller: (File) -> Unit = { apkFile ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            vm.showToast("请先开启「允许安装未知应用」，返回后再次点击立即安装")
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { err ->
+                vm.showToast("无法打开安装权限设置: ${err.message}")
+            }
+        } else {
+            runCatching {
+                context.startActivity(AppUpdater.buildInstallApkIntent(context, apkFile))
+            }.onFailure { err ->
+                vm.showToast("调起系统安装器失败: ${err.message}")
+            }
+        }
     }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -322,6 +351,7 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                     onSaveSettings = vm::updateCoreSettings,
                     onUpdateGeoIP = vm::updateGeoIP,
                     onCheckUpdates = { vm.checkForUpdates(silent = false) },
+                    onInstallUpdate = { vm.downloadAndInstallUpdate(launchApkInstaller) },
                     onOpenUrl = openBrowserUrl,
                 )
                 null -> when (currentTab) {
@@ -407,8 +437,10 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
     val avail = state.update.available
     if (showUpdateDialog && avail != null) {
         val upd = state.update
+        val hasCachedApk = !upd.downloadedApkPath.isNullOrBlank()
+        val pct = upd.downloadProgress?.let { (it * 100f).toInt().coerceIn(0, 100) }
         AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = { if (!upd.downloading) showUpdateDialog = false },
             containerColor = c.surface,
             titleContentColor = c.primaryText,
             textContentColor = c.primaryText,
@@ -431,6 +463,27 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                         color = c.secondaryText,
                         fontSize = 11.5.sp,
                     )
+                    if (upd.downloading) {
+                        if (upd.downloadProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { upd.downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = c.accent,
+                                trackColor = c.surfaceInset,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = c.accent,
+                                trackColor = c.surfaceInset,
+                            )
+                        }
+                        Text(
+                            text = if (pct != null) "正在下载更新包 ($pct%)，完成后将自动断开 VPN 并调起安装器…" else "正在下载更新包…",
+                            color = c.secondaryText,
+                            fontSize = 11.sp,
+                        )
+                    }
                     if (avail.releaseNotes.isNotBlank()) {
                         HorizontalDivider(color = c.divider, thickness = 1.dp)
                         Box(
@@ -449,20 +502,38 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
             },
             confirmButton = {
                 TextButton(
+                    enabled = !upd.downloading,
                     onClick = {
-                        showUpdateDialog = false
-                        openBrowserUrl(avail.apkDownloadUrl)
+                        vm.downloadAndInstallUpdate { apkFile ->
+                            showUpdateDialog = false
+                            launchApkInstaller(apkFile)
+                        }
                     },
                 ) {
-                    Text("浏览器下载")
+                    Text(
+                        when {
+                            upd.downloading -> if (pct != null) "下载中 $pct%" else "下载中…"
+                            hasCachedApk -> "立即安装"
+                            else -> "下载并安装"
+                        }
+                    )
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { openBrowserUrl(avail.htmlUrl) }) {
-                        Text("发布页")
+                    TextButton(
+                        enabled = !upd.downloading,
+                        onClick = {
+                            showUpdateDialog = false
+                            openBrowserUrl(avail.apkDownloadUrl)
+                        },
+                    ) {
+                        Text("浏览器下载")
                     }
-                    TextButton(onClick = { showUpdateDialog = false }) {
+                    TextButton(
+                        enabled = !upd.downloading,
+                        onClick = { showUpdateDialog = false },
+                    ) {
                         Text("稍后")
                     }
                 }

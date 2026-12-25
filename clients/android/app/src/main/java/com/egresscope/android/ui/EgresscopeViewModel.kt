@@ -16,8 +16,10 @@ import com.egresscope.android.data.RulesWorkspace
 import com.egresscope.android.data.SmartStatus
 import com.egresscope.android.data.TailscalePingResult
 import com.egresscope.android.data.TrafficSample
+import com.egresscope.android.service.EgresscopeVpnService
 import com.egresscope.android.update.AppUpdater
 import com.egresscope.android.update.UpdateUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +28,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
 
 data class EgresscopeUiState(
     val daemonReady: Boolean = false,
@@ -408,12 +412,20 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }.onSuccess { info ->
                 _uiState.update {
+                    val prevPath = it.update.downloadedApkPath
+                    val keepCached = if (info != null && !prevPath.isNullOrBlank()) {
+                        val f = File(prevPath)
+                        f.isFile && f.name == info.apkName && (info.apkSizeBytes <= 0L || f.length() == info.apkSizeBytes)
+                    } else {
+                        false
+                    }
                     it.copy(
                         update = it.update.copy(
                             checking = false,
                             checkedOnce = true,
                             upToDate = info == null,
                             available = info,
+                            downloadedApkPath = if (keepCached) prevPath else null,
                             error = null,
                         )
                     )
@@ -438,6 +450,84 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
                 if (!silent) {
                     showToast("检查更新失败: ${err.message ?: "网络异常"}")
                 }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(onReadyToInstall: (File) -> Unit) {
+        val upd = _uiState.value.update
+        val avail = upd.available ?: return
+        if (upd.downloading) return
+
+        val appCtx = getApplication<Application>()
+        val st = _uiState.value.status
+        val proxyPort = st.settings.mixedPort.takeIf { st.running && it > 0 }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    update = it.update.copy(
+                        downloading = true,
+                        downloadProgress = 0f,
+                        error = null,
+                    )
+                )
+            }
+            runCatching {
+                val cached = upd.downloadedApkPath?.let(::File)?.takeIf { f ->
+                    f.isFile && f.name == avail.apkName &&
+                        (avail.apkSizeBytes <= 0L || f.length() == avail.apkSizeBytes)
+                }
+                cached ?: AppUpdater.downloadUpdateApk(
+                    info = avail,
+                    cacheDir = appCtx.cacheDir,
+                    proxyPort = proxyPort,
+                    onProgress = { progress ->
+                        _uiState.update { cur ->
+                            if (!cur.update.downloading) cur
+                            else cur.copy(update = cur.update.copy(downloadProgress = progress))
+                        }
+                    },
+                )
+            }.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloading = false,
+                            downloadProgress = 1f,
+                            downloadedApkPath = apkFile.absolutePath,
+                            error = null,
+                        )
+                    )
+                }
+                // Tear down our own VpnService BEFORE handing the APK to Android / MIUI / ColorOS
+                // PackageInstaller so install-time cloud security checks and PackageManager app-freezing
+                // never deadlock over Egresscope's tun0.
+                if (DaemonController.vpnActive.value || DaemonController.vpnBusy.value) {
+                    showToast("正在断开 VPN 以进行安装…")
+                    runCatching { EgresscopeVpnService.stop(appCtx) }
+                    var waitedMs = 0
+                    while ((DaemonController.vpnActive.value || DaemonController.vpnBusy.value) && waitedMs < 2000) {
+                        delay(80)
+                        waitedMs += 80
+                    }
+                    delay(250)
+                }
+                withContext(Dispatchers.Main) {
+                    onReadyToInstall(apkFile)
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "下载更新失败"
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloading = false,
+                            downloadProgress = null,
+                            error = msg,
+                        )
+                    )
+                }
+                showToast("下载更新失败: $msg")
             }
         }
     }

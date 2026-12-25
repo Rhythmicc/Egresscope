@@ -22,6 +22,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -228,6 +229,7 @@ fun SettingsScreen(
     onSaveSettings: (mixedPort: Int, allowLan: Boolean, tunStack: String, logLevel: String) -> Unit,
     onUpdateGeoIP: () -> Unit,
     onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
 ) {
     val c = LocalBeColors.current
@@ -328,7 +330,7 @@ fun SettingsScreen(
                 }
                 BeSecondaryButton(
                     text = if (upd.checking) "检查中…" else "检查更新",
-                    enabled = !upd.checking,
+                    enabled = !upd.checking && !upd.downloading,
                     onClick = onCheckUpdates,
                 )
             }
@@ -339,6 +341,8 @@ fun SettingsScreen(
             }
 
             upd.available?.let { avail ->
+                val pct = upd.downloadProgress?.let { (it * 100f).toInt().coerceIn(0, 100) }
+                val hasCachedApk = !upd.downloadedApkPath.isNullOrBlank()
                 Spacer(Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -347,6 +351,29 @@ fun SettingsScreen(
                     BeStatusPill(label = "新版本 v${avail.versionName}", tone = c.accent, showDot = true)
                     Text(
                         text = formatBytes(avail.apkSizeBytes),
+                        color = c.secondaryText,
+                        fontSize = 11.sp,
+                    )
+                }
+                if (upd.downloading) {
+                    Spacer(Modifier.height(6.dp))
+                    if (upd.downloadProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { upd.downloadProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = c.accent,
+                            trackColor = c.surfaceInset,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = c.accent,
+                            trackColor = c.surfaceInset,
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = if (pct != null) "正在下载 ($pct%)，完成后自动断开 VPN 并安装…" else "正在下载更新包…",
                         color = c.secondaryText,
                         fontSize = 11.sp,
                     )
@@ -365,13 +392,19 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     BePrimaryButton(
-                        text = "浏览器下载",
-                        onClick = { onOpenUrl(avail.apkDownloadUrl) },
+                        text = when {
+                            upd.downloading -> if (pct != null) "下载中 $pct%" else "下载中…"
+                            hasCachedApk -> "立即安装"
+                            else -> "下载并安装"
+                        },
+                        enabled = !upd.downloading,
+                        onClick = onInstallUpdate,
                         modifier = Modifier.weight(1f),
                     )
                     BeSecondaryButton(
-                        text = "发布页",
-                        onClick = { onOpenUrl(avail.htmlUrl) },
+                        text = "浏览器下载",
+                        enabled = !upd.downloading,
+                        onClick = { onOpenUrl(avail.apkDownloadUrl) },
                     )
                 }
             }

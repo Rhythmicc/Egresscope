@@ -341,16 +341,20 @@ func (m *Manager) ClearTUNFD(ctx context.Context) error {
 	m.activeTunHasStat = false
 	wasRunning := m.running
 	embedded := m.embedded
+	androidMode := m.androidMode
 	m.mu.Unlock()
 
 	var err error
 	if wasRunning {
 		st := m.store.GetState()
 		if embedded != nil {
-			// Fast-path: close Mihomo TUN listener immediately (<1ms) without waiting on RuleProviders reload.
+			// Fast-path: close Mihomo TUN listener immediately (<1ms) without waiting on RuleProviders reload
+			// or disk config re-rendering during Android VpnService teardown.
 			err = embedded.UpdateTUN(false, 0, "")
-			if _, writeErr := m.RenderAndWriteConfig(st); writeErr != nil && err == nil {
-				err = writeErr
+			if !androidMode {
+				if _, writeErr := m.RenderAndWriteConfig(st); writeErr != nil && err == nil {
+					err = writeErr
+				}
 			}
 			m.mu.Lock()
 			m.appliedSettings = st.Settings

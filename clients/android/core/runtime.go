@@ -236,14 +236,15 @@ func detachVpnFd() string {
 	if !running || mgr == nil || store == nil {
 		return mustJSON(opResponse{OK: true})
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	clearErr := mgr.ClearTUNFD(ctx)
 	_, _ = store.Update(func(s *config.AppState) error {
 		s.Settings.TUNEnabled = false
 		return nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := mgr.ClearTUNFD(ctx); err != nil {
-		return mustJSON(opResponse{OK: false, Error: err.Error()})
+	if clearErr != nil {
+		return mustJSON(opResponse{OK: false, Error: clearErr.Error()})
 	}
 	return mustJSON(opResponse{OK: true})
 }

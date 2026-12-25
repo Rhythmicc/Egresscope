@@ -26,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class EgresscopeVpnService : VpnService() {
     companion object {
@@ -33,6 +34,22 @@ class EgresscopeVpnService : VpnService() {
         const val ACTION_STOP = "com.egresscope.android.action.STOP_VPN"
         private const val CHANNEL_ID = "egresscope_vpn_channel"
         private const val NOTIFICATION_ID = 1001
+
+        // Bypass system & OEM package installers / install-time cloud security verifiers from the
+        // VPN tunnel so an in-place APK upgrade never deadlocks when PackageManager freezes Egresscope.
+        internal val SYSTEM_INSTALLER_BYPASS_PACKAGES = listOf(
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "com.miui.securitycenter",
+            "com.oplus.appdetail",
+            "com.coloros.appmanager",
+            "com.vivo.appfilter",
+            "com.bbk.appstore",
+            "com.huawei.appmarket",
+            "com.huawei.systemmanager",
+            "com.samsung.android.packageinstaller",
+        )
 
         fun start(context: Context) {
             val intent = Intent(context, EgresscopeVpnService::class.java).apply {
@@ -157,6 +174,11 @@ class EgresscopeVpnService : VpnService() {
         runCatching {
             builder.addDisallowedApplication(packageName)
         }
+        for (installerPkg in SYSTEM_INSTALLER_BYPASS_PACKAGES) {
+            runCatching {
+                builder.addDisallowedApplication(installerPkg)
+            }
+        }
 
         val pfd = runCatching { builder.establish() }.getOrNull()
         if (pfd == null) {
@@ -185,14 +207,17 @@ class EgresscopeVpnService : VpnService() {
 
     private fun stopVpnTunnelLocked() {
         val current = vpnInterface
-        DaemonController.setVpnState(active = false, busy = true)
-        runCatching { DaemonController.detachVpnFd() }
-        NativeBridge.nativeSetProtectCallback(null)
         vpnInterface = null
-        if (current != null) {
-            runCatching { current.close() }
+        DaemonController.setVpnState(active = false, busy = true)
+        try {
+            runCatching { DaemonController.detachVpnFd() }
+        } finally {
+            NativeBridge.nativeSetProtectCallback(null)
+            if (current != null) {
+                runCatching { current.close() }
+            }
+            DaemonController.setVpnState(active = false, busy = false)
         }
-        DaemonController.setVpnState(active = false, busy = false)
     }
 
     override fun onRevoke() {
@@ -210,10 +235,19 @@ class EgresscopeVpnService : VpnService() {
 
     override fun onDestroy() {
         runBlocking(Dispatchers.IO) {
-            vpnMutex.withLock {
-                stopVpnTunnelLocked()
+            withTimeoutOrNull(1500L) {
+                vpnMutex.withLock {
+                    stopVpnTunnelLocked()
+                }
             }
         }
+        // Guarantee kernel tun0 ParcelFileDescriptor is closed immediately even if mutex/JNI timed out.
+        vpnInterface?.let { leftover ->
+            vpnInterface = null
+            NativeBridge.nativeSetProtectCallback(null)
+            runCatching { leftover.close() }
+        }
+        DaemonController.setVpnState(active = false, busy = false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         scope.cancel()
         super.onDestroy()
