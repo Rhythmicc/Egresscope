@@ -438,6 +438,7 @@ body { font-size: 15px; }
   .gateway-page,
   .system-page { display: flex; flex-direction: column; }
   .proxy-workbench-head,
+  .strategies-page > .inline-message,
   .rules-hero,
   .rule-stat-grid,
   .subscriptions-hero,
@@ -447,8 +448,40 @@ body { font-size: 15px; }
   .gateway-page > .inline-message,
   .system-page > .strategy-intro,
   .system-page > .system-message { flex: 0 0 auto; }
-  .proxy-groups { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-right: 4px; }
-  .smart-eval-workspace { min-height: 0; flex: 1 1 auto; align-content: start; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 4px 20px 0; }
+
+  .main-content > .page-content.subscriptions-page {
+    max-width: none;
+    margin-inline: 0;
+    padding: 22px max(26px, calc((100% - 1268px) / 2)) 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  .main-content > .page-content.strategies-page {
+    max-width: none;
+    margin-inline: 0;
+    padding: 16px max(26px, calc((100% - 1268px) / 2)) 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  .main-content > .page-content.gateway-page {
+    max-width: none;
+    margin-inline: 0;
+    padding: 16px max(26px, calc((100% - 1068px) / 2)) 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  .subscriptions-page::after,
+  .strategies-page::after,
+  .gateway-page::after { content: ""; display: block; flex: 0 0 28px; }
+
+  .proxy-groups { flex: 0 0 auto; overflow: visible; padding-right: 0; }
+  .smart-eval-workspace { flex: 0 0 auto; align-content: start; overflow: visible; padding: 0; }
 
   .rule-set-panel { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; overflow: hidden; }
   .rule-toolbar,
@@ -458,22 +491,19 @@ body { font-size: 15px; }
   .custom-rules-panel .compact-panel-head { flex: 0 0 auto; }
   .custom-rule-list { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 
-  .main-content > .page-content.subscriptions-page { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
   .subscription-panel,
   .combo-panel { flex: 0 0 auto; display: flex; flex-direction: column; overflow: visible; }
-  .subscriptions-page::after { content: ""; display: block; flex: 0 0 24px; }
   .subscription-panel-head { flex: 0 0 auto; }
   .subscription-list { flex: 0 0 auto; align-content: start; overflow: visible; }
 
   .gateway-page > .proxy-access,
-  .gateway-page > .gateway-kernel { min-height: 0; flex: 1 1 auto; align-content: start; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
-  .gateway-runtime,
-  .gateway-events { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding-right: 4px; }
-  .gateway-events { display: flex; flex-direction: column; overflow: hidden; }
+  .gateway-page > .gateway-kernel,
+  .gateway-runtime { flex: 0 0 auto; align-content: start; overflow: visible; padding-right: 0; }
+  .gateway-events { flex: 0 0 auto; display: flex; flex-direction: column; overflow: visible; padding-right: 0; }
   .gateway-events .event-toolbar { flex: 0 0 auto; }
-  .gateway-events .event-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
+  .gateway-events .event-list { flex: 0 0 auto; overflow: clip; }
   .gateway-page > .gateway-summary { flex: 0 0 auto; }
-  .gateway-page > .managed-devices { min-height: 0; flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; }
+  .gateway-page > .managed-devices { flex: 0 0 auto; overflow: clip; }
   .gateway-page .device-editor-head { position: sticky; top: 0; z-index: 2; }
 
   .system-page .users-panel { min-height: 0; flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; }
@@ -588,6 +618,9 @@ body { font-size: 15px; }
   .sidebar .collapse-button { width: 44px; margin-inline: auto; }
   .sidebar + .main-shell, .sidebar.is-collapsed + .main-shell { margin-left: 68px; }
   .page-content { padding-inline: 14px; }
+  .main-content > .page-content.subscriptions-page,
+  .main-content > .page-content.strategies-page,
+  .main-content > .page-content.gateway-page { padding-inline: 14px; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-columns, .dashboard-columns.viewer-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-charts { grid-template-columns: minmax(0, 1.65fr) minmax(245px, .85fr); }
