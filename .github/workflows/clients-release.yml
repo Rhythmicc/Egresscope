@@ -98,6 +98,11 @@ jobs:
           fi
       - name: Build Android core & APKs
         working-directory: clients/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          EGRESSCOPE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          EGRESSCOPE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          EGRESSCOPE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./scripts/build-apk.sh
       - uses: actions/upload-artifact@v7
         with:

@@ -19,14 +19,31 @@ if [[ "${SKIP_CORE_BUILD:-0}" != "1" ]]; then
   "${ROOT_DIR}/scripts/build-core.sh"
 fi
 
-# Prepare a persistent local release signing keystore outside the repository
+# Prepare release signing keystore:
+# 1. Explicit EGRESSCOPE_KEYSTORE_PATH
+# 2. Base64-encoded ANDROID_KEYSTORE_BASE64 (used in GitHub Actions CI)
+# 3. Local developer fallback ~/.egresscope/android-release.jks (blocked on CI to prevent ephemeral random certs)
 KEYSTORE_DIR="${HOME}/.egresscope"
-KEYSTORE_PATH="${EGRESSCOPE_KEYSTORE_PATH:-${KEYSTORE_DIR}/android-release.jks}"
+TEMP_KEYSTORE_FILE=""
+if [[ -n "${EGRESSCOPE_KEYSTORE_PATH:-}" ]]; then
+  KEYSTORE_PATH="${EGRESSCOPE_KEYSTORE_PATH}"
+elif [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+  TEMP_KEYSTORE_FILE="$(mktemp "${TMPDIR:-/tmp}/egresscope-ks.XXXXXX.jks")"
+  chmod 0600 "${TEMP_KEYSTORE_FILE}"
+  printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${TEMP_KEYSTORE_FILE}"
+  KEYSTORE_PATH="${TEMP_KEYSTORE_FILE}"
+else
+  KEYSTORE_PATH="${KEYSTORE_DIR}/android-release.jks"
+fi
 KEYSTORE_PASS="${EGRESSCOPE_KEYSTORE_PASSWORD:-egresscope-release-keystore}"
 KEY_ALIAS="${EGRESSCOPE_KEY_ALIAS:-egresscope}"
 KEY_PASS="${EGRESSCOPE_KEY_PASSWORD:-${KEYSTORE_PASS}}"
 
 if [[ ! -f "${KEYSTORE_PATH}" ]]; then
+  if [[ "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    echo "ERROR: Android release keystore missing in CI! Configure ANDROID_KEYSTORE_BASE64 secret so releases always keep a consistent signing certificate." >&2
+    exit 1
+  fi
   mkdir -p "${KEYSTORE_DIR}"
   chmod 0700 "${KEYSTORE_DIR}"
   echo "Generating local Android release signing keystore at ${KEYSTORE_PATH}..."
@@ -71,6 +88,9 @@ AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
 SIGN_STAGE="$(mktemp -d)"
 cleanup_stage() {
   rm -rf "${SIGN_STAGE}"
+  if [[ -n "${TEMP_KEYSTORE_FILE:-}" && -f "${TEMP_KEYSTORE_FILE}" ]]; then
+    rm -f "${TEMP_KEYSTORE_FILE}"
+  fi
 }
 trap cleanup_stage EXIT
 
@@ -101,6 +121,7 @@ resign_canonical_apk() {
     --ks-pass "pass:${KEYSTORE_PASS}" \
     --ks-key-alias "${KEY_ALIAS}" \
     --key-pass "pass:${KEY_PASS}" \
+    --v1-signer-name CERT \
     --min-sdk-version 21 \
     --v1-signing-enabled true \
     --v2-signing-enabled true \
