@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Rhythmicc/Egresscope/clients/core/agent"
 	"github.com/Rhythmicc/Egresscope/clients/core/api"
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
@@ -23,6 +24,10 @@ import (
 )
 
 func main() {
+	if handled, exitCode := agent.MaybeRunSubcommand(os.Args); handled {
+		os.Exit(exitCode)
+	}
+
 	defaultDataDir := defaultUserDataDir()
 
 	var (
@@ -88,6 +93,7 @@ func main() {
 	}
 
 	ipcToken := config.GenerateRandomHex(24)
+	agentToken := "ega_" + config.GenerateRandomHex(24)
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stopSignals()
@@ -101,6 +107,7 @@ func main() {
 		Mode:       *mode,
 		Privileged: privileged,
 		IPCToken:   ipcToken,
+		AgentToken: agentToken,
 		IPCPort:    *ipcPort,
 		OnShutdown: func() {
 			select {
@@ -136,6 +143,7 @@ func main() {
 		PID:        os.Getpid(),
 		IPCAddr:    ipcAddr,
 		IPCToken:   ipcToken,
+		AgentToken: agentToken,
 		Mode:       *mode,
 		Privileged: privileged,
 		StartedAt:  time.Now().UTC(),

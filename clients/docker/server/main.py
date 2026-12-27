@@ -27,8 +27,15 @@ import httpcore
 import websockets
 import yaml
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from .agent_access import (
+    AgentAccessStore,
+    AgentAuthError,
+    authorize_docker_agent_request,
+    redact_agent_combos_payload,
+    redact_agent_subscriptions_payload,
+)
 from .auth import AuthStore as AuthRepository
 from .auth import LoginRateLimiter
 from .config import Settings
@@ -117,6 +124,7 @@ from .geoip import (
 )
 from .schemas import (
     AISettingsRequest,
+    AgentAccessUpdateRequest,
     ChangePasswordRequest,
     ComboRequest,
     ComboUpdateRequest,
@@ -1637,6 +1645,39 @@ class RuleWorkspace:
         os.chmod(temporary, 0o600)
         os.replace(temporary, path)
 
+    @property
+    def applied_snapshot_path(self) -> Path:
+        return self.path.with_name("managed-rules.applied.json")
+
+    @_serialized_rule_operation
+    def ensure_applied_snapshot(self) -> None:
+        if self.applied_snapshot_path.exists():
+            return
+        workspace = self._load()
+        if workspace is not None:
+            self.commit_applied_snapshot(workspace)
+
+    @_serialized_rule_operation
+    def commit_applied_snapshot(self, workspace: dict[str, Any] | None = None) -> None:
+        target = workspace if workspace is not None else self._load()
+        if target is None:
+            return
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.applied_snapshot_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(target, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.applied_snapshot_path)
+
+    @_serialized_rule_operation
+    def restore_applied_snapshot_file(self) -> bool:
+        if not self.applied_snapshot_path.exists():
+            return False
+        payload = json.loads(self.applied_snapshot_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("version") != 2:
+            return False
+        self._save(payload)
+        return True
+
     @staticmethod
     def _touch(workspace: dict[str, Any]) -> None:
         workspace["revision"] = int(workspace.get("revision") or 0) + 1
@@ -1976,7 +2017,7 @@ class RuleWorkspace:
             mantle_nodes=g94_raw["mantleNodes"],
         )
 
-    async def apply(self, restoring: bool = False) -> dict[str, Any]:
+    async def apply(self, restoring: bool = False, save_applied_snapshot: bool = True) -> dict[str, Any]:
         async with self.lock:
             try:
                 workspace, config, enabled = await asyncio.to_thread(self.compile)
@@ -1991,11 +2032,20 @@ class RuleWorkspace:
                 workspace["appliedRevision"] = workspace.get("revision", 1)
                 workspace["appliedAt"] = int(time.time())
                 await asyncio.to_thread(self._save, workspace)
+                if save_applied_snapshot:
+                    await asyncio.to_thread(self.commit_applied_snapshot, workspace)
                 self.last_error = None
                 return {"ok": True, "revision": workspace["revision"], "rules": len(enabled), "restored": restoring}
             except Exception as exc:
                 self.last_error = str(exc)
                 raise
+
+    async def rollback_to_applied_snapshot(self) -> bool:
+        restored = await asyncio.to_thread(self.restore_applied_snapshot_file)
+        if not restored:
+            return False
+        await self.apply(restoring=True, save_applied_snapshot=True)
+        return True
 
     async def prepare_managed_config(self) -> None:
         """Prepare the durable startup config without mutating the live core."""
@@ -2011,6 +2061,7 @@ class RuleWorkspace:
 
 
 rule_workspace = RuleWorkspace()
+agent_access = AgentAccessStore(_db)
 
 
 class GitHubSyncStore:
@@ -3541,13 +3592,46 @@ def _usage_flow(device_name: str, rows: list[Any]) -> dict[str, Any]:
 
 
 def current_user(
+    request: Request,
     egresscope_session: str | None = Cookie(default=None),
     ssslab_session: str | None = Cookie(default=None),
 ) -> dict[str, Any]:
+    cached_agent = getattr(request.state, "agent_user", None)
+    if isinstance(cached_agent, dict):
+        return cached_agent
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.startswith("Bearer "):
+        raw_token = auth_header[7:].strip()
+        try:
+            agent_user = agent_access.verify_bearer(raw_token)
+            request.state.agent_user = agent_user
+            return agent_user
+        except AgentAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     user = auth.verify(egresscope_session or ssslab_session)
     if not user:
         raise HTTPException(status_code=401, detail="请先登录")
     return user
+
+
+def _should_agent_rollback(request: Request, user: dict[str, Any]) -> bool:
+    if not user.get("isAgent"):
+        return False
+    hdr = (request.headers.get("X-Egresscope-Rollback") or "").strip().lower()
+    if hdr in {"0", "false", "off"}:
+        return False
+    if hdr in {"1", "true", "on"}:
+        return True
+    return bool(user.get("autoRollback", True))
+
+
+async def _gateway_proxy_healthy() -> bool:
+    try:
+        snapshot = await health_monitor.probe_gateway(force=True)
+    except Exception:
+        return False
+    proxy_info = snapshot.get("proxy") if isinstance(snapshot, dict) else None
+    return bool(isinstance(proxy_info, dict) and proxy_info.get("ok"))
 
 
 def admin_user(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
@@ -3785,6 +3869,41 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Egresscope API", version="0.2.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def enforce_agent_guardrails(request: Request, call_next: Any) -> Response:
+    """Authenticate Bearer AI Agent tokens early and enforce tiered permission gates."""
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.startswith("Bearer "):
+        raw_token = auth_header[7:].strip()
+        try:
+            agent_user = await asyncio.to_thread(agent_access.verify_bearer, raw_token)
+            body_bytes = b""
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                body_bytes = await request.body()
+            authorize_docker_agent_request(
+                request.method,
+                request.url.path,
+                body_bytes,
+                allow_high_risk=bool(agent_user.get("allowHighRisk", False)),
+            )
+            request.state.agent_user = agent_user
+            if (
+                request.url.path.startswith("/api/rules/")
+                and request.url.path != "/api/rules/apply"
+                and request.method in {"POST", "PATCH", "PUT", "DELETE"}
+            ):
+                try:
+                    await asyncio.to_thread(rule_workspace.ensure_applied_snapshot)
+                except Exception:
+                    pass
+        except AgentAuthError as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"code": exc.code, "detail": exc.detail, "error": exc.detail},
+            )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -4145,6 +4264,8 @@ async def subscription_list(user: dict[str, Any] = Depends(current_user)) -> dic
     if user.get("role") == "admin":
         result["g94"] = await asyncio.to_thread(g94_supervisor.status)
         result["gatewayPool"] = await asyncio.to_thread(subscriptions.gateway_pool_summary)
+    if user.get("isAgent"):
+        redact_agent_subscriptions_payload(result)
     return result
 
 
@@ -4626,6 +4747,8 @@ async def combo_list(user: dict[str, Any] = Depends(current_user)) -> dict[str, 
             probes,
             active_in_gateway=bool(item.get("gatewayEnabled")),
         )
+    if user.get("isAgent"):
+        redact_agent_combos_payload(items)
     return {"combos": items}
 
 
@@ -5881,7 +6004,12 @@ def _affected_connection_ids_for_groups(payload: dict[str, Any], group_names: se
 
 
 @app.put("/api/strategies/{group_name}")
-async def select_strategy(group_name: str, request: StrategySelectRequest, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+async def select_strategy(
+    group_name: str,
+    request: StrategySelectRequest,
+    raw_request: Request,
+    user: dict[str, Any] = Depends(current_user),
+) -> Any:
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail="只有管理员可以切换策略")
     started = time.monotonic()
@@ -5899,6 +6027,10 @@ async def select_strategy(group_name: str, request: StrategySelectRequest, user:
     members = [str(item) for item in (group.get("all") or [])]
     if request.name not in members:
         raise HTTPException(status_code=422, detail="目标节点不属于该策略组，请刷新页面后重试")
+    previous_selected = str(group.get("now") or "")
+    guard_rollback = _should_agent_rollback(raw_request, user)
+    pre_healthy = await _gateway_proxy_healthy() if guard_rollback else False
+    require_conn = (raw_request.headers.get("X-Egresscope-Require-Connectivity") or "").strip() == "1"
     affected_ids: list[str] = []
     snapshot_available = True
     if request.reconnect:
@@ -5910,6 +6042,20 @@ async def select_strategy(group_name: str, request: StrategySelectRequest, user:
         await mihomo.select(group_name, request.name)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="策略切换失败") from exc
+    if guard_rollback and (pre_healthy or require_conn):
+        if not await _gateway_proxy_healthy():
+            rolled_back = False
+            if previous_selected and previous_selected in members:
+                try:
+                    await mihomo.select(group_name, previous_selected)
+                    rolled_back = True
+                except httpx.HTTPError:
+                    pass
+            msg = f"切换策略组 {_display_name(group_name)} 后网关外网连通性自检失败，已自动回滚至 {_display_name(previous_selected or '原节点')}"
+            return JSONResponse(
+                status_code=409,
+                content={"code": "connectivity_rollback", "detail": msg, "error": msg, "rolledBack": rolled_back},
+            )
     closed = failed = 0
     if affected_ids:
         closed, failed = await mihomo.close_connections(affected_ids)
@@ -6246,15 +6392,96 @@ async def move_custom_rule(rule_id: str, request: RuleMoveRequest, _: dict[str, 
 
 
 @app.post("/api/rules/apply")
-async def apply_rules(admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+async def apply_rules(raw_request: Request, admin: dict[str, Any] = Depends(admin_user)) -> Any:
+    guard_rollback = _should_agent_rollback(raw_request, admin)
+    pre_healthy = await _gateway_proxy_healthy() if guard_rollback else False
+    require_conn = (raw_request.headers.get("X-Egresscope-Require-Connectivity") or "").strip() == "1"
     try:
-        result = await rule_workspace.apply()
+        result = await rule_workspace.apply(save_applied_snapshot=not guard_rollback)
+        if guard_rollback:
+            if pre_healthy or require_conn:
+                if not await _gateway_proxy_healthy():
+                    rolled_back = False
+                    try:
+                        rolled_back = await rule_workspace.rollback_to_applied_snapshot()
+                    except Exception:
+                        logger.warning("agent rule auto-rollback failed", exc_info=True)
+                    msg = "规则应用后网关外网连通性自检失败，已自动回滚至变更前安全规则"
+                    await asyncio.to_thread(
+                        _record_gateway_event,
+                        "warning",
+                        "rules",
+                        "AI Agent 规则变更触发断网自动回滚",
+                        msg,
+                        {"rolledBack": rolled_back},
+                    )
+                    return JSONResponse(
+                        status_code=409,
+                        content={"code": "connectivity_rollback", "detail": msg, "error": msg, "rolledBack": rolled_back},
+                    )
+            await asyncio.to_thread(rule_workspace.commit_applied_snapshot)
         await asyncio.to_thread(_record_gateway_event, "info", "rules", "分流规则已应用", "新的规则顺序已热重载到 mihomo。", {"actorId": admin["id"]})
         return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="mihomo 拒绝了新规则配置，现有配置保持不变") from exc
+
+
+@app.get("/api/agent/policy")
+async def get_agent_policy(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    policy = await asyncio.to_thread(agent_access.get_public)
+    return {"isAgent": bool(user.get("isAgent")), "policy": policy}
+
+
+@app.get("/api/agent/access")
+async def get_agent_access(admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    if admin.get("isAgent"):
+        raise HTTPException(status_code=403, detail="AI Agent 无权访问令牌管理")
+    return {"agent": await asyncio.to_thread(agent_access.get_public)}
+
+
+@app.put("/api/agent/access")
+async def update_agent_access(
+    request: AgentAccessUpdateRequest,
+    admin: dict[str, Any] = Depends(admin_user),
+) -> dict[str, Any]:
+    if admin.get("isAgent"):
+        raise HTTPException(status_code=403, detail="AI Agent 无权修改自身安全策略")
+    updated = await asyncio.to_thread(
+        agent_access.update_policy,
+        enabled=request.enabled,
+        allow_high_risk=request.allowHighRisk,
+        auto_rollback=request.autoRollback,
+    )
+    await asyncio.to_thread(
+        _record_audit,
+        admin["id"],
+        "update",
+        "agent_access",
+        "policy",
+        "ok",
+        {"enabled": updated["enabled"], "allowHighRisk": updated["allowHighRisk"], "autoRollback": updated["autoRollback"]},
+    )
+    return {"agent": updated}
+
+
+@app.post("/api/agent/access/token")
+async def rotate_agent_access_token(admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    if admin.get("isAgent"):
+        raise HTTPException(status_code=403, detail="AI Agent 无权签发或轮换令牌")
+    raw_token, public = await asyncio.to_thread(agent_access.rotate_token)
+    await asyncio.to_thread(_record_audit, admin["id"], "rotate_token", "agent_access", "token")
+    return {"token": raw_token, "agent": public}
+
+
+@app.delete("/api/agent/access/token")
+async def revoke_agent_access_token(admin: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
+    if admin.get("isAgent"):
+        raise HTTPException(status_code=403, detail="AI Agent 无权吊销令牌")
+    public = await asyncio.to_thread(agent_access.revoke_token)
+    await asyncio.to_thread(_record_audit, admin["id"], "revoke_token", "agent_access", "token")
+    return {"agent": public}
 
 
 def _spa_fallback(full_path: str, static_dir: Path) -> FileResponse:

@@ -37,12 +37,12 @@ if [[ ! -f "${BUILD_DIR}/AppIcon.icns" ]] || [[ ! -f "${BUILD_DIR}/AppIcon.png" 
 fi
 
 REPO_VERSION_FILE="${ROOT_DIR}/../../APP_VERSION"
-DEFAULT_APP_VERSION="0.2.2"
+DEFAULT_APP_VERSION="0.2.3"
 if [[ -f "${REPO_VERSION_FILE}" ]]; then
   DEFAULT_APP_VERSION="$(tr -d '[:space:]' < "${REPO_VERSION_FILE}")"
 fi
 APP_VERSION="${APP_VERSION:-${DEFAULT_APP_VERSION}}"
-APP_BUILD="${APP_BUILD:-17}"
+APP_BUILD="${APP_BUILD:-18}"
 
 DAEMON_LDFLAGS="-s -w -X github.com/Rhythmicc/Egresscope/clients/core/service.DaemonVersion=${APP_VERSION}-${APP_BUILD} -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/tailscale/version.shortStamp=1.102.3 -X github.com/metacubex/tailscale/version.longStamp=1.102.3-tff0ecd818 -X github.com/metacubex/tailscale/version.gitCommitStamp=ff0ecd818181"
 

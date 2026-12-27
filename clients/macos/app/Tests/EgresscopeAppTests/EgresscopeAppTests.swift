@@ -266,4 +266,17 @@ final class EgresscopeAppTests: XCTestCase {
         try Data("egresscoped-v2-longer".utf8).write(to: installed)
         XCTAssertTrue(ServiceBinaryVerifier.binaryDiffers(bundledURL: bundled, installedURL: installed))
     }
+
+    func testAgentAccessConfigDefaultsAndMCPJSONGeneration() throws {
+        let legacySettingsJSON = #"{"mode":"rule","mixedPort":7890}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(Settings.self, from: legacySettingsJSON)
+        XCTAssertTrue(decoded.agent.enabled)
+        XCTAssertFalse(decoded.agent.allowHighRisk)
+        XCTAssertTrue(decoded.agent.autoRollback)
+
+        let mcpJSON = AppState.buildLocalMCPConfigJSON(daemonPath: "/Applications/Egresscope.app/Contents/MacOS/egresscoped")
+        XCTAssertTrue(mcpJSON.contains("\"egresscope\""))
+        XCTAssertTrue(mcpJSON.contains("/Applications/Egresscope.app/Contents/MacOS/egresscoped"))
+        XCTAssertTrue(mcpJSON.contains("\"mcp\""))
+    }
 }

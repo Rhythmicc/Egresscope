@@ -39,7 +39,19 @@ Egresscope 是一套围绕 [mihomo](https://github.com/MetaCubeX/mihomo) 构建�
 - 可选 DeepSeek / OpenRouter 辅助生成节点过滤建议
 - 管理员与普通用户隔离；普通用户只读授权设备并管理自己的订阅
 - 网关设置 → 代理接入：管理员可查看实时 HTTP/SOCKS5 地址、端口、认证账户和免认证来源，或一键复制含 `BASIC_PROXY` 及大小写代理环境变量的终端配置；密码默认隐藏，点击显示或复制时才读取
+- **AI Agent 原生接入（`egressctl` CLI + `SKILL.md` + 精简版 stdio MCP）**：同一套无依赖 Go 工具链同时支持控制本机 macOS 客户端与远程 Docker 网关，内置敏感凭证脱敏、高危操作分级锁定与**写操作防断网自动回滚**
 - 深浅色主题，以及桌面、平板和手机响应式布局
+
+## AI Agent 接入（Claude Code / Codex / Antigravity / Cursor）
+
+Egresscope 在 `egresscoped` 单二进制中直接内置了 **JSON CLI（`egressctl`）**、**Agent Skill（[`skills/egresscope/SKILL.md`](skills/egresscope/SKILL.md)）** 与 **6 工具高内聚 stdio MCP Server**，无需额外安装 Node.js 或 Python 运行时：
+
+- **macOS 桌面端一键启用**：打开 Egresscope **设置 → AI Agent 接入**，点击 **「安装 CLI & Skill」** 即可自动创建 `~/.local/bin/egressctl` 并将 `SKILL.md` 同步至 `~/.agents/skills/egresscope/` 与 `~/.claude/skills/egresscope/`；对于不支持终端工具的桌面对话客户端，点击 **「复制 MCP 配置」** 即可接入。
+- **Docker 网关端远程纳管**：打开 Web 面板 **网关设置 → AI Agent**，签发专用受限令牌（`ega_...`，仅保存 SHA-256 摘要且自动剥离订阅交付 Token 与代理账户密码），一键复制 `EGRESSCOPE_GATEWAY_URL` + `EGRESSCOPE_AGENT_TOKEN` 环境变量或远程 MCP 配置。
+- **三大安全护栏**：
+  1. **敏感凭证零泄露**：自动掩码上游订阅链接、剥离交付路径与 Tailscale `AuthKey`。
+  2. **分级权限门禁**：日常排障（`egressctl diagnose --target codex --probe`）、分流规则增改、节点切换与测速开箱可用；删订阅、关代理、重置全部规则集与登出组网默认锁定，仅在用户手动开启「允许高危变更」时放行（且 Agent 无法篡改自身权限开关）。
+  3. **防断网自动回滚**：规则或策略变更后自动校验外网（及可选 `--verify-url`）连通性，一旦破坏连通性立即在守护进程侧还原快照，防止云端 Agent 把自己改断网失联。
 
 ## 桌面与移动客户端（macOS / Android）
 

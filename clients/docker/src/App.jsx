@@ -50,6 +50,7 @@ import {
 } from "recharts";
 import { api, subscribeLive } from "./api";
 import { ProxyAccessPanel } from "./features/gateway/ProxyAccessPanel";
+import { AgentAccessPanel } from "./features/gateway/AgentAccessPanel";
 import { GatewayRuntimePanel } from "./features/gateway/GatewayRuntimePanel";
 import { RulesPage } from "./features/rules/RulesPage";
 import { canOpenPage, PAGE_TITLES, pageDefinition } from "./app/page-map";
@@ -548,6 +549,7 @@ function GatewayPage({ canManage, onCheckHealth, checkingHealth }) {
       <Tabs value={tab} onValueChange={setTab} variant="segment" className="beui-tabs-host">
         <TabsList>
           {canManage && <TabsTrigger value="proxy" className="px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap">代理接入</TabsTrigger>}
+          {canManage && <TabsTrigger value="agent" className="px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap">AI Agent</TabsTrigger>}
           {[["runtime", "运行统计"], ["events", "事件记录"], ["devices", "设备管理"], ["regions", "地区库"]].map(([id, label]) => (
             <TabsTrigger key={id} value={id} className="px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap">{label}</TabsTrigger>
           ))}
@@ -559,6 +561,7 @@ function GatewayPage({ canManage, onCheckHealth, checkingHealth }) {
     </div>
     {message && <div className="inline-message">{message}</div>}
     {tab === "proxy" && canManage && <ProxyAccessPanel />}
+    {tab === "agent" && canManage && <AgentAccessPanel />}
     {tab === "runtime" && (
       <GatewayRuntimePanel
         runtime={runtime}

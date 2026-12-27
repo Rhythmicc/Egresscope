@@ -137,7 +137,7 @@ enum AppUpdater {
     static var currentVersion: String {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "0.2.2" : raw
+        return raw.isEmpty ? "0.2.3" : raw
     }
 
     static var currentBuild: String {

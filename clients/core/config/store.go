@@ -45,20 +45,38 @@ type Profile struct {
 	RawFile    string    `json:"rawFile"`
 }
 
+// AgentAccessConfig controls AI Agent (CLI / MCP) access permissions and anti-lockout rollback.
+type AgentAccessConfig struct {
+	Enabled       bool `json:"enabled"`
+	AllowHighRisk bool `json:"allowHighRisk"`
+	AutoRollback  bool `json:"autoRollback"`
+}
+
+// DefaultAgentAccessConfig returns safe default AI Agent guardrails:
+// daily read/diagnostics/routing writes enabled, high-risk actions blocked, connectivity rollback enabled.
+func DefaultAgentAccessConfig() AgentAccessConfig {
+	return AgentAccessConfig{
+		Enabled:       true,
+		AllowHighRisk: false,
+		AutoRollback:  true,
+	}
+}
+
 // Settings holds persisted daemon and core preferences.
 type Settings struct {
-	ProxyEnabled      bool            `json:"proxyEnabled"`
-	Mode              string          `json:"mode"`
-	MixedPort         int             `json:"mixedPort"`
-	AllowLAN          bool            `json:"allowLan"`
-	SystemProxy       bool            `json:"systemProxy"`
-	TUNEnabled        bool            `json:"tunEnabled"`
-	TUNStack          string          `json:"tunStack"`
-	LogLevel          string          `json:"logLevel"`
-	ControllerAddr    string          `json:"controllerAddr"`
-	GeoAutoUpdate     bool            `json:"geoAutoUpdate"`
-	GeoUpdateInterval int             `json:"geoUpdateInterval"`
-	Tailscale         TailscaleConfig `json:"tailscale"`
+	ProxyEnabled      bool              `json:"proxyEnabled"`
+	Mode              string            `json:"mode"`
+	MixedPort         int               `json:"mixedPort"`
+	AllowLAN          bool              `json:"allowLan"`
+	SystemProxy       bool              `json:"systemProxy"`
+	TUNEnabled        bool              `json:"tunEnabled"`
+	TUNStack          string            `json:"tunStack"`
+	LogLevel          string            `json:"logLevel"`
+	ControllerAddr    string            `json:"controllerAddr"`
+	GeoAutoUpdate     bool              `json:"geoAutoUpdate"`
+	GeoUpdateInterval int               `json:"geoUpdateInterval"`
+	Tailscale         TailscaleConfig   `json:"tailscale"`
+	Agent             AgentAccessConfig `json:"agent"`
 }
 
 // AppState is persisted to state.json under the daemon data directory.
@@ -161,6 +179,7 @@ type RuntimeInfo struct {
 	PID        int       `json:"pid"`
 	IPCAddr    string    `json:"ipcAddr"`
 	IPCToken   string    `json:"ipcToken"`
+	AgentToken string    `json:"agentToken,omitempty"`
 	Mode       string    `json:"mode"`
 	Privileged bool      `json:"privileged"`
 	StartedAt  time.Time `json:"startedAt"`
@@ -249,6 +268,7 @@ func DefaultSettings() Settings {
 			AcceptRoutes: true,
 			AcceptDNS:    true,
 		},
+		Agent: DefaultAgentAccessConfig(),
 	}
 }
 
@@ -354,12 +374,18 @@ func (s *Store) Load() (AppState, error) {
 		Settings map[string]json.RawMessage `json:"settings"`
 	}
 	hasProxyEnabledKey := false
+	hasAgentKey := false
 	if err := json.Unmarshal(raw, &rawEnvelope); err == nil && rawEnvelope.Settings != nil {
 		_, hasProxyEnabledKey = rawEnvelope.Settings["proxyEnabled"]
+		_, hasAgentKey = rawEnvelope.Settings["agent"]
 	}
 	changed := normalizeStateDefaults(&st)
 	if !hasProxyEnabledKey {
 		st.Settings.ProxyEnabled = len(st.EffectiveActiveProfileIDs()) > 0 && (st.Settings.SystemProxy || st.Settings.TUNEnabled)
+		changed = true
+	}
+	if !hasAgentKey {
+		st.Settings.Agent = DefaultAgentAccessConfig()
 		changed = true
 	}
 	if changed {

@@ -204,7 +204,53 @@ func isLoopbackServer(host string) bool {
 	return false
 }
 
-// SanitizeDisplayURL redacts userinfo, sensitive query tokens, and long path tokens for safe UI/API display.
+var safeDisplayQueryKeys = map[string]bool{
+	"flag":    true,
+	"locale":  true,
+	"lang":    true,
+	"target":  true,
+	"ver":     true,
+	"version": true,
+	"udp":     true,
+	"tfo":     true,
+	"scv":     true,
+	"emoji":   true,
+}
+
+func isSafeQueryVal(s string) bool {
+	if s == "" || len(s) > 16 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// SanitizeAgentURL masks a subscription URL down to scheme://host/•••• so zero path or query
+// metadata can leak into AI Agent contexts.
+func SanitizeAgentURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	scheme := parsed.Scheme
+	if scheme == "" {
+		scheme = "https"
+	}
+	return scheme + "://" + parsed.Host + "/••••"
+}
+
+// SanitizeDisplayURL redacts userinfo, non-whitelisted query parameters (including keyless Base64 blobs),
+// and opaque path tokens for safe UI/API display.
 func SanitizeDisplayURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -235,16 +281,33 @@ func SanitizeDisplayURL(rawURL string) string {
 	}
 
 	if parsed.RawQuery != "" {
-		q := parsed.Query()
-		for k := range q {
-			lk := strings.ToLower(k)
-			if strings.Contains(lk, "token") || strings.Contains(lk, "key") || strings.Contains(lk, "secret") ||
-				strings.Contains(lk, "pass") || strings.Contains(lk, "auth") || strings.Contains(lk, "uuid") ||
-				strings.Contains(lk, "code") {
-				q.Set(k, "••••")
+		rawPairs := strings.Split(parsed.RawQuery, "&")
+		keptSafe := make([]string, 0, len(rawPairs))
+		redactedAny := false
+		for _, pair := range rawPairs {
+			if pair == "" {
+				continue
+			}
+			rawK, rawV, hasEq := strings.Cut(pair, "=")
+			if !hasEq {
+				redactedAny = true
+				continue
+			}
+			k, errK := url.QueryUnescape(rawK)
+			v, errV := url.QueryUnescape(rawV)
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if errK == nil && errV == nil && safeDisplayQueryKeys[lk] && isSafeQueryVal(v) {
+				keptSafe = append(keptSafe, url.QueryEscape(lk)+"="+url.QueryEscape(v))
+			} else if errK == nil && len(lk) > 0 && len(lk) <= 16 && isSafeQueryVal(lk) {
+				keptSafe = append(keptSafe, url.QueryEscape(lk)+"=••••")
+			} else {
+				redactedAny = true
 			}
 		}
-		parsed.RawQuery = q.Encode()
+		if redactedAny {
+			keptSafe = append(keptSafe, "••••")
+		}
+		parsed.RawQuery = strings.Join(keptSafe, "&")
 	}
 
 	return parsed.String()

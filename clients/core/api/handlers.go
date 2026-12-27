@@ -73,24 +73,48 @@ type ProfileFetcher interface {
 	Fetch(ctx context.Context, rawURL string) (profile.Result, error)
 }
 
+// ConnectivityProber verifies outbound reachability (via local mixedPort when viaProxy is true,
+// or direct when false) for baseline endpoints plus any caller-requested verifyTargets.
+type ConnectivityProber func(ctx context.Context, mixedPort int, viaProxy bool, verifyTargets []string) error
+
 // Dependencies wires all subsystem dependencies for the HTTP API server.
 type Dependencies struct {
-	Store            *config.Store
-	Core             CoreController
-	Sysproxy         SysproxyController
-	Fetcher          ProfileFetcher
-	Mode             string
-	Privileged       bool
-	IPCToken         string
-	IPCPort          int
-	ServiceInspector func(ctx context.Context, runningMode string) service.Status
-	OnShutdown       func()
+	Store              *config.Store
+	Core               CoreController
+	Sysproxy           SysproxyController
+	Fetcher            ProfileFetcher
+	Mode               string
+	Privileged         bool
+	IPCToken           string
+	AgentToken         string
+	IPCPort            int
+	ServiceInspector   func(ctx context.Context, runningMode string) service.Status
+	ConnectivityProber ConnectivityProber
+	OnShutdown         func()
 }
 type handler struct {
 	deps       Dependencies
 	svcCacheMu sync.Mutex
 	svcCache   service.Status
 	svcCacheAt time.Time
+	leaseMu    sync.Mutex
+	activeLease *agentLease
+}
+
+type authPrincipal string
+
+const (
+	principalGUI   authPrincipal = "gui"
+	principalAgent authPrincipal = "agent"
+)
+
+type principalCtxKey struct{}
+
+func principalFromContext(ctx context.Context) authPrincipal {
+	if v, ok := ctx.Value(principalCtxKey{}).(authPrincipal); ok && v != "" {
+		return v
+	}
+	return principalGUI
 }
 
 func (h *handler) authMiddleware(next http.Handler) http.Handler {
@@ -102,11 +126,21 @@ func (h *handler) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		token := strings.TrimPrefix(authHeader, prefix)
-		if subtle.ConstantTimeCompare([]byte(token), []byte(h.deps.IPCToken)) != 1 {
+		var principal authPrincipal
+		switch {
+		case h.deps.IPCToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.deps.IPCToken)) == 1:
+			principal = principalGUI
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Egresscope-Actor")), "agent") {
+				principal = principalAgent
+			}
+		case h.deps.AgentToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(h.deps.AgentToken)) == 1:
+			principal = principalAgent
+		default:
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid bearer token")
 			return
 		}
-		next.ServeHTTP(w, r)
+		ctx := context.WithValue(r.Context(), principalCtxKey{}, principal)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 func (h *handler) canEnableTUN() bool {
@@ -133,7 +167,8 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	coreSt := h.deps.Core.Status()
 	svcSt := h.inspectService(r.Context())
 
-	activeProfiles := redactProfiles(st.ActiveProfiles())
+	isAgent := principalFromContext(r.Context()) == principalAgent
+	activeProfiles := redactProfilesForPrincipal(st.ActiveProfiles(), isAgent)
 	activeIDs := st.EffectiveActiveProfileIDs()
 	var activeProfile *config.Profile
 	if len(activeProfiles) > 0 {

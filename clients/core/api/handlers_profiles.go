@@ -14,12 +14,13 @@ import (
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
 )
 
-func (h *handler) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 	st := h.deps.Store.GetState()
+	isAgent := principalFromContext(r.Context()) == principalAgent
 	writeJSON(w, http.StatusOK, map[string]any{
 		"activeProfileId":  st.ActiveProfileID,
 		"activeProfileIds": st.EffectiveActiveProfileIDs(),
-		"profiles":         redactProfiles(st.Profiles),
+		"profiles":         redactProfilesForPrincipal(st.Profiles, isAgent),
 	})
 }
 func (h *handler) handleAddProfile(w http.ResponseWriter, r *http.Request) {
@@ -708,9 +709,20 @@ func redactProfile(p config.Profile) config.Profile {
 	return p
 }
 func redactProfiles(profiles []config.Profile) []config.Profile {
+	return redactProfilesForPrincipal(profiles, false)
+}
+func redactProfilesForPrincipal(profiles []config.Profile, strictAgent bool) []config.Profile {
 	out := make([]config.Profile, len(profiles))
 	for i := range profiles {
-		out[i] = redactProfile(profiles[i])
+		p := profiles[i]
+		if p.URL != "" {
+			if strictAgent {
+				p.URL = profile.SanitizeAgentURL(p.URL)
+			} else {
+				p.URL = profile.SanitizeDisplayURL(p.URL)
+			}
+		}
+		out[i] = p
 	}
 	return out
 }

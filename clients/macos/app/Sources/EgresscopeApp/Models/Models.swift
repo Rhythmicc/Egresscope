@@ -4,6 +4,7 @@ struct RuntimeInfo: Codable, Equatable {
     let pid: Int
     let ipcAddr: String
     let ipcToken: String
+    var agentToken: String?
     let mode: String
     let privileged: Bool
     let startedAt: Date
@@ -496,6 +497,35 @@ struct ProfilesResponse: Codable {
     }
 }
 
+struct AgentAccessConfig: Codable, Equatable {
+    var enabled: Bool
+    var allowHighRisk: Bool
+    var autoRollback: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, allowHighRisk, autoRollback
+    }
+
+    init(
+        enabled: Bool = true,
+        allowHighRisk: Bool = false,
+        autoRollback: Bool = true
+    ) {
+        self.enabled = enabled
+        self.allowHighRisk = allowHighRisk
+        self.autoRollback = autoRollback
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        allowHighRisk = try c.decodeIfPresent(Bool.self, forKey: .allowHighRisk) ?? false
+        autoRollback = try c.decodeIfPresent(Bool.self, forKey: .autoRollback) ?? true
+    }
+
+    static let `default` = AgentAccessConfig()
+}
+
 struct Settings: Codable, Equatable {
     var proxyEnabled: Bool
     var mode: String
@@ -509,10 +539,11 @@ struct Settings: Codable, Equatable {
     var geoAutoUpdate: Bool
     var geoUpdateInterval: Int
     var tailscale: TailscaleConfig
+    var agent: AgentAccessConfig
 
     enum CodingKeys: String, CodingKey {
         case proxyEnabled, mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
-        case geoAutoUpdate, geoUpdateInterval, tailscale
+        case geoAutoUpdate, geoUpdateInterval, tailscale, agent
     }
 
     init(
@@ -527,7 +558,8 @@ struct Settings: Codable, Equatable {
         controllerAddr: String,
         geoAutoUpdate: Bool = true,
         geoUpdateInterval: Int = 24,
-        tailscale: TailscaleConfig = .default
+        tailscale: TailscaleConfig = .default,
+        agent: AgentAccessConfig = .default
     ) {
         self.proxyEnabled = proxyEnabled
         self.mode = mode
@@ -541,6 +573,7 @@ struct Settings: Codable, Equatable {
         self.geoAutoUpdate = geoAutoUpdate
         self.geoUpdateInterval = geoUpdateInterval
         self.tailscale = tailscale
+        self.agent = agent
     }
 
     init(from decoder: Decoder) throws {
@@ -557,6 +590,7 @@ struct Settings: Codable, Equatable {
         geoAutoUpdate = try c.decodeIfPresent(Bool.self, forKey: .geoAutoUpdate) ?? true
         geoUpdateInterval = try c.decodeIfPresent(Int.self, forKey: .geoUpdateInterval) ?? 24
         tailscale = try c.decodeIfPresent(TailscaleConfig.self, forKey: .tailscale) ?? .default
+        agent = try c.decodeIfPresent(AgentAccessConfig.self, forKey: .agent) ?? .default
     }
 
     static let `default` = Settings(

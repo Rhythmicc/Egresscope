@@ -26,6 +26,16 @@ func TestSanitizeDisplayURLRedactsTokens(t *testing.T) {
 	if !strings.Contains(u1, "sub.example.net") || !strings.Contains(u1, "flag=clash") {
 		t.Fatalf("SanitizeDisplayURL stripped non-sensitive parts: %q", u1)
 	}
+
+	// Keyless / raw Base64 blob queries (used by many subscription gateways) must never leak!
+	u2 := SanitizeDisplayURL("https://cdn.example.co/?L2Rvd25sb2FkQ29uZmlnL0NsYXNoLmFzcHg/dD1zZWNyZXQ==")
+	if strings.Contains(u2, "L2Rvd25sb2Fk") || strings.Contains(u2, "dD1zZWNyZXQ") {
+		t.Fatalf("SanitizeDisplayURL leaked keyless Base64 query blob: %q", u2)
+	}
+	u3 := SanitizeAgentURL("https://cdn.example.co/api/v1/client/subscribe?sid=12345&urk=abcdef")
+	if u3 != "https://cdn.example.co/••••" {
+		t.Fatalf("unexpected SanitizeAgentURL output: %q", u3)
+	}
 }
 
 func TestValidateProfileYAMLRejectsLoopbackOnlyNodes(t *testing.T) {

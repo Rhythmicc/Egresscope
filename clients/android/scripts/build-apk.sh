@@ -4,12 +4,12 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
 REPO_VERSION_FILE="${ROOT_DIR}/../../APP_VERSION"
-DEFAULT_APP_VERSION="0.2.2"
+DEFAULT_APP_VERSION="0.2.3"
 if [[ -f "${REPO_VERSION_FILE}" ]]; then
   DEFAULT_APP_VERSION="$(tr -d '[:space:]' < "${REPO_VERSION_FILE}")"
 fi
 APP_VERSION="${APP_VERSION:-${DEFAULT_APP_VERSION}}"
-APP_BUILD="${APP_BUILD:-17}"
+APP_BUILD="${APP_BUILD:-18}"
 
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"

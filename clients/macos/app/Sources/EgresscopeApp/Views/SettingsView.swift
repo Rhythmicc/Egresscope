@@ -21,6 +21,7 @@ struct SettingsView: View {
                 serviceModeCard
                 networkTakeoverCard
                 coreConfigCard
+                agentAccessCard
                 geoIPCard
                 softwareUpdateCard
                 runtimeInfoCard
@@ -32,7 +33,10 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity)
         }
         .egressScrollEdgeEffect()
-        .onAppear { syncDraftFromState() }
+        .onAppear {
+            syncDraftFromState()
+            appState.refreshAgentIntegrationStatus()
+        }
         .onChange(of: appState.status.settings) { _, _ in
             syncDraftFromState()
         }
@@ -262,6 +266,94 @@ struct SettingsView: View {
                         ]
                     )
                     .frame(width: 150)
+                }
+            }
+        }
+    }
+
+    private var agentAccessCard: some View {
+        let agent = appState.status.settings.agent
+        let installed = appState.agentIntegrationInstalled
+
+        return WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
+                    FeatureIcon(
+                        symbol: "sparkles",
+                        tone: agent.enabled ? EgressTheme.accent : EgressTheme.secondaryText,
+                        size: 40
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("AI Agent 接入")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundStyle(EgressTheme.primaryText)
+                            StatusPill(
+                                label: !agent.enabled ? "已关闭" : (installed ? "CLI & Skill 已就绪" : "待安装工具链"),
+                                symbol: !agent.enabled ? "pause.circle" : (installed ? "checkmark.circle.fill" : "terminal"),
+                                tone: !agent.enabled ? EgressTheme.secondaryText : (installed ? .green : EgressTheme.teal)
+                            )
+                        }
+                        Text("支持 Claude Code、Codex、Antigravity、Cursor 通过 egressctl 或精简 MCP 排障与调优")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    GlassCluster(spacing: 8) {
+                        Button("复制 MCP 配置") {
+                            appState.copyLocalMCPConfig()
+                        }
+                        .secondaryGlassButton()
+
+                        Button {
+                            Task { await appState.installAgentIntegration() }
+                        } label: {
+                            if appState.installingAgentIntegration {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .frame(width: 56)
+                            } else {
+                                Text(installed ? "同步 Skill" : "安装 CLI & Skill")
+                            }
+                        }
+                        .primaryGlassButton()
+                        .disabled(appState.installingAgentIntegration)
+                    }
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("允许 AI Agent 接入", detail: "对本机 Agent 开放脱敏状态查询、连接排障、分流规则与节点切换") {
+                    Toggle("允许 AI Agent 接入", isOn: Binding(
+                        get: { agent.enabled },
+                        set: { enabled in Task { await appState.setAgentEnabled(enabled) } }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
+                    .disabled(!appState.connected)
+                }
+
+                settingRow("防断网自动回滚", detail: "规则或节点变更后自动探测外网连通性，失联时自动还原快照") {
+                    Toggle("防断网自动回滚", isOn: Binding(
+                        get: { agent.autoRollback },
+                        set: { enabled in Task { await appState.setAgentAutoRollback(enabled) } }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
+                    .disabled(!appState.connected || !agent.enabled)
+                }
+
+                settingRow("允许高危变更", detail: "放行删除订阅、停止代理、重置规则集与登出 Tailscale") {
+                    Toggle("允许高危变更", isOn: Binding(
+                        get: { agent.allowHighRisk },
+                        set: { enabled in Task { await appState.setAgentAllowHighRisk(enabled) } }
+                    ))
+                    .toggleStyle(.egressSwitch(showsLabel: false))
+                    .disabled(!appState.connected || !agent.enabled)
                 }
             }
         }

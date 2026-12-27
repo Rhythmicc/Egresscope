@@ -179,6 +179,12 @@ class SmartResetRequest(BaseModel):
     group: str = Field(default="", max_length=300)
 
 
+class AgentAccessUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    allowHighRisk: bool | None = None
+    autoRollback: bool | None = None
+
+
 class G94BootstrapRequest(BaseModel):
     installScriptUrl: str = Field(min_length=8, max_length=4096)
     name: str = Field(default="G94 Cloud", min_length=1, max_length=120)

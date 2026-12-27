@@ -102,7 +102,12 @@ func NewRouter(deps Dependencies) http.Handler {
 	authed.HandleFunc("GET /api/v1/service/status", h.handleServiceStatus)
 	authed.HandleFunc("POST /api/v1/service/scripts", h.handleServiceScripts)
 
-	mux.Handle("/api/v1/", h.authMiddleware(authed))
+	authed.HandleFunc("GET /api/v1/agent/policy", h.handleGetAgentPolicy)
+	authed.HandleFunc("POST /api/v1/agent/lease", h.handleCreateAgentLease)
+	authed.HandleFunc("POST /api/v1/agent/lease/confirm", h.handleConfirmAgentLease)
+	authed.HandleFunc("POST /api/v1/agent/lease/rollback", h.handleRollbackAgentLease)
+
+	mux.Handle("/api/v1/", h.authMiddleware(h.agentGuardMiddleware(authed)))
 	return mux
 }
 

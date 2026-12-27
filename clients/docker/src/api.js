@@ -178,6 +178,10 @@ export const api = {
   gatewayRuntime: () => request("/api/gateway/runtime"),
   gatewayProxy: (options = {}) => request("/api/gateway/proxy", options),
   gatewayProxyCredentials: (options = {}) => request("/api/gateway/proxy/credentials", options),
+  agentAccess: (options = {}) => request("/api/agent/access", options),
+  updateAgentAccess: (payload) => request("/api/agent/access", { method: "PUT", body: JSON.stringify(payload) }),
+  rotateAgentToken: () => request("/api/agent/access/token", { method: "POST" }),
+  revokeAgentToken: () => request("/api/agent/access/token", { method: "DELETE" }),
   gatewayEvents: ({ level = "all", query = "", limit = 200, offset = 0 } = {}) => {
     const search = new URLSearchParams({ level, query, limit: String(limit), offset: String(offset) });
     return request(`/api/gateway/events?${search}`);

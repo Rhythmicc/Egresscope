@@ -80,6 +80,8 @@ final class AppState: ObservableObject {
     @Published var refreshingRuleSets: Bool = false
     @Published var updateState: AppUpdateState = AppUpdateState()
     @Published var serviceBinaryMismatch: Bool = false
+    @Published var agentIntegrationInstalled: Bool = false
+    @Published var installingAgentIntegration: Bool = false
 
     let telemetry = TelemetryStore()
     let client = DaemonClient()
@@ -830,6 +832,114 @@ final class AppState: ObservableObject {
         var next = status.settings
         next.allowLan = enabled
         await applySettings(next)
+    }
+
+    func setAgentEnabled(_ enabled: Bool) async {
+        var next = status.settings
+        next.agent.enabled = enabled
+        await applySettings(next, toastMessage: enabled ? "已开启 AI Agent 接入" : "已关闭 AI Agent 接入")
+    }
+
+    func setAgentAutoRollback(_ enabled: Bool) async {
+        var next = status.settings
+        next.agent.autoRollback = enabled
+        await applySettings(next, toastMessage: enabled ? "已开启防断网自动回滚" : "已关闭防断网自动回滚")
+    }
+
+    func setAgentAllowHighRisk(_ enabled: Bool) async {
+        var next = status.settings
+        next.agent.allowHighRisk = enabled
+        await applySettings(next, toastMessage: enabled ? "已允许 AI Agent 执行高危操作" : "已锁定高危操作保护")
+    }
+
+    nonisolated static func buildLocalMCPConfigJSON(daemonPath: String) -> String {
+        let payload: [String: Any] = [
+            "mcpServers": [
+                "egresscope": [
+                    "command": daemonPath,
+                    "args": ["mcp"]
+                ]
+            ]
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return #"{"mcpServers":{"egresscope":{"command":"\#(daemonPath)","args":["mcp"]}}}"#
+    }
+
+    func preferredAgentDaemonPath() -> String {
+        let standardAppBin = "/Applications/Egresscope.app/Contents/MacOS/egresscoped"
+        if FileManager.default.isExecutableFile(atPath: standardAppBin) {
+            return standardAppBin
+        }
+        return resolvedDaemonBinary()?.path ?? standardAppBin
+    }
+
+    func refreshAgentIntegrationStatus() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let cliURL = home.appendingPathComponent(".local/bin/egressctl")
+        let agySkillURL = home.appendingPathComponent(".agents/skills/egresscope/SKILL.md")
+        let claudeSkillURL = home.appendingPathComponent(".claude/skills/egresscope/SKILL.md")
+        Task.detached(priority: .utility) { [weak self] in
+            let fm = FileManager.default
+            let ok = fm.isExecutableFile(atPath: cliURL.path)
+                && fm.fileExists(atPath: agySkillURL.path)
+                && fm.fileExists(atPath: claudeSkillURL.path)
+            await MainActor.run { [weak self] in
+                if self?.agentIntegrationInstalled != ok {
+                    self?.agentIntegrationInstalled = ok
+                }
+            }
+        }
+    }
+
+    func installAgentIntegration() async {
+        guard !installingAgentIntegration else { return }
+        guard let daemonURL = resolvedDaemonBinary() else {
+            errorBanner = "未找到内置 egresscoped 组件，请重新安装 Egresscope.app"
+            return
+        }
+        let targetBinPath = preferredAgentDaemonPath()
+        installingAgentIntegration = true
+        defer { installingAgentIntegration = false }
+
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = daemonURL
+            proc.arguments = ["skill", "install", "--binary", targetBinPath]
+            let errPipe = Pipe()
+            proc.standardOutput = Pipe()
+            proc.standardError = errPipe
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus != 0 {
+                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(proc.terminationStatus)"
+                    throw NSError(domain: "EgresscopeAgent", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }.value
+
+        switch result {
+        case .success:
+            agentIntegrationInstalled = true
+            errorBanner = nil
+            showToast("已安装 ~/.local/bin/egressctl 与全局 Agent Skill")
+        case .failure(let err):
+            errorBanner = "安装 AI Agent 工具链失败：\(err.localizedDescription)"
+        }
+    }
+
+    func copyLocalMCPConfig() {
+        let json = Self.buildLocalMCPConfigJSON(daemonPath: preferredAgentDaemonPath())
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(json, forType: .string)
+        showToast("MCP Server 配置已复制到剪贴板")
     }
 
     func refreshEgress() async {
