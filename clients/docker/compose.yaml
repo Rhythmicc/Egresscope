@@ -9,7 +9,7 @@ services:
     container_name: egresscope
     network_mode: host
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN, NET_RAW, DAC_READ_SEARCH, CHOWN, FOWNER]
+    cap_add: [NET_ADMIN, NET_RAW, DAC_OVERRIDE, DAC_READ_SEARCH, CHOWN, FOWNER]
     devices:
       - /dev/net/tun:/dev/net/tun
     security_opt:
