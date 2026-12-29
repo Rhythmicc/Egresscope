@@ -1,73 +1,52 @@
 name: egresscope
 
 services:
-  mihomo:
+  egresscope:
     build:
       context: ../..
-      dockerfile: clients/docker/Dockerfile.mihomo
-    image: ${EGRESSCOPE_MIHOMO_IMAGE:-rhythmlian/egresscope:mihomo-smart}
-    container_name: egresscope-mihomo
+      dockerfile: clients/docker/Dockerfile
+    image: ${EGRESSCOPE_PANEL_IMAGE:-rhythmlian/egresscope:latest}
+    container_name: egresscope
     network_mode: host
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN, NET_RAW, DAC_READ_SEARCH]
+    cap_add: [NET_ADMIN, NET_RAW, DAC_READ_SEARCH, CHOWN, FOWNER]
     devices:
       - /dev/net/tun:/dev/net/tun
     security_opt:
       - no-new-privileges:true
     environment:
-      EGRESSCOPE_SMART_LISTEN: 127.0.0.1:9091
+      EGRESSCOPE_EMBED_MIHOMO: "true"
+      EGRESSCOPE_MIHOMO_HOME_DIR: /etc/mihomo
+      MIHOMO_CONFIG_PATH: /etc/mihomo/config.yaml
       EGRESSCOPE_SMART_STATE: /var/lib/egresscope-smart/smart_state.json
-    volumes:
-      - ./runtime/mihomo:/etc/mihomo
-      - ./runtime/panel:/managed:ro
-      - smart_state:/var/lib/egresscope-smart
-    restart: unless-stopped
-    mem_limit: 512m
-    pids_limit: 256
-    logging:
-      driver: local
-      options: { max-size: "10m", max-file: "3" }
-
-volumes:
-  smart_state:
-
-  panel:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: ${EGRESSCOPE_PANEL_IMAGE:-rhythmlian/egresscope:latest}
-    container_name: egresscope
-    network_mode: host
-    group_add:
-      - ${MIHOMO_CONFIG_GID:-10001}
-    environment:
       EGRESSCOPE_SESSION_SECRET: ${EGRESSCOPE_SESSION_SECRET:?set EGRESSCOPE_SESSION_SECRET in .env}
       EGRESSCOPE_ADMIN_USERNAME: ${EGRESSCOPE_ADMIN_USERNAME:-admin}
       EGRESSCOPE_ADMIN_PASSWORD: ${EGRESSCOPE_ADMIN_PASSWORD:?set EGRESSCOPE_ADMIN_PASSWORD in .env}
       EGRESSCOPE_SECURE_COOKIE: ${EGRESSCOPE_SECURE_COOKIE:-true}
       EGRESSCOPE_AUDIT_RETENTION_DAYS: ${EGRESSCOPE_AUDIT_RETENTION_DAYS:-30}
       EGRESSCOPE_INFRASTRUCTURE_SOURCE_IPS: ${EGRESSCOPE_INFRASTRUCTURE_SOURCE_IPS:-127.0.0.1,::1,198.18.0.1,172.17.0.2,172.18.0.3}
-      MIHOMO_CONTROLLER_SECRET: ${MIHOMO_CONTROLLER_SECRET:?set MIHOMO_CONTROLLER_SECRET in .env}
-      MIHOMO_CONTROLLER_URL: http://127.0.0.1:9090
-      EGRESSCOPE_SMART_URL: http://127.0.0.1:9091
-      MIHOMO_CONFIG_PATH: /mihomo/config.yaml
+      MIHOMO_CONTROLLER_SECRET: ${MIHOMO_CONTROLLER_SECRET:-}
       EGRESSCOPE_DATA_DIR: /data
       EGRESSCOPE_DEVICE_ALIASES: /data/devices.json
       EGRESSCOPE_TIMEZONE: Asia/Shanghai
       TZ: Asia/Shanghai
+      GOMEMLIMIT: 180MiB
     volumes:
       - ./runtime/panel:/data
-      - ./runtime/mihomo:/mihomo:ro
-    depends_on: [mihomo]
+      - ./runtime/mihomo:/etc/mihomo
+      - smart_state:/var/lib/egresscope-smart
     restart: unless-stopped
-    read_only: true
+    stop_grace_period: 30s
     tmpfs:
       - /tmp:size=128m,mode=1777
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
-    mem_limit: 512m
+    mem_limit: 256m
     pids_limit: 256
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/egresscope-gateway", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     logging:
       driver: local
       options: { max-size: "10m", max-file: "3" }

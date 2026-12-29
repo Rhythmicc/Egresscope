@@ -1,1 +1,0 @@
-"""Egresscope control-plane service."""

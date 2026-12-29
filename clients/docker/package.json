@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "npm run test:proxy && python3 -m unittest discover -s tests -v",
+    "test": "npm run test:proxy",
     "test:proxy": "node --test tests/proxy-env.test.mjs"
   },
   "dependencies": {

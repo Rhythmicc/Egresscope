@@ -767,7 +767,6 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
   const [openMenu, setOpenMenu] = useState(null);
   const [filterEditor, setFilterEditor] = useState(null);
   const [aiEditor, setAiEditor] = useState(null);
-  const [g94Editor, setG94Editor] = useState(null);
   const loadCombos = async () => {
     try {
       const result = await api.combos();
@@ -901,62 +900,6 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
       await load(); setAiEditor(null); setMessage("AI 模型配置已保存。"); setError(false);
     } catch (caught) { setMessage(caught.message); setError(true); }
     finally { setBusy(""); }
-  };
-  const openG94Settings = async () => {
-    setBusy("g94-settings"); setMessage(""); setError(false);
-    try {
-      const result = await api.g94Status();
-      const g94 = result.g94 || {};
-      setG94Editor({
-        mode: g94.configured ? "manage" : "bootstrap",
-        installScriptUrl: "",
-        name: "G94 Cloud",
-        activateGateway: true,
-        enabled: g94.enabled ?? true,
-        tunnelEnabled: g94.tunnelEnabled ?? true,
-        apiBaseUrl: g94.apiBaseUrl || "https://www.g94cloud.com",
-        gatewayUrl: g94.gatewayUrl || "wss://frp.g94cloud.com/tunnel",
-        nexusUuid: g94.nexusUuid || "",
-        nexusSecret: "",
-        subscriptionUrl: "",
-        status: g94,
-      });
-    } catch (caught) {
-      setMessage(caught.message); setError(true);
-    } finally { setBusy(""); }
-  };
-  const submitG94 = async (event) => {
-    event.preventDefault();
-    setBusy("g94-save"); setMessage(""); setError(false);
-    try {
-      if (g94Editor.mode === "bootstrap") {
-        const result = await api.bootstrapG94({
-          installScriptUrl: g94Editor.installScriptUrl,
-          name: g94Editor.name || "G94 Cloud",
-          tunnelEnabled: Boolean(g94Editor.tunnelEnabled),
-          activateGateway: Boolean(g94Editor.activateGateway),
-        });
-        await load();
-        if (onStrategiesChanged && g94Editor.activateGateway) await onStrategiesChanged();
-        setG94Editor(null);
-        setMessage(`G94 接入完成：已同步 ${result.g94?.mantleNodeCount ?? 0} 条 Mantle 专线${g94Editor.activateGateway ? "并设为网关节点源" : ""}。`);
-      } else {
-        await api.updateG94({
-          enabled: Boolean(g94Editor.enabled),
-          tunnelEnabled: Boolean(g94Editor.tunnelEnabled),
-          apiBaseUrl: g94Editor.apiBaseUrl,
-          gatewayUrl: g94Editor.gatewayUrl,
-          nexusUuid: g94Editor.nexusUuid,
-          nexusSecret: g94Editor.nexusSecret || undefined,
-          subscriptionUrl: g94Editor.subscriptionUrl || undefined,
-        });
-        await load();
-        setG94Editor(null);
-        setMessage("G94 Nexus 运行配置已更新。");
-      }
-    } catch (caught) {
-      setMessage(caught.message); setError(true);
-    } finally { setBusy(""); }
   };
   const copyDelivery = async (item, client) => {
     const delivery = new URL(item.deliveryPaths?.[client], location.origin).toString();
@@ -1099,7 +1042,6 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
   };
   const delayTone = (ms) => ms == null ? "unavailable" : ms < 350 ? "good" : ms < 1000 ? "fair" : "slow";
   const items = data.subscriptions || [];
-  const g94 = data.g94;
   const gatewayActiveItems = items.filter(item => item.gatewayEnabled);
   const gatewayActiveIdSet = new Set(data.gatewayPool?.subscriptionIds || gatewayActiveItems.map(item => item.id));
   const gatewayPool = data.gatewayPool || (gatewayActiveItems.length >= 2 ? {
@@ -1117,9 +1059,8 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
     || items.filter(item => ["degraded", "error"].includes(fallbackSubHealth(item).level)).length;
   const nowSec = Date.now() / 1000;
   return <div className="page-content subscriptions-page">
-    <div className="subscriptions-hero"><h2>订阅与节点来源</h2><div className="subscription-hero-actions">{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openG94Settings}><WifiHigh weight="bold" /> G94 接入</button>}{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openAISettings}><Lightning weight="fill" /> AI 模型</button>}<button className="filter-button" disabled={Boolean(busy) || !items.length} onClick={() => setComboEditor({ name: "", subscriptionIds: items.slice(0, 2).map(s => s.id), prefixMode: "provider" })}><Stack weight="bold" /> 新建组合订阅</button><button className="primary-button" onClick={() => setEditor({ name: "", url: "", interval: 21600, enabled: true, urlRepeatable: false })}><Plus weight="bold" /> 添加订阅</button></div></div>
+    <div className="subscriptions-hero"><h2>订阅与节点来源</h2><div className="subscription-hero-actions">{user?.role === "admin" && <button className="filter-button" disabled={Boolean(busy)} onClick={openAISettings}><Lightning weight="fill" /> AI 模型</button>}<button className="filter-button" disabled={Boolean(busy) || !items.length} onClick={() => setComboEditor({ name: "", subscriptionIds: items.slice(0, 2).map(s => s.id), prefixMode: "provider" })}><Stack weight="bold" /> 新建组合订阅</button><button className="primary-button" onClick={() => setEditor({ name: "", url: "", interval: 21600, enabled: true, urlRepeatable: false })}><Plus weight="bold" /> 添加订阅</button></div></div>
     {message && <div className={`inline-message ${error ? "is-error" : ""}`}>{error ? <WarningCircle /> : <CheckCircle />}{message}</div>}
-    {user?.role === "admin" && (g94?.enabled || g94?.runtime?.mantleRunning || g94?.runtime?.nexusdRunning) && <section className={`subscription-ai-strip has-action ${g94?.runtime?.mantleRunning ? "configured" : ""}`}><span className="subscription-ai-icon"><WifiHigh weight="bold" /></span><div><strong>G94 Nexus 专线桥接</strong><b>{g94?.runtime?.mantleRunning ? `Mantle 运行中 · ${g94.mantleNodeCount} 条专线` : !g94?.gatewayActive ? `已休眠（当前非网关源） · ${g94?.mantleNodeCount || 0} 条专线` : `Mantle 未运行 · ${g94?.mantleNodeCount || 0} 条专线`}{g94?.tunnelEnabled && g94?.gatewayActive ? ` · 隧道 ${g94?.runtime?.tunnelState === "connected" ? "已连接" : g94?.runtime?.nexusdRunning ? "连接中" : "未启动"}` : ""}</b></div><p>{g94?.lastError ? `最近错误：${g94.lastError}` : !g94?.gatewayActive ? "已切换至其他订阅，mantle-core 与 nexusd 隧道已自动停止，无后台网络活动。" : "官方 mantle-core 本地 SOCKS5 专线桥接与独立控制器同步。"}</p><button type="button" className="filter-button" disabled={Boolean(busy)} onClick={() => run("g94-sync", () => api.syncG94(), "G94 节点与内核状态已同步。")}><ArrowClockwise className={busy === "g94-sync" ? "spinning" : ""} /> 同步</button></section>}
     <section className={`subscription-ai-strip ${data.ai?.configured ? "configured" : ""}`}><span className="subscription-ai-icon"><Lightning weight="fill" /></span><div><strong>节点过滤助手</strong><b>{data.ai?.configured ? `${data.ai.providerLabel} · ${data.ai.model}` : "等待管理员配置模型"}</b></div><p>AI 只接收节点名称与协议，不会收到服务器、密码或订阅地址。</p></section>
     <div className="subscription-stats"><div><span>订阅来源</span><strong>{data.summary?.count ?? 0}</strong></div><div><span>可用节点库存</span><strong>{data.summary?.nodes ?? 0}</strong></div><div><span>健康状态</span><strong className="subscription-stats-health">{healthyCount} 正常{issueCount > 0 && <em className="has-issue"> · {issueCount} 异常</em>}</strong></div><div><span>网关活动源</span><strong>{data.summary?.gateway || "未设置"}</strong></div></div>
     <section className="panel subscription-panel">
@@ -1475,41 +1416,6 @@ function SubscriptionsPage({ user, onStrategiesChanged }) {
       {aiEditor.apiKeyConfigured && <label className="subscription-enabled">移除现有密钥<span><input type="checkbox" checked={aiEditor.clearApiKey} onChange={event => setAiEditor({ ...aiEditor, clearApiKey: event.target.checked, apiKey: "" })} />清除</span></label>}
       <div className="ai-security-note"><ShieldCheck weight="fill" /><span>模型只接收节点名称和协议类型；密钥不会返回给浏览器。</span></div>
       <button className="primary-button modal-submit" disabled={Boolean(busy)}>{busy ? "正在保存…" : "保存模型配置"}</button>
-    </form></div>}
-    {g94Editor && <div className="modal-backdrop" onMouseDown={() => setG94Editor(null)}><form className="user-modal subscription-modal" role="dialog" aria-modal="true" aria-labelledby="g94-editor-title" onMouseDown={event => event.stopPropagation()} onSubmit={submitG94}>
-      <div className="modal-heading"><div><span className="eyebrow">官方内核与云端接入</span><h3 id="g94-editor-title">G94 Cloud (Nexus / Mantle)</h3></div><button type="button" aria-label="关闭 G94 设置" onClick={() => setG94Editor(null)}><X /></button></div>
-      <div className="ai-provider-picker">
-        <button type="button" className={g94Editor.mode === "bootstrap" ? "active" : ""} onClick={() => setG94Editor({ ...g94Editor, mode: "bootstrap" })}>安装脚本一键导入</button>
-        <button type="button" className={g94Editor.mode === "manage" ? "active" : ""} onClick={() => setG94Editor({ ...g94Editor, mode: "manage" })}>运行状态与参数</button>
-      </div>
-      {g94Editor.mode === "bootstrap" ? <>
-        <label>安装脚本命令或链接<textarea required autoFocus rows={3} value={g94Editor.installScriptUrl} onChange={event => setG94Editor({ ...g94Editor, installScriptUrl: event.target.value })} placeholder={'curl -fsSL "https://www.g94cloud.com/api/nexus/manage/install.sh?token=..." | sh'} /><small>仅解析脚本中的 UUID、密钥与订阅地址，不会在宿主机执行 shell 脚本。</small></label>
-        <label>订阅名称<input required value={g94Editor.name} onChange={event => setG94Editor({ ...g94Editor, name: event.target.value })} placeholder="G94 Cloud" /></label>
-        <div className="modal-fields">
-          <label className="subscription-enabled">云端管理隧道<span><input type="checkbox" checked={g94Editor.tunnelEnabled} onChange={event => setG94Editor({ ...g94Editor, tunnelEnabled: event.target.checked })} />启用 nexusd 隧道</span></label>
-          <label className="subscription-enabled">网关节点源<span><input type="checkbox" checked={g94Editor.activateGateway} onChange={event => setG94Editor({ ...g94Editor, activateGateway: event.target.checked })} />导入后立即启用</span></label>
-        </div>
-        <button className="primary-button modal-submit" disabled={Boolean(busy)}>{busy ? "正在拉取内核与节点…" : "解析并接入 G94"}</button>
-      </> : <>
-        <div className="filter-preview-grid">
-          <span><small>Mantle 内核</small><strong>{g94Editor.status?.runtime?.mantleRunning ? `运行中 (PID ${g94Editor.status.runtime.mantlePid})` : "未运行"}</strong></span>
-          <span><small>专线节点</small><strong>{g94Editor.status?.mantleNodeCount ?? 0}</strong></span>
-          <span><small>云端隧道</small><strong>{g94Editor.status?.runtime?.tunnelState || "stopped"}</strong></span>
-          <span><small>控制器同步</small><strong>{g94Editor.status?.runtime?.secretRegistered ? "已注册" : "待同步"}</strong></span>
-        </div>
-        <div className="modal-fields">
-          <label className="subscription-enabled">启用 G94 接入<span><input type="checkbox" checked={g94Editor.enabled} onChange={event => setG94Editor({ ...g94Editor, enabled: event.target.checked })} />启用</span></label>
-          <label className="subscription-enabled">启用云端隧道<span><input type="checkbox" checked={g94Editor.tunnelEnabled} onChange={event => setG94Editor({ ...g94Editor, tunnelEnabled: event.target.checked })} />启用</span></label>
-        </div>
-        <label>Nexus UUID<input value={g94Editor.nexusUuid} onChange={event => setG94Editor({ ...g94Editor, nexusUuid: event.target.value })} placeholder="1e14ece3-..." /></label>
-        <label>Nexus Secret<input type="password" autoComplete="new-password" value={g94Editor.nexusSecret} onChange={event => setG94Editor({ ...g94Editor, nexusSecret: event.target.value })} placeholder={g94Editor.status?.secretConfigured ? "已配置；留空表示保留" : "g94-nexus-..."} /></label>
-        <div className="modal-fields">
-          <label>API 地址<input type="url" value={g94Editor.apiBaseUrl} onChange={event => setG94Editor({ ...g94Editor, apiBaseUrl: event.target.value })} /></label>
-          <label>隧道网关<input value={g94Editor.gatewayUrl} onChange={event => setG94Editor({ ...g94Editor, gatewayUrl: event.target.value })} /></label>
-        </div>
-        {g94Editor.status?.mantleNodes?.length > 0 && <div className="filter-node-preview"><span>本地 SOCKS5 专线端口</span>{g94Editor.status.mantleNodes.map(node => <code key={node.name}>{node.name} → 127.0.0.1:{node.localPort}</code>)}</div>}
-        <button className="primary-button modal-submit" disabled={Boolean(busy)}>{busy ? "正在保存…" : "保存 G94 配置"}</button>
-      </>}
     </form></div>}
   </div>;
 }
