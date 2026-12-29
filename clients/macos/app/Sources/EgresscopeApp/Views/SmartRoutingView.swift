@@ -58,21 +58,16 @@ struct SmartRoutingView: View {
                     Image(systemName: "cpu.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(EgressTheme.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text("Egresscope 在线智能选路")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(EgressTheme.primaryText)
-                            Text(smart.algorithm)
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(EgressTheme.accent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(EgressTheme.accent.opacity(0.12), in: Capsule())
-                        }
-                        Text("实时采集真实连接 TTFB、失败率与并发负载，按站点记忆并自动执行首包故障转移")
-                            .font(.system(size: 12))
-                            .foregroundStyle(EgressTheme.secondaryText)
+                    HStack(spacing: 8) {
+                        Text("在线智能选路")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(EgressTheme.primaryText)
+                        Text(smart.algorithm)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(EgressTheme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(EgressTheme.accent.opacity(0.12), in: Capsule())
                     }
                     Spacer(minLength: 8)
                     Button("重置全部") {

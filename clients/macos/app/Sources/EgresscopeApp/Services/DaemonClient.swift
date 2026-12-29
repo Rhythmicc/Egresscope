@@ -344,6 +344,25 @@ final class DaemonClient {
         try await send("POST", path: "/api/v1/diagnostics/services/check", bodyData: nil, timeoutInterval: 20)
     }
 
+    func traceRoute(target: String, network: String = "tcp", port: Int = 443, sourceIP: String = "", process: String = "") async throws -> RouteTraceResult {
+        struct TraceReq: Encodable {
+            let target: String
+            let network: String
+            let port: Int
+            let sourceIp: String?
+            let process: String?
+        }
+        let body = TraceReq(
+            target: target,
+            network: network,
+            port: port,
+            sourceIp: sourceIP.isEmpty ? nil : sourceIP,
+            process: process.isEmpty ? nil : process
+        )
+        let data = try encoder.encode(body)
+        return try await send("POST", path: "/api/v1/diagnostics/trace", bodyData: data, timeoutInterval: 10)
+    }
+
     func getGeoIP() async throws -> GeoIPStatus {
         try await request("GET", path: "/api/v1/geoip")
     }
@@ -404,10 +423,11 @@ final class DaemonClient {
         return resp.logs
     }
 
-    func getServiceScripts(appDaemonBin: String, appCoreDir: String, dataDir: String, ownerUID: Int, ownerGID: Int, ipcPort: Int = 19098) async throws -> ServiceScriptsResponse {
+    func getServiceScripts(appDaemonBin: String, appCoreDir: String, appPubKeyPath: String? = nil, dataDir: String, ownerUID: Int, ownerGID: Int, ipcPort: Int = 19098) async throws -> ServiceScriptsResponse {
         struct Body: Encodable {
             let appDaemonBin: String
             let appCoreDir: String
+            let appPubKeyPath: String?
             let dataDir: String
             let ownerUid: Int
             let ownerGid: Int
@@ -419,12 +439,35 @@ final class DaemonClient {
             body: Body(
                 appDaemonBin: appDaemonBin,
                 appCoreDir: appCoreDir,
+                appPubKeyPath: appPubKeyPath,
                 dataDir: dataDir,
                 ownerUid: ownerUID,
                 ownerGid: ownerGID,
                 ipcPort: ipcPort
             )
         )
+    }
+
+    func selfUpgradeService(appDaemonBin: String, appSigPath: String, appCoreDir: String) async throws -> Int {
+        struct Body: Encodable {
+            let appDaemonBin: String
+            let appSigPath: String
+            let appCoreDir: String
+        }
+        struct Resp: Codable {
+            let ok: Bool
+            let installedBuild: Int
+        }
+        let resp: Resp = try await request(
+            "POST",
+            path: "/api/v1/service/self-upgrade",
+            body: Body(
+                appDaemonBin: appDaemonBin,
+                appSigPath: appSigPath,
+                appCoreDir: appCoreDir
+            )
+        )
+        return resp.installedBuild
     }
 
     func getSmartStatus() async throws -> SmartStatus {
@@ -436,6 +479,32 @@ final class DaemonClient {
             let group: String
         }
         return try await request("POST", path: "/api/v1/smart/reset", body: ResetBody(group: group ?? ""))
+    }
+
+    func getGatewayDevices(forceRefresh: Bool = false) async throws -> GatewayDevicesSnapshot {
+        let path = forceRefresh ? "/api/v1/gateway/devices?refresh=1" : "/api/v1/gateway/devices"
+        return try await request("GET", path: path)
+    }
+
+    func upsertGatewayDevice(_ payload: GatewayDeviceUpsertRequest) async throws -> GatewayDevicesSnapshot {
+        try await request("POST", path: "/api/v1/gateway/devices", body: payload)
+    }
+
+    func updateGatewayDevice(id: String, payload: GatewayDeviceUpsertRequest) async throws -> GatewayDevicesSnapshot {
+        try await request("PUT", path: "/api/v1/gateway/devices/\(escapePath(id))", body: payload)
+    }
+
+    func deleteGatewayDevice(id: String) async throws -> GatewayDevicesSnapshot {
+        try await request("DELETE", path: "/api/v1/gateway/devices/\(escapePath(id))")
+    }
+
+    func disconnectGatewayDevice(id: String) async throws -> Int {
+        struct DisconnectResp: Codable {
+            let ok: Bool
+            let closedCount: Int
+        }
+        let resp: DisconnectResp = try await request("POST", path: "/api/v1/gateway/devices/\(escapePath(id))/disconnect")
+        return resp.closedCount
     }
 
     private func request<T: Decodable>(_ method: String, path: String) async throws -> T {

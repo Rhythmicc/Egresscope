@@ -1,10 +1,12 @@
 package tailscale
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -39,9 +41,10 @@ type Service struct {
 	// reconcileMu serializes Start/Stop/Reconcile/Logout lifecycle transitions.
 	reconcileMu sync.Mutex
 
-	bridgeMu sync.Mutex
-	bridge   *socksBridge
-	dnsFwd   *dnsForwarder
+	bridgeMu     sync.Mutex
+	bridge       *socksBridge
+	dnsFwd       *dnsForwarder
+	localIPCPort int
 
 	mu               sync.RWMutex
 	tsServer         *tsnet.Server
@@ -248,6 +251,107 @@ func (s *Service) SetTUNActive(active bool) {
 	s.mu.Unlock()
 }
 
+// SetLocalIPCPort records egresscoped's local loopback HTTP IPC port so inbound tailnet
+// TCP forwarding never exposes the local control API to remote tailnet peers.
+func (s *Service) SetLocalIPCPort(port int) {
+	s.bridgeMu.Lock()
+	s.localIPCPort = port
+	s.bridgeMu.Unlock()
+}
+
+func (s *Service) isProtectedLocalPort(port uint16) bool {
+	if port == 0 {
+		return true
+	}
+	p := int(port)
+	s.bridgeMu.Lock()
+	ipcPort := s.localIPCPort
+	var bridgePort, dnsPort int
+	if s.bridge != nil {
+		bridgePort = s.bridge.Port()
+	}
+	if s.dnsFwd != nil {
+		dnsPort = s.dnsFwd.Port()
+	}
+	s.bridgeMu.Unlock()
+
+	if ipcPort <= 0 {
+		ipcPort = 19098
+	}
+	if p == ipcPort || (bridgePort > 0 && p == bridgePort) || (dnsPort > 0 && p == dnsPort) {
+		return true
+	}
+
+	s.mu.RLock()
+	upstreamPort := s.lastUpstreamPort
+	s.mu.RUnlock()
+	if upstreamPort > 0 && p == upstreamPort {
+		return true
+	}
+
+	if s.store != nil {
+		settings := s.store.GetState().Settings
+		if host, portStr, err := net.SplitHostPort(strings.TrimSpace(settings.ControllerAddr)); err == nil {
+			var cPort int
+			if _, scanErr := fmt.Sscanf(portStr, "%d", &cPort); scanErr == nil && p == cPort {
+				h := strings.TrimSpace(host)
+				if h == "" || h == "127.0.0.1" || h == "::1" || strings.EqualFold(h, "localhost") {
+					return true
+				}
+			}
+		}
+		if settings.MixedPort > 0 && p == settings.MixedPort && !settings.AllowLAN && !settings.GatewayMode {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) bridgeInboundTCPToLocalhost(srv *tsnet.Server, src, dst netip.AddrPort, tailConn net.Conn) {
+	defer tailConn.Close()
+
+	ip4, ip6 := srv.TailscaleIPs()
+	dstAddr := dst.Addr().Unmap()
+	if dstAddr != ip4 && dstAddr != ip6 {
+		return
+	}
+	if s.isProtectedLocalPort(dst.Port()) {
+		return
+	}
+
+	targetAddr := fmt.Sprintf("127.0.0.1:%d", dst.Port())
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	localConn, err := dialer.Dial("tcp", targetAddr)
+	if err != nil {
+		return
+	}
+	defer localConn.Close()
+	if tc, ok := localConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+
+	type closeWriter interface {
+		CloseWrite() error
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(localConn, tailConn)
+		if cw, ok := localConn.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(tailConn, localConn)
+		if cw, ok := tailConn.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
+	wg.Wait()
+}
+
 // ShouldHandleICMP reports whether dst belongs to the joined Tailscale mesh (100.64.0.0/10,
 // fd7a:115c:a1e0::/48, accepted peer subnet routes, or configured extra CIDR routes) and
 // built-in Tailscale is running.
@@ -403,6 +507,7 @@ func (s *Service) reconcileLocked(ctx context.Context, st config.AppState, upstr
 		s.setErrorState(hostname, upstream, fmt.Sprintf("创建 Tailscale 状态目录失败: %v", err))
 		return
 	}
+	s.ensureCleanControlPlaneState(tsCfg.ControlURL)
 
 	srv := &tsnet.Server{
 		Dir:        s.stateDir,
@@ -434,6 +539,15 @@ func (s *Service) reconcileLocked(ctx context.Context, st config.AppState, upstr
 		srv.LookupHook = lookupDirectBypassTUN
 		s.logFn("tailscale", "info", fmt.Sprintf("starting tsnet directly (DIRECT, tunBypass=%v)", bindBypass))
 	}
+
+	srv.RegisterFallbackTCPHandler(func(src, dst netip.AddrPort) (func(net.Conn), bool) {
+		if s.isProtectedLocalPort(dst.Port()) {
+			return nil, true
+		}
+		return func(tailConn net.Conn) {
+			s.bridgeInboundTCPToLocalhost(srv, src, dst, tailConn)
+		}, true
+	})
 
 	if err := srv.Start(); err != nil {
 		s.setErrorState(hostname, upstream, fmt.Sprintf("启动 Tailscale 失败: %v", err))
@@ -498,6 +612,138 @@ func (s *Service) Close() {
 		s.dnsFwd = nil
 	}
 	s.bridgeMu.Unlock()
+}
+
+// normalizeControlURL canonicalizes control plane URLs for change detection.
+// Official Tailscale default URLs canonicalize to "".
+func normalizeControlURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	trimmed = strings.TrimRight(trimmed, "/")
+	var out string
+	if idx := strings.Index(trimmed, "://"); idx > 0 {
+		scheme := strings.ToLower(trimmed[:idx])
+		rest := trimmed[idx+3:]
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			out = scheme + "://" + strings.ToLower(rest[:slash]) + rest[slash:]
+		} else {
+			out = scheme + "://" + strings.ToLower(rest)
+		}
+	} else {
+		out = strings.ToLower(trimmed)
+	}
+	if out == "https://controlplane.tailscale.com" || out == "https://login.tailscale.com" {
+		return ""
+	}
+	return out
+}
+
+func extractObjControlURL(blob []byte) (string, bool) {
+	var obj struct {
+		ControlURL string `json:"ControlURL"`
+	}
+	if err := json.Unmarshal(blob, &obj); err != nil {
+		return "", false
+	}
+	return normalizeControlURL(obj.ControlURL), true
+}
+
+// detectStoredControlURL inspects an existing tsnet FileStore tailscaled.state file to determine
+// which control plane URL its active profile belongs to.
+func detectStoredControlURL(statePath string) (normURL string, hasProfile bool, parseOK bool) {
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return "", false, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", false, true
+	}
+	var entries map[string][]byte
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return "", false, false
+	}
+
+	curKey := strings.TrimSpace(string(entries["_current-profile"]))
+	if curKey != "" {
+		if blob, ok := entries[curKey]; ok {
+			if u, ok := extractObjControlURL(blob); ok {
+				return u, true, true
+			}
+		}
+	}
+	if blob, ok := entries["_daemon"]; ok {
+		if u, ok := extractObjControlURL(blob); ok {
+			return u, true, true
+		}
+	}
+	if blob, ok := entries["_profiles"]; ok {
+		var profs map[string]struct {
+			Key        string `json:"Key"`
+			ControlURL string `json:"ControlURL"`
+		}
+		if json.Unmarshal(blob, &profs) == nil && len(profs) > 0 {
+			for _, p := range profs {
+				if curKey != "" && p.Key == curKey {
+					return normalizeControlURL(p.ControlURL), true, true
+				}
+			}
+			for _, p := range profs {
+				return normalizeControlURL(p.ControlURL), true, true
+			}
+		}
+	}
+	return "", false, true
+}
+
+// ensureCleanControlPlaneState wipes stale tailscaled.state whenever the user switches
+// between official Tailscale ("") and a self-hosted Headscale server (or between two servers),
+// while preserving authenticated legacy installs upgrading from pre-marker builds.
+func (s *Service) ensureCleanControlPlaneState(controlURL string) {
+	norm := normalizeControlURL(controlURL)
+	markerPath := filepath.Join(s.stateDir, ".control_url")
+	statePath := filepath.Join(s.stateDir, "tailscaled.state")
+
+	markerBytes, markerErr := os.ReadFile(markerPath)
+	_, stateStatErr := os.Stat(statePath)
+	stateExists := stateStatErr == nil
+
+	shouldWipe := false
+	if markerErr == nil {
+		if normalizeControlURL(string(markerBytes)) != norm {
+			shouldWipe = true
+		}
+	} else if stateExists {
+		storedNorm, hasProfile, parseOK := detectStoredControlURL(statePath)
+		switch {
+		case !parseOK:
+			// Unknown/unparseable legacy state without marker: fail-safe and preserve it.
+			shouldWipe = false
+		case hasProfile:
+			shouldWipe = storedNorm != norm
+		default:
+			// Unauthenticated stub (e.g. _machinekey only): safe to clear for custom Headscale.
+			shouldWipe = norm != ""
+		}
+	}
+
+	if shouldWipe {
+		if entries, err := os.ReadDir(s.stateDir); err == nil {
+			for _, ent := range entries {
+				name := ent.Name()
+				if name == "tailscaled.state" || strings.HasPrefix(name, "tailscaled.state.") {
+					_ = os.Remove(filepath.Join(s.stateDir, name))
+				}
+			}
+		}
+		s.logFn("tailscale", "info", "control plane URL changed; cleared previous tailscaled.state for clean registration")
+	}
+	if s.store != nil {
+		_ = s.store.WriteFileAtomic(markerPath, []byte(norm+"\n"), 0o600)
+	} else {
+		_ = os.WriteFile(markerPath, []byte(norm+"\n"), 0o600)
+	}
 }
 
 func (s *Service) stopServerLocked(nextState, hostname, upstream, msg string) {

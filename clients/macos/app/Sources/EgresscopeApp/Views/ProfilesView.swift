@@ -62,34 +62,13 @@ struct ProfilesView: View {
         let activeList = appState.activeProfiles
         let totalNodes = activeList.reduce(0) { $0 + $1.nodeCount }
         return WorkspaceCard(inset: 16, radius: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    FeatureIcon(symbol: "square.stack.3d.up.fill", tone: EgressTheme.accent, size: 32)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text("混合节点池")
-                                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                .foregroundStyle(EgressTheme.primaryText)
-                            StatusPill(label: "\(activeList.count) 个订阅 · \(totalNodes) 节点", symbol: "checkmark.circle.fill", tone: .green)
-                        }
-                        Text("节点已自动添加 [订阅名] 前缀并按地区汇入智能 / 最佳 / 均衡策略组")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(EgressTheme.secondaryText)
-                    }
-                    Spacer()
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(activeList) { prof in
-                            Text("\(prof.name) · \(prof.nodeCount)")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(EgressTheme.primaryText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(EgressTheme.bentoInsetSurface, in: Capsule())
-                        }
-                    }
-                }
+            HStack(spacing: 10) {
+                FeatureIcon(symbol: "square.stack.3d.up.fill", tone: EgressTheme.accent, size: 32)
+                Text("混合节点池")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(EgressTheme.primaryText)
+                StatusPill(label: "\(activeList.count) 个订阅 · \(totalNodes) 节点", symbol: "checkmark.circle.fill", tone: .green)
+                Spacer()
             }
         }
     }

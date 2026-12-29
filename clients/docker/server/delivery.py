@@ -134,6 +134,31 @@ def _surge_proxy(name: str, value: str) -> dict[str, Any] | None:
     return proxy
 
 
+def _normalize_anytls_idle_opts(node: dict[str, Any]) -> None:
+    if node.get("type") != "anytls":
+        return
+    disable_reuse = node.get("disable-reuse")
+    if isinstance(disable_reuse, bool) and disable_reuse:
+        return
+    if isinstance(disable_reuse, str) and disable_reuse.strip().lower() in {"1", "true", "yes", "on"}:
+        return
+    try:
+        check_interval = int(node.get("idle-session-check-interval") or 0)
+    except (TypeError, ValueError):
+        check_interval = 0
+    if check_interval <= 5 or check_interval > 8:
+        check_interval = 6
+    try:
+        idle_timeout = int(node.get("idle-session-timeout") or 0)
+    except (TypeError, ValueError):
+        idle_timeout = 0
+    if idle_timeout <= 5 or idle_timeout > 8:
+        idle_timeout = 8
+    node["idle-session-check-interval"] = check_interval
+    node["idle-session-timeout"] = idle_timeout
+    node["min-idle-session"] = 0
+
+
 def _normalize_subscription_nodes(nodes: Any) -> list[dict[str, Any]]:
     if not isinstance(nodes, list):
         raise ValueError("订阅中没有 proxies 节点列表")
@@ -157,6 +182,7 @@ def _normalize_subscription_nodes(nodes: Any) -> list[dict[str, Any]]:
         if not name or name in names or not proxy_type or not server or not 1 <= port <= 65535:
             continue
         node.update({"name": name, "type": proxy_type, "server": server, "port": port})
+        _normalize_anytls_idle_opts(node)
         names.add(name)
         normalized.append(node)
     if not normalized:
@@ -373,6 +399,11 @@ def render_clash_delivery(
         rule_entry = f"RULE-SET,{provider_id},{target_policy},no-resolve" if item.get("noResolve") else f"RULE-SET,{provider_id},{target_policy}"
         rules.append(rule_entry)
     rules.extend((f"GEOIP,CN,{DELIVERY_DIRECT_POLICY}", f"MATCH,{DELIVERY_FINAL_POLICY}"))
+    normalized_nodes: list[dict[str, Any]] = []
+    for node in nodes:
+        copy = dict(node)
+        _normalize_anytls_idle_opts(copy)
+        normalized_nodes.append(copy)
     payload = {
         "mixed-port": 7890,
         "allow-lan": False,
@@ -389,7 +420,7 @@ def render_clash_delivery(
             "fake-ip-range": "198.18.0.1/16",
             "nameserver": ["119.29.29.29", "223.5.5.5", "https://dns.alidns.com/dns-query"],
         },
-        "proxies": nodes,
+        "proxies": normalized_nodes,
         "proxy-groups": proxy_groups,
         "rule-providers": rule_providers,
         "rules": rules,
@@ -568,6 +599,7 @@ def _merge_subscription_node_sources(
             if not name:
                 continue
             clean = {k: v for k, v in item.items() if not str(k).startswith("_")}
+            _normalize_anytls_idle_opts(clean)
             resolved.append(clean)
             names.append(name)
         return resolved, {sid: names}
@@ -633,6 +665,7 @@ def _merge_subscription_node_sources(
             used_names.add(final_name)
             clean_node = {k: v for k, v in item.items() if not str(k).startswith("_")}
             clean_node["name"] = final_name
+            _normalize_anytls_idle_opts(clean_node)
             resolved.append(clean_node)
             by_sub[sid].append(final_name)
 

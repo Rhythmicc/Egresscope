@@ -147,3 +147,48 @@ func (h *handler) handleGetSmartTelemetry(w http.ResponseWriter, _ *http.Request
 		"records": recs,
 	})
 }
+
+func (h *handler) handleTraceRoute(w http.ResponseWriter, r *http.Request) {
+	var req core.TraceRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	res, err := h.deps.Core.TraceRoute(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "trace_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *handler) handleRuntimeNetworkChange(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		NetworkKey string `json:"networkKey"`
+	}
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	if err := h.deps.Core.OnNetworkChanged(r.Context(), req.NetworkKey); err != nil {
+		writeError(w, http.StatusInternalServerError, "network_change_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *handler) handleRuntimeSuspend(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Suspended bool `json:"suspended"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	h.deps.Core.SetSuspended(req.Suspended)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "suspended": req.Suspended})
+}
+
+func (h *handler) handleRuntimeTrimMemory(w http.ResponseWriter, _ *http.Request) {
+	h.deps.Core.TrimMemory()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

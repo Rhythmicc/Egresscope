@@ -196,6 +196,8 @@ func shouldGuardAgentMutation(r *http.Request) bool {
 		return false
 	case strings.HasPrefix(p, "/api/v1/diagnostics/"):
 		return false
+	case strings.HasPrefix(p, "/api/v1/runtime/"):
+		return false
 	case p == "/api/v1/tailscale/ping" || p == "/api/v1/tailscale/login":
 		return false
 	case p == "/api/v1/rules/sets/refresh":
@@ -203,6 +205,8 @@ func shouldGuardAgentMutation(r *http.Request) bool {
 	case p == "/api/v1/smart/reset":
 		return false
 	case strings.HasPrefix(p, "/api/v1/connections"):
+		return false
+	case strings.HasPrefix(p, "/api/v1/gateway/devices/") && strings.HasSuffix(p, "/disconnect"):
 		return false
 	case strings.HasPrefix(p, "/api/v1/geoip"):
 		return false
@@ -218,6 +222,8 @@ func (h *handler) authorizeAgentRequest(r *http.Request, st config.AppState, bod
 	// Never permitted for AI Agents regardless of AllowHighRisk.
 	if (m == http.MethodPost && p == "/api/v1/daemon/shutdown") ||
 		(m == http.MethodPost && p == "/api/v1/service/scripts") ||
+		(m == http.MethodPost && p == "/api/v1/service/self-upgrade") ||
+		(m == http.MethodPost && p == "/api/v1/runtime/suspend") ||
 		(m == http.MethodPost && p == "/api/v1/geoip/import") {
 		return agentDeniedError{
 			code: "agent_forbidden",
@@ -250,9 +256,10 @@ func (h *handler) authorizeAgentRequest(r *http.Request, st config.AppState, bod
 			}
 			if candidate.MixedPort != st.Settings.MixedPort ||
 				candidate.AllowLAN != st.Settings.AllowLAN ||
+				candidate.GatewayMode != st.Settings.GatewayMode ||
 				strings.TrimSpace(candidate.ControllerAddr) != strings.TrimSpace(st.Settings.ControllerAddr) ||
 				!strings.EqualFold(strings.TrimSpace(candidate.TUNStack), strings.TrimSpace(st.Settings.TUNStack)) {
-				return highRiskDenied("修改代理监听端口、局域网共享或控制器地址")
+				return highRiskDenied("修改代理监听端口、局域网网关/共享或控制器地址")
 			}
 			if strings.TrimSpace(candidate.Tailscale.ControlURL) != strings.TrimSpace(st.Settings.Tailscale.ControlURL) ||
 				(strings.TrimSpace(candidate.Tailscale.AuthKey) != "" && candidate.Tailscale.AuthKey != st.Settings.Tailscale.AuthKey) {

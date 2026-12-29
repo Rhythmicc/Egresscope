@@ -136,6 +136,7 @@ from .schemas import (
     G94SettingsRequest,
     GitHubSyncRequest,
     LoginRequest,
+    RouteTraceRequest,
     RuleMoveRequest,
     RuleSetReorderRequest,
     RuleSetRequest,
@@ -6209,6 +6210,47 @@ async def smart_telemetry(
             "Content-Disposition": f'attachment; filename="{filename}"',
         },
     )
+
+
+async def _run_route_trace(request: RouteTraceRequest) -> dict[str, Any]:
+    target = request.target.strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="请输入要诊断的域名、URL 或 IP")
+    payload: dict[str, Any] = {
+        "target": target,
+        "network": (request.network or "tcp").strip().lower() or "tcp",
+    }
+    if request.port:
+        payload["port"] = request.port
+    if request.sourceIp.strip():
+        payload["sourceIp"] = request.sourceIp.strip()
+    if request.process.strip():
+        payload["process"] = request.process.strip()
+    try:
+        return await mihomo.route_trace(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (httpx.HTTPError, RuntimeError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="分流诊断侧车当前不可用，请确认已升级至最新 egresscope-mihomo 镜像",
+        ) from exc
+
+
+@app.post("/api/rules/trace")
+async def rules_trace(
+    request: RouteTraceRequest,
+    _: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    return await _run_route_trace(request)
+
+
+@app.post("/api/v1/diagnostics/trace")
+async def diagnostics_trace_compat(
+    request: RouteTraceRequest,
+    _: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    return await _run_route_trace(request)
 
 
 @app.get("/api/geoip/mmdb")

@@ -169,6 +169,7 @@ export const api = {
   },
   deviceAliases: () => request("/api/device-aliases"),
   saveDeviceAliases: (aliases) => request("/api/device-aliases", { method: "PUT", body: JSON.stringify({ aliases }) }),
+  traceRoute: (payload) => request("/api/rules/trace", { method: "POST", body: JSON.stringify(payload) }),
   gatewayHealth: () => request("/api/gateway/health"),
   checkGatewayHealth: () => request("/api/gateway/health/check", {
     method: "POST",

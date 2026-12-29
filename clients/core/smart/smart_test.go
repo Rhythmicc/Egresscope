@@ -848,3 +848,136 @@ func TestActiveCityExpiresAfterIdleTTL(t *testing.T) {
 		t.Fatalf("expected snapshot ActiveCity 洛杉矶, got %q", got)
 	}
 }
+
+func TestTwoHardTimeoutsTripCircuitImmediatelyWithoutDebounce(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 77,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	eng.SyncGroup(group, []string{"Stalled", "Healthy"})
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "Stalled", Site: "google.com", Proto: "tcp",
+		Outcome: OutcomeTimeout, Timestamp: now,
+	})
+	eng.RecordOutcome(Observation{
+		Group: group, Node: "Stalled", Site: "github.com", Proto: "tcp",
+		Outcome: OutcomeTimeout, Timestamp: now.Add(50 * time.Millisecond),
+	})
+
+	snap := eng.Snapshot()
+	for _, n := range snap.Groups[0].Nodes {
+		if n.Name == "Stalled" {
+			if !n.CircuitOpen || n.CooldownSec <= 0 {
+				t.Fatalf("expected 2 concurrent OutcomeTimeouts to trip circuit immediately, got %+v", n)
+			}
+			return
+		}
+	}
+	t.Fatal("missing Stalled node in snapshot")
+}
+
+func TestColdStartDoesNotLockUnverifiedCity(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(EngineOptions{
+		NowFn:    func() time.Time { return now },
+		RandSeed: 88,
+	})
+	defer eng.Close()
+
+	group := "🇺🇸 美国智能"
+	cands := []CandidateInput{
+		{Name: "🇺🇸 美国西雅图 01", Alive: true, URLTestDelayMs: 0},
+		{Name: "🇺🇸 美国洛杉矶 01", Alive: true, URLTestDelayMs: 0},
+	}
+	eng.SyncGroup(group, []string{"🇺🇸 美国西雅图 01", "🇺🇸 美国洛杉矶 01"})
+	_ = eng.SelectOrdered(group, cands, RequestContext{Site: "example.com", Proto: "tcp", Now: now}, "")
+	if got := eng.Snapshot().Groups[0].ActiveCity; got != "" {
+		t.Fatalf("expected empty ActiveCity on unverified cold-start, got %q", got)
+	}
+
+	// Once health check verifies 洛杉矶 is alive with real delay, anchor onto 洛杉矶.
+	candsVerified := []CandidateInput{
+		{Name: "🇺🇸 美国西雅图 01", Alive: true, URLTestDelayMs: 0},
+		{Name: "🇺🇸 美国洛杉矶 01", Alive: true, URLTestDelayMs: 165},
+	}
+	_ = eng.SelectOrdered(group, candsVerified, RequestContext{Site: "example.com", Proto: "tcp", Now: now}, "")
+	if got := eng.Snapshot().Groups[0].ActiveCity; got != "洛杉矶" {
+		t.Fatalf("expected ActiveCity 洛杉矶 once verified, got %q", got)
+	}
+}
+
+func TestNetworkKeyBucketsIsolatePosteriorsAndPersist(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "smart_state.json")
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	eng := NewEngine(EngineOptions{
+		StatePath: statePath,
+		NowFn:     func() time.Time { return now },
+		RandSeed:  55,
+	})
+	group := "🇯🇵 日本智能"
+	cands := []CandidateInput{
+		{Name: "JP-A", Alive: true, URLTestDelayMs: 100},
+		{Name: "JP-B", Alive: true, URLTestDelayMs: 100},
+	}
+
+	eng.SetNetworkKey("wifi:home")
+	eng.SyncGroup(group, []string{"JP-A", "JP-B"})
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "JP-A", Site: "a.example.com", Proto: "tcp",
+			DialMs: 40, TTFBMs: 90, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "JP-B", Site: "a.example.com", Proto: "tcp",
+			DialMs: 90, TTFBMs: 650, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+
+	if changed := eng.SetNetworkKey("cell:5g"); !changed {
+		t.Fatal("expected SetNetworkKey(cell:5g) to switch bucket")
+	}
+	// Group member topology should be preserved across network buckets.
+	snapCell := eng.Snapshot()
+	if snapCell.NetworkKey != "cell:5g" || len(snapCell.Groups) != 1 || snapCell.Groups[0].MemberCount != 2 {
+		t.Fatalf("unexpected cell bucket snapshot: %+v", snapCell)
+	}
+	for i := 0; i < 6; i++ {
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "JP-B", Site: "a.example.com", Proto: "tcp",
+			DialMs: 45, TTFBMs: 95, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+		eng.RecordOutcome(Observation{
+			Group: group, Node: "JP-A", Site: "a.example.com", Proto: "tcp",
+			DialMs: 90, TTFBMs: 700, Outcome: OutcomeSuccess, Timestamp: now,
+		})
+	}
+	if best := eng.BestNode(group, cands, ""); best != "JP-B" {
+		t.Fatalf("expected JP-B best on cell:5g, got %q", best)
+	}
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reloaded := NewEngine(EngineOptions{
+		StatePath: statePath,
+		NowFn:     func() time.Time { return now },
+		RandSeed:  55,
+	})
+	defer reloaded.Close()
+	if reloaded.NetworkKey() != "cell:5g" {
+		t.Fatalf("expected persisted networkKey cell:5g, got %q", reloaded.NetworkKey())
+	}
+	if best := reloaded.BestNode(group, cands, ""); best != "JP-B" {
+		t.Fatalf("expected JP-B still best on reloaded cell:5g, got %q", best)
+	}
+	reloaded.SetNetworkKey("wifi:home")
+	if best := reloaded.BestNode(group, cands, ""); best != "JP-A" {
+		t.Fatalf("expected JP-A still best on reloaded wifi:home, got %q", best)
+	}
+}

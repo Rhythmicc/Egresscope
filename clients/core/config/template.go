@@ -107,6 +107,90 @@ func defaultFakeIPFilter() []string {
 	}
 }
 
+// IsFakeIPBypassedHost reports whether host matches Egresscope's built-in fake-ip-filter list.
+func IsFakeIPBypassedHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	for _, pat := range defaultFakeIPFilter() {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "+.") {
+			suffix := p[2:]
+			if h == suffix || strings.HasSuffix(h, "."+suffix) {
+				return true
+			}
+			continue
+		}
+		if matchWildcardHost(p, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchWildcardHost(pattern, host string) bool {
+	patParts := strings.Split(pattern, ".")
+	hostParts := strings.Split(host, ".")
+	if len(patParts) != len(hostParts) {
+		return false
+	}
+	for i := range patParts {
+		if patParts[i] != "*" && patParts[i] != hostParts[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeProxyNode(m map[string]any) {
+	proxyType := strings.ToLower(strings.TrimSpace(stringField(m["type"])))
+	if proxyType != "anytls" {
+		return
+	}
+	if dr, ok := m["disable-reuse"].(bool); ok && dr {
+		return
+	}
+	// Mihomo v1.19.34 resets idle-session-check-interval / idle-session-timeout <= 5 back to 30s.
+	// Keeping check=6..8s (default 6) and timeout=6..8s (default 8) guarantees sum <= 14s < 15s
+	// SmartGroup circuit cooldown so NAT-dropped zombie mux sessions expire before half-open probes.
+	checkInt := parseOptionalPositiveInt(m["idle-session-check-interval"])
+	if checkInt <= 5 || checkInt > 8 {
+		checkInt = 6
+	}
+	timeoutInt := parseOptionalPositiveInt(m["idle-session-timeout"])
+	if timeoutInt <= 5 || timeoutInt > 8 {
+		timeoutInt = 8
+	}
+	m["idle-session-check-interval"] = checkInt
+	m["idle-session-timeout"] = timeoutInt
+	m["min-idle-session"] = 0
+}
+
+func parseOptionalPositiveInt(v any) int {
+	switch val := v.(type) {
+	case int:
+		return val
+	case int64:
+		return int(val)
+	case uint64:
+		return int(val)
+	case float64:
+		return int(val)
+	case string:
+		p, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return 0
+		}
+		return p
+	default:
+		return 0
+	}
+}
+
 func builtinDirectFastPathRules() []string {
 	return []string{
 		"DOMAIN-SUFFIX,lan," + DirectPolicy,
@@ -727,6 +811,7 @@ func ExtractProxyNodes(rawYAML []byte) ([]map[string]any, error) {
 			rawCopy["type"] = proxyType
 			rawCopy["server"] = server
 			rawCopy["port"] = port
+			normalizeProxyNode(rawCopy)
 			usedUnfilteredNames[unfilteredName] = true
 			unfiltered = append(unfiltered, rawCopy)
 		}
@@ -747,6 +832,7 @@ func ExtractProxyNodes(rawYAML []byte) ([]map[string]any, error) {
 		m["type"] = proxyType
 		m["server"] = server
 		m["port"] = port
+		normalizeProxyNode(m)
 
 		usedFilteredNames[safeName] = true
 		filtered = append(filtered, m)

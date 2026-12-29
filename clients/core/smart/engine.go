@@ -38,8 +38,8 @@ const (
 	defaultPriorBeta       = 0.5
 	maxSitesPerGroup       = 2000
 	maxTelemetryRecords    = 2000
-	circuitTripThreshold     = 3
-	earlyErrorTripThreshold  = 5
+	circuitTripThreshold     = 2
+	earlyErrorTripThreshold  = 3
 	globalFailureSoftenAfter = 2 * time.Minute
 	globalFailureClearAfter  = 5 * time.Minute
 	siteFailureClearAfter    = 10 * time.Minute
@@ -55,7 +55,9 @@ const (
 	ewmaAlphaFast          = 0.28
 	ewmaAlphaSlow          = 0.20
 	maxEvalTTFBWindow      = 512
-	persistedSchemaVersion = 2
+	persistedSchemaVersion = 3
+	defaultNetworkKey      = "default"
+	maxNetworkBuckets      = 12
 )
 
 // CandidateInput is supplied by the caller (e.g., SmartGroup) for each member node.
@@ -189,6 +191,7 @@ type GroupSnapshot struct {
 // StatusSnapshot is the top-level JSON payload returned by GET /api/v1/smart.
 type StatusSnapshot struct {
 	Algorithm      string          `json:"algorithm"`
+	NetworkKey     string          `json:"networkKey,omitempty"`
 	TotalDecisions int64           `json:"totalDecisions"`
 	TotalFailovers int64           `json:"totalFailovers"`
 	TrackedSites   int             `json:"trackedSites"`
@@ -289,13 +292,20 @@ type groupState struct {
 	Eval      *evalState            `json:"eval,omitempty"`
 }
 
+type networkBucket struct {
+	Groups     map[string]*groupState `json:"groups"`
+	LastUsedAt time.Time              `json:"lastUsedAt"`
+}
+
 type persistedState struct {
-	Version        int                    `json:"version"`
-	Salt           string                 `json:"salt"`
-	SavedAt        time.Time              `json:"savedAt"`
-	TotalDecisions int64                  `json:"totalDecisions"`
-	TotalFailovers int64                  `json:"totalFailovers"`
-	Groups         map[string]*groupState `json:"groups"`
+	Version        int                       `json:"version"`
+	Salt           string                    `json:"salt"`
+	NetworkKey     string                    `json:"networkKey,omitempty"`
+	SavedAt        time.Time                 `json:"savedAt"`
+	TotalDecisions int64                     `json:"totalDecisions"`
+	TotalFailovers int64                     `json:"totalFailovers"`
+	Groups         map[string]*groupState    `json:"groups"`
+	Networks       map[string]*networkBucket `json:"networks,omitempty"`
 }
 
 // Engine manages online smart routing state, scoring, failover tracking, telemetry, and persistence.
@@ -306,6 +316,8 @@ type Engine struct {
 	nowFn          func() time.Time
 	rng            *mrand.Rand
 	salt           string
+	networkKey     string
+	networks       map[string]*networkBucket
 	totalDecisions int64
 	totalFailovers int64
 	groups         map[string]*groupState
@@ -330,13 +342,18 @@ func NewEngine(opts EngineOptions) *Engine {
 	if seed == 0 {
 		seed = time.Now().UnixNano()
 	}
+	defaultGroups := make(map[string]*groupState)
 	e := &Engine{
-		statePath: strings.TrimSpace(opts.StatePath),
-		scorer:    sc,
-		nowFn:     nowFn,
-		rng:       mrand.New(mrand.NewSource(seed)),
-		salt:      randomSalt(),
-		groups:    make(map[string]*groupState),
+		statePath:  strings.TrimSpace(opts.StatePath),
+		scorer:     sc,
+		nowFn:      nowFn,
+		rng:        mrand.New(mrand.NewSource(seed)),
+		salt:       randomSalt(),
+		networkKey: defaultNetworkKey,
+		networks: map[string]*networkBucket{
+			defaultNetworkKey: {Groups: defaultGroups, LastUsedAt: nowFn().UTC()},
+		},
+		groups:    defaultGroups,
 		telemetry: make([]TelemetryRecord, 0, 256),
 		stopCh:    make(chan struct{}),
 	}
@@ -345,6 +362,157 @@ func NewEngine(opts EngineOptions) *Engine {
 		go e.flushLoop()
 	}
 	return e
+}
+
+// NetworkKey returns the currently active physical network bucket key.
+func (e *Engine) NetworkKey() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.networkKey == "" {
+		return defaultNetworkKey
+	}
+	return e.networkKey
+}
+
+// SetNetworkKey switches smart routing posteriors to the bucket for the given physical network.
+// When unchanged, transient circuit cooldowns are cleared so reconnecting the same network probes cleanly.
+// Returns true when the active bucket changed.
+func (e *Engine) SetNetworkKey(rawKey string) bool {
+	key := strings.TrimSpace(rawKey)
+	if key == "" {
+		key = defaultNetworkKey
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	now := e.nowFn().UTC()
+	if e.networkKey == "" {
+		e.networkKey = defaultNetworkKey
+	}
+	if e.networks == nil {
+		e.networks = make(map[string]*networkBucket)
+	}
+	if e.networkKey == key {
+		clearTransientCircuitsLocked(e.groups)
+		if b := e.networks[key]; b != nil {
+			b.LastUsedAt = now
+		}
+		return false
+	}
+
+	prevGroups := e.groups
+	e.networks[e.networkKey] = &networkBucket{
+		Groups:     prevGroups,
+		LastUsedAt: now,
+	}
+
+	target := e.networks[key]
+	if target == nil || target.Groups == nil {
+		target = &networkBucket{
+			Groups:     make(map[string]*groupState),
+			LastUsedAt: now,
+		}
+		e.networks[key] = target
+	} else {
+		target.LastUsedAt = now
+	}
+
+	e.networkKey = key
+	e.groups = target.Groups
+	syncGroupMembersIntoBucketLocked(e.groups, prevGroups, now)
+	clearTransientCircuitsLocked(e.groups)
+	evictOldestNetworkBucketLocked(e.networks, key)
+	e.dirty = true
+	return true
+}
+
+func clearTransientCircuitsLocked(groups map[string]*groupState) {
+	for _, g := range groups {
+		if g == nil {
+			continue
+		}
+		for _, ns := range g.Nodes {
+			if ns == nil {
+				continue
+			}
+			ns.ActiveConns = 0
+			ns.HalfOpenInFlight = false
+			ns.CircuitUntil = time.Time{}
+			ns.TripCount = 0
+		}
+	}
+}
+
+func syncGroupMembersIntoBucketLocked(dst, src map[string]*groupState, now time.Time) {
+	for gName, sg := range src {
+		if sg == nil {
+			continue
+		}
+		dg := dst[gName]
+		if dg == nil {
+			dg = &groupState{
+				Nodes: make(map[string]*nodeStats),
+				Sites: make(map[string]*siteEntry),
+			}
+			dst[gName] = dg
+		}
+		if dg.Nodes == nil {
+			dg.Nodes = make(map[string]*nodeStats)
+		}
+		if dg.Sites == nil {
+			dg.Sites = make(map[string]*siteEntry)
+		}
+		if len(sg.Members) > 0 {
+			dg.Members = append([]string(nil), sg.Members...)
+			memberSet := make(map[string]bool, len(sg.Members))
+			for _, m := range sg.Members {
+				memberSet[m] = true
+				if dg.Nodes[m] == nil {
+					dg.Nodes[m] = &nodeStats{
+						Alpha:       defaultPriorAlpha,
+						Beta:        defaultPriorBeta,
+						LastAlive:   true,
+						LastDecayAt: now,
+					}
+				}
+			}
+			for n := range dg.Nodes {
+				if !memberSet[n] {
+					delete(dg.Nodes, n)
+				}
+			}
+			if dg.Pinned != "" && !memberSet[dg.Pinned] {
+				dg.Pinned = ""
+			}
+		}
+		if sg.Pinned != "" && dg.Pinned == "" {
+			dg.Pinned = sg.Pinned
+		}
+	}
+}
+
+func evictOldestNetworkBucketLocked(networks map[string]*networkBucket, activeKey string) {
+	for len(networks) > maxNetworkBuckets {
+		oldestKey := ""
+		var oldestTime time.Time
+		for k, b := range networks {
+			if k == activeKey {
+				continue
+			}
+			var t time.Time
+			if b != nil {
+				t = b.LastUsedAt
+			}
+			if oldestKey == "" || t.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = t
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		delete(networks, oldestKey)
+	}
 }
 
 // SetScorer swaps the active scoring model at runtime.
@@ -1010,6 +1178,7 @@ func (e *Engine) Snapshot() StatusSnapshot {
 
 	return StatusSnapshot{
 		Algorithm:      e.scorer.Name(),
+		NetworkKey:     e.networkKey,
 		TotalDecisions: e.totalDecisions,
 		TotalFailovers: e.totalFailovers,
 		TrackedSites:   totalSites,
@@ -1070,13 +1239,25 @@ func (e *Engine) SaveNow() error {
 		return nil
 	}
 	now := e.nowFn().UTC()
+	if e.networkKey == "" {
+		e.networkKey = defaultNetworkKey
+	}
+	if e.networks == nil {
+		e.networks = make(map[string]*networkBucket)
+	}
+	e.networks[e.networkKey] = &networkBucket{
+		Groups:     e.groups,
+		LastUsedAt: now,
+	}
 	payload := persistedState{
 		Version:        persistedSchemaVersion,
 		Salt:           e.salt,
+		NetworkKey:     e.networkKey,
 		SavedAt:        now,
 		TotalDecisions: e.totalDecisions,
 		TotalFailovers: e.totalFailovers,
 		Groups:         e.groups,
+		Networks:       e.networks,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -1169,13 +1350,35 @@ func (e *Engine) flushLoop() {
 	}
 }
 
+func sanitizeGroupsMap(src map[string]*groupState) map[string]*groupState {
+	out := make(map[string]*groupState, len(src))
+	for gName, g := range src {
+		if g == nil {
+			continue
+		}
+		if g.Nodes == nil {
+			g.Nodes = make(map[string]*nodeStats)
+		}
+		if g.Sites == nil {
+			g.Sites = make(map[string]*siteEntry)
+		}
+		for _, se := range g.Sites {
+			if se != nil && se.Nodes == nil {
+				se.Nodes = make(map[string]*siteNodeStats)
+			}
+		}
+		out[gName] = g
+	}
+	return out
+}
+
 func (e *Engine) loadFromDisk() {
 	raw, err := os.ReadFile(e.statePath)
 	if err != nil || len(raw) == 0 {
 		return
 	}
 	var loaded persistedState
-	if err := json.Unmarshal(raw, &loaded); err != nil || (loaded.Version != 1 && loaded.Version != persistedSchemaVersion) {
+	if err := json.Unmarshal(raw, &loaded); err != nil || (loaded.Version != 1 && loaded.Version != 2 && loaded.Version != persistedSchemaVersion) {
 		return
 	}
 	if loaded.Salt != "" {
@@ -1183,23 +1386,41 @@ func (e *Engine) loadFromDisk() {
 	}
 	e.totalDecisions = loaded.TotalDecisions
 	e.totalFailovers = loaded.TotalFailovers
-	if loaded.Groups != nil {
-		for gName, g := range loaded.Groups {
-			if g == nil {
+	now := e.nowFn().UTC()
+	if loaded.Version == persistedSchemaVersion && len(loaded.Networks) > 0 {
+		e.networks = make(map[string]*networkBucket, len(loaded.Networks))
+		for k, b := range loaded.Networks {
+			if b == nil {
 				continue
 			}
-			if g.Nodes == nil {
-				g.Nodes = make(map[string]*nodeStats)
+			ts := b.LastUsedAt
+			if ts.IsZero() {
+				ts = now
 			}
-			if g.Sites == nil {
-				g.Sites = make(map[string]*siteEntry)
+			e.networks[k] = &networkBucket{
+				Groups:     sanitizeGroupsMap(b.Groups),
+				LastUsedAt: ts,
 			}
-			for _, se := range g.Sites {
-				if se != nil && se.Nodes == nil {
-					se.Nodes = make(map[string]*siteNodeStats)
-				}
+		}
+		key := strings.TrimSpace(loaded.NetworkKey)
+		if key == "" {
+			key = defaultNetworkKey
+		}
+		if e.networks[key] == nil {
+			e.networks[key] = &networkBucket{
+				Groups:     sanitizeGroupsMap(loaded.Groups),
+				LastUsedAt: now,
 			}
-			e.groups[gName] = g
+		}
+		e.networkKey = key
+		e.groups = e.networks[key].Groups
+	} else {
+		// Migrate v1/v2 flat Groups into the default network bucket.
+		sanitized := sanitizeGroupsMap(loaded.Groups)
+		e.networkKey = defaultNetworkKey
+		e.groups = sanitized
+		e.networks = map[string]*networkBucket{
+			defaultNetworkKey: {Groups: sanitized, LastUsedAt: now},
 		}
 	}
 	if !loaded.SavedAt.IsZero() {
@@ -1257,9 +1478,11 @@ func resetGroupLocked(g *groupState, now time.Time) {
 
 func (e *Engine) resolveActiveCityLocked(g *groupState, candidates []CandidateInput, now time.Time, pinned string, mutate bool) string {
 	type cityAgg struct {
-		bestQuality  float64
-		healthyCount int
-		aliveCount   int
+		bestQuality          float64
+		bestVerifiedQuality  float64
+		healthyCount         int
+		verifiedHealthyCount int
+		aliveCount           int
 	}
 	stats := make(map[string]*cityAgg)
 	for _, cand := range candidates {
@@ -1274,7 +1497,7 @@ func (e *Engine) resolveActiveCityLocked(g *groupState, candidates []CandidateIn
 		res := e.scorer.Score(RequestContext{Proto: "tcp", Now: now}, feat, nil)
 		agg := stats[city]
 		if agg == nil {
-			agg = &cityAgg{bestQuality: -1}
+			agg = &cityAgg{bestQuality: -1, bestVerifiedQuality: -1}
 			stats[city] = agg
 		}
 		if cand.Alive {
@@ -1282,6 +1505,13 @@ func (e *Engine) resolveActiveCityLocked(g *groupState, candidates []CandidateIn
 		}
 		if cand.Alive && !circuitOpen && ns.ConsecutiveFailures < 2 {
 			agg.healthyCount++
+		}
+		hasVerifiedHealth := cand.URLTestDelayMs > 0 || ns.LastURLTestMs > 0 || ns.Alpha > defaultPriorAlpha+0.5
+		if cand.Alive && !circuitOpen && ns.ConsecutiveFailures == 0 && hasVerifiedHealth {
+			agg.verifiedHealthyCount++
+			if res.Quality > agg.bestVerifiedQuality {
+				agg.bestVerifiedQuality = res.Quality
+			}
 		}
 		if res.Quality > agg.bestQuality {
 			agg.bestQuality = res.Quality
@@ -1305,25 +1535,36 @@ func (e *Engine) resolveActiveCityLocked(g *groupState, candidates []CandidateIn
 		}
 	}
 
-	bestCity := ""
-	bestHealthyQ := -1.0
-	fallbackCity := ""
-	fallbackQ := -1.0
+	bestVerifiedCity := ""
+	bestVerifiedQ := -1.0
 	for city, agg := range stats {
-		if agg.healthyCount > 0 && (agg.bestQuality > bestHealthyQ || (agg.bestQuality == bestHealthyQ && city < bestCity)) {
-			bestHealthyQ = agg.bestQuality
-			bestCity = city
-		}
-		if agg.aliveCount > 0 && (agg.bestQuality > fallbackQ || (agg.bestQuality == fallbackQ && city < fallbackCity)) {
-			fallbackQ = agg.bestQuality
-			fallbackCity = city
+		if agg.verifiedHealthyCount > 0 && (agg.bestVerifiedQuality > bestVerifiedQ || (agg.bestVerifiedQuality == bestVerifiedQ && city < bestVerifiedCity)) {
+			bestVerifiedQ = agg.bestVerifiedQuality
+			bestVerifiedCity = city
 		}
 	}
-	if bestCity == "" {
-		bestCity = fallbackCity
-	}
-	if bestCity == "" {
-		return ""
+
+	// Do not anchor onto an unverified cold-start city; wait until health checks or real traffic confirm a healthy city.
+	if bestVerifiedCity == "" {
+		if g.ActiveCity != "" && (stats[g.ActiveCity] == nil || stats[g.ActiveCity].healthyCount == 0) {
+			if mutate {
+				g.ActiveCity = ""
+				g.ActiveCitySince = time.Time{}
+				g.ActiveCityLastUsedAt = time.Time{}
+				e.dirty = true
+			}
+			return ""
+		}
+		if g.ActiveCity != "" && !g.ActiveCityLastUsedAt.IsZero() && now.Sub(g.ActiveCityLastUsedAt) > cityAnchorTTL {
+			if mutate {
+				g.ActiveCity = ""
+				g.ActiveCitySince = time.Time{}
+				g.ActiveCityLastUsedAt = time.Time{}
+				e.dirty = true
+			}
+			return ""
+		}
+		return g.ActiveCity
 	}
 
 	active := g.ActiveCity
@@ -1334,17 +1575,17 @@ func (e *Engine) resolveActiveCityLocked(g *groupState, candidates []CandidateIn
 
 	switch {
 	case expired:
-		active = bestCity
+		active = bestVerifiedCity
 		if mutate {
 			g.ActiveCity = active
 			g.ActiveCitySince = now
 			e.dirty = true
 		}
-	case bestCity != active &&
+	case bestVerifiedCity != active &&
 		!g.ActiveCitySince.IsZero() &&
 		now.Sub(g.ActiveCitySince) >= cityMinHoldWindow &&
-		stats[bestCity].bestQuality >= stats[active].bestQuality+citySwitchMargin:
-		active = bestCity
+		stats[bestVerifiedCity].bestVerifiedQuality >= stats[active].bestQuality+citySwitchMargin:
+		active = bestVerifiedCity
 		if mutate {
 			g.ActiveCity = active
 			g.ActiveCitySince = now

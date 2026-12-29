@@ -147,7 +147,7 @@ struct MainWindowView: View {
                 if let message = appState.busyMessage {
                     busyStatusPill(message)
                 }
-                if appState.selectedTab == .proxies {
+                if appState.selectedTab == .proxies || appState.selectedTab == .gateway {
                     modePickerPill
                 }
                 toolbarAddProfileButton
@@ -225,6 +225,8 @@ struct MainWindowView: View {
                             }
                             if tab == .rules && appState.connected {
                                 Task { await appState.refreshRules() }
+                            } else if tab == .gateway && appState.connected {
+                                Task { await appState.refreshGatewayDevices() }
                             }
                         }
                     }
@@ -266,6 +268,15 @@ struct MainWindowView: View {
             if ts.state == "needs_approval" { return "审批" }
             if ts.enabled && ts.state == "connected" {
                 return ts.onlineCount > 0 ? "\(ts.onlineCount)" : "ON"
+            }
+            return nil
+        case .gateway:
+            if appState.status.gatewayActive {
+                let count = appState.gatewayDevices.onlineCount
+                return count > 0 ? "\(count)" : "ON"
+            }
+            if appState.status.proxyRunning && appState.status.settings.allowLan {
+                return "LAN"
             }
             return nil
         case .connections:
@@ -316,6 +327,7 @@ struct MainWindowView: View {
         case .profiles: ProfilesView(addProfile: { importSource = $0 })
         case .rules: RulesView()
         case .mesh: TailscaleView()
+        case .gateway: GatewayView()
         case .connections: ConnectionsView()
         case .logs: LogsView()
         case .settings: SettingsView()
@@ -406,10 +418,7 @@ private struct SidebarTrafficDock: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(EgressTheme.primaryText)
                     .lineLimit(1)
-                Spacer()
-                Text(appState.status.coreVersion.isEmpty ? "Mihomo" : appState.status.coreVersion)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(EgressTheme.tertiaryText)
+                Spacer(minLength: 0)
             }
 
             if appState.status.running && telemetry.trafficHistory.count > 1 {
@@ -453,7 +462,7 @@ private struct SidebarTrafficDock: View {
         if !appState.connected { return "后台已断开" }
         let st = appState.status
         let tsConnected = st.tailscale.enabled && st.tailscale.state == "connected"
-        if st.proxyRunning && tsConnected { return "代理 · Tailscale" }
+        if st.proxyRunning && tsConnected { return "代理 + 组网" }
         if st.proxyRunning { return "代理运行中" }
         if st.running && st.tailscale.enabled {
             return tsConnected ? "Tailscale 运行中" : "Tailscale 连接中"

@@ -16,12 +16,16 @@ import (
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/common/buf"
 	N "github.com/metacubex/mihomo/common/net"
+	"github.com/metacubex/mihomo/common/utils"
 	mconfig "github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 )
 
 const (
-	fastFailoverDialTimeout = 4 * time.Second
+	fastFailoverDialTimeout = 2500 * time.Millisecond
+	postWriteStallTimeout   = 1800 * time.Millisecond
+	stallProbeCooldown      = 5 * time.Second
+	stallProbeTimeout       = 3500 * time.Millisecond
 	smartGroupSuffix        = "智能"
 	preferredHTTPSTestURL   = "https://www.gstatic.com/generate_204"
 )
@@ -35,6 +39,9 @@ type SmartGroup struct {
 
 	mu     sync.RWMutex
 	pinned string
+
+	stallProbeMu   sync.Mutex
+	lastStallProbe map[string]time.Time
 }
 
 var (
@@ -48,9 +55,10 @@ func NewSmartGroup(base outboundgroup.ProxyGroup, engine *smart.Engine, testURL 
 		testURL = C.DefaultTestURL
 	}
 	sg := &SmartGroup{
-		ProxyGroup: base,
-		engine:     engine,
-		testURL:    testURL,
+		ProxyGroup:     base,
+		engine:         engine,
+		testURL:        testURL,
+		lastStallProbe: make(map[string]time.Time),
 	}
 	sg.syncMembers()
 	return sg
@@ -170,6 +178,50 @@ func (g *SmartGroup) SyncLiveHealth() {
 		return
 	}
 	g.engine.SyncCandidates(g.Name(), g.buildCandidates(g.ProxyGroup.Proxies()))
+}
+
+// URLTest overrides ProxyGroup.URLTest so Mihomo health-check results sync into the Smart Engine immediately.
+func (g *SmartGroup) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (map[string]uint16, error) {
+	if strings.TrimSpace(url) == "" {
+		url = g.testURL
+	}
+	mp, err := g.ProxyGroup.URLTest(ctx, url, expectedStatus)
+	g.SyncLiveHealth()
+	return mp, err
+}
+
+func (g *SmartGroup) scheduleStallProbe(proxyName string) {
+	if proxyName == "" {
+		return
+	}
+	now := time.Now()
+	g.stallProbeMu.Lock()
+	if g.lastStallProbe == nil {
+		g.lastStallProbe = make(map[string]time.Time)
+	}
+	if last, ok := g.lastStallProbe[proxyName]; ok && now.Sub(last) < stallProbeCooldown {
+		g.stallProbeMu.Unlock()
+		return
+	}
+	g.lastStallProbe[proxyName] = now
+	g.stallProbeMu.Unlock()
+
+	var target C.Proxy
+	for _, p := range g.ProxyGroup.Proxies() {
+		if p != nil && p.Name() == proxyName {
+			target = p
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), stallProbeTimeout)
+		defer cancel()
+		_, _ = target.URLTest(ctx, g.testURL, utils.IntRanges[uint16]{})
+		g.SyncLiveHealth()
+	}()
 }
 
 func (g *SmartGroup) syncMembers() {
@@ -413,6 +465,7 @@ func (g *SmartGroup) DialContext(ctx context.Context, metadata *C.Metadata) (C.C
 			dialedAt:    time.Now(),
 			dialMs:      dialMs,
 			attemptIdx:  attempt,
+			onTimeout:   g.scheduleStallProbe,
 		}, nil
 	}
 
@@ -536,6 +589,7 @@ type telemetryConn struct {
 	dialedAt    time.Time
 	dialMs      float64
 	attemptIdx  int
+	onTimeout   func(node string)
 
 	mu             sync.Mutex
 	firstWriteAt   time.Time
@@ -688,14 +742,19 @@ func (c *telemetryConn) onReadResult(n int, err error) {
 	if err != nil {
 		c.mu.Lock()
 		shouldFail := !c.outcomeSent && !c.firstReadDone.Load() && c.firstWriteDone.Load()
+		ref := c.firstWriteAt
+		if ref.IsZero() {
+			ref = c.dialedAt
+		}
 		if shouldFail {
 			c.outcomeSent = true
 		}
 		c.mu.Unlock()
 
 		if shouldFail {
+			elapsed := time.Since(ref)
 			outcome := smart.OutcomeEarlyError
-			if isTimeoutErr(err) {
+			if isTimeoutErr(err) || errors.Is(err, context.DeadlineExceeded) || elapsed >= postWriteStallTimeout {
 				outcome = smart.OutcomeTimeout
 			}
 			c.engine.RecordOutcome(smart.Observation{
@@ -710,6 +769,9 @@ func (c *telemetryConn) onReadResult(n int, err error) {
 				HashNode:        c.hashNode,
 				Timestamp:       time.Now(),
 			})
+			if outcome == smart.OutcomeTimeout && c.onTimeout != nil {
+				c.onTimeout(c.node)
+			}
 		}
 	}
 }
@@ -723,6 +785,10 @@ func (c *telemetryConn) Close() error {
 	bytesWritten := c.bytesWritten
 	hadRead := c.firstReadDone.Load()
 	hadWrite := c.firstWriteDone.Load()
+	ref := c.firstWriteAt
+	if ref.IsZero() {
+		ref = c.dialedAt
+	}
 	outcomeSent := c.outcomeSent
 	c.outcomeSent = true
 	c.mu.Unlock()
@@ -746,18 +812,26 @@ func (c *telemetryConn) Close() error {
 			})
 		} else if !outcomeSent && hadWrite && !hadRead {
 			// Closed after sending payload without ever receiving a reply byte (silent stall).
+			elapsed := time.Since(ref)
+			outcome := smart.OutcomeEarlyError
+			if elapsed >= postWriteStallTimeout {
+				outcome = smart.OutcomeTimeout
+			}
 			c.engine.RecordOutcome(smart.Observation{
 				Group:           c.group,
 				Node:            c.node,
 				Site:            c.site,
 				Proto:           "tcp",
 				DialMs:          c.dialMs,
-				Outcome:         smart.OutcomeEarlyError,
+				Outcome:         outcome,
 				FailoverAttempt: c.attemptIdx,
 				URLTestNode:     c.urlTestNode,
 				HashNode:        c.hashNode,
 				Timestamp:       time.Now(),
 			})
+			if outcome == smart.OutcomeTimeout && c.onTimeout != nil {
+				c.onTimeout(c.node)
+			}
 		}
 	}
 	return err

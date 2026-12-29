@@ -42,6 +42,7 @@ import com.egresscope.android.ui.EgresscopeUiState
 import com.egresscope.android.ui.components.BeCard
 import com.egresscope.android.ui.components.BePrimaryButton
 import com.egresscope.android.ui.components.BeSecondaryButton
+import com.egresscope.android.ui.components.BeSegmentedBar
 import com.egresscope.android.ui.components.BeStatusPill
 import com.egresscope.android.ui.theme.LocalBeColors
 
@@ -91,6 +92,14 @@ fun MeshScreen(
         defaultUpstream: String,
     ) -> Unit,
     onLoginTailscale: () -> Unit,
+    onSaveAndLoginTailscale: (
+        hostname: String,
+        controlUrl: String,
+        authKey: String?,
+        acceptRoutes: Boolean,
+        acceptDns: Boolean,
+        defaultUpstream: String,
+    ) -> Unit = { _, _, _, _, _, _ -> onLoginTailscale() },
     onLogoutTailscale: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onSetExitNode: (String) -> Unit,
@@ -103,6 +112,7 @@ fun MeshScreen(
     val tsCfg = state.status.settings.tailscale
 
     var hostname by remember { mutableStateOf(tsCfg.hostname) }
+    var serverMode by remember { mutableStateOf(if (tsCfg.controlUrl.isNotBlank()) "headscale" else "official") }
     var controlUrl by remember { mutableStateOf(tsCfg.controlUrl) }
     var authKey by remember { mutableStateOf("") }
     var acceptRoutes by remember { mutableStateOf(tsCfg.acceptRoutes) }
@@ -110,12 +120,31 @@ fun MeshScreen(
     var defaultUpstream by remember { mutableStateOf(normalizeTailscaleUpstream(tsCfg.defaultUpstream)) }
     var upstreamExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(tsCfg) {
-        if (hostname.isBlank() && tsCfg.hostname.isNotBlank()) hostname = tsCfg.hostname
-        if (controlUrl.isBlank() && tsCfg.controlUrl.isNotBlank()) controlUrl = tsCfg.controlUrl
+    LaunchedEffect(tsCfg.hostname, tsCfg.controlUrl, tsCfg.acceptRoutes, tsCfg.acceptDns, tsCfg.defaultUpstream) {
+        hostname = tsCfg.hostname
+        controlUrl = tsCfg.controlUrl
+        serverMode = if (tsCfg.controlUrl.isNotBlank()) "headscale" else "official"
         acceptRoutes = tsCfg.acceptRoutes
         acceptDns = tsCfg.acceptDns
         defaultUpstream = normalizeTailscaleUpstream(tsCfg.defaultUpstream)
+    }
+
+    val effectiveControlUrl = if (serverMode == "headscale") controlUrl.trim() else ""
+
+    fun validateAndLogin() {
+        if (serverMode == "headscale" && effectiveControlUrl.isBlank()) {
+            onCopyToast("请先填写自建 Headscale 地址")
+            return
+        }
+        onSaveAndLoginTailscale(
+            hostname.trim(),
+            effectiveControlUrl,
+            authKey.trim().ifBlank { null },
+            acceptRoutes,
+            acceptDns,
+            defaultUpstream,
+        )
+        authKey = ""
     }
 
     val upstreamOptions = remember(state.proxies, defaultUpstream) {
@@ -173,16 +202,38 @@ fun MeshScreen(
                 Switch(
                     checked = tsCfg.enabled,
                     onCheckedChange = { checked ->
+                        if (checked && serverMode == "headscale" && effectiveControlUrl.isBlank()) {
+                            onCopyToast("请先填写自建 Headscale 地址")
+                            return@Switch
+                        }
                         onUpdateTailscale(
                             checked,
                             hostname.trim(),
-                            controlUrl.trim(),
+                            effectiveControlUrl,
                             authKey.trim().ifBlank { null },
                             acceptRoutes,
                             acceptDns,
                             defaultUpstream,
                         )
                     },
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            BeSegmentedBar(
+                options = listOf("official" to "官方 Tailscale", "headscale" to "自建 Headscale"),
+                selectedKey = serverMode,
+                onSelect = { serverMode = it },
+            )
+            if (serverMode == "headscale") {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = controlUrl,
+                    onValueChange = { controlUrl = it },
+                    label = { Text("Headscale 地址") },
+                    placeholder = { Text("https://headscale.example.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
 
@@ -231,7 +282,7 @@ fun MeshScreen(
                     BeSecondaryButton(
                         text = if (isFetchingLogin) "刷新中…" else "刷新链接",
                         enabled = !isFetchingLogin,
-                        onClick = onLoginTailscale,
+                        onClick = ::validateAndLogin,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -247,7 +298,7 @@ fun MeshScreen(
                 BePrimaryButton(
                     text = if (isFetchingLogin) "正在获取认证链接…" else "获取认证链接",
                     enabled = !isFetchingLogin,
-                    onClick = onLoginTailscale,
+                    onClick = ::validateAndLogin,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -349,22 +400,13 @@ fun MeshScreen(
 
         // Configuration Form (supports Official Tailscale & Self-Hosted Headscale)
         BeCard {
-            Text("节点与自建服务器设置（Headscale / Tailscale）", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text("节点与上游设置", color = c.primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = hostname,
                 onValueChange = { hostname = it },
                 label = { Text("节点名称（Hostname）") },
                 placeholder = { Text("egresscope-android") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = controlUrl,
-                onValueChange = { controlUrl = it },
-                label = { Text("控制面地址（留空使用官方 Tailscale）") },
-                placeholder = { Text("https://headscale.example.com") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -427,10 +469,14 @@ fun MeshScreen(
             BePrimaryButton(
                 text = "保存并应用",
                 onClick = {
+                    if (serverMode == "headscale" && effectiveControlUrl.isBlank()) {
+                        onCopyToast("请先填写自建 Headscale 地址")
+                        return@BePrimaryButton
+                    }
                     onUpdateTailscale(
                         tsCfg.enabled,
                         hostname.trim(),
-                        controlUrl.trim(),
+                        effectiveControlUrl,
                         authKey.trim().ifBlank { null },
                         acceptRoutes,
                         acceptDns,

@@ -74,6 +74,10 @@ class EgresscopeVpnService : VpnService() {
     private val vpnMutex = Mutex()
     @Volatile
     private var vpnInterface: ParcelFileDescriptor? = null
+    @Volatile
+    private var activeClient: DaemonClient? = null
+    private var networkMonitor: NetworkHandoverMonitor? = null
+    private var dozeObserver: DozeSuspendObserver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -136,7 +140,9 @@ class EgresscopeVpnService : VpnService() {
             override fun protect(fd: Int): Boolean = this@EgresscopeVpnService.protect(fd)
         })
 
-        val status = runCatching { DaemonClient(info.port, info.token).getStatus() }.getOrNull()
+        val client = DaemonClient(info.port, info.token)
+        activeClient = client
+        val status = runCatching { client.getStatus() }.getOrNull()
         val tailscaleOnly = status != null && status.isTailscaleOnlyScope
 
         val builder = Builder()
@@ -201,11 +207,48 @@ class EgresscopeVpnService : VpnService() {
         }
 
         DaemonController.setVpnState(active = true, busy = false)
+        startLifecycleMonitors(client)
         updateNotification(if (tailscaleOnly) "已连接 · 仅 Tailscale 组网运行中" else "已连接 · 代理与内置 Tailscale 运行中")
         return true
     }
 
+    private fun startLifecycleMonitors(client: DaemonClient) {
+        stopLifecycleMonitors()
+        val netMon = NetworkHandoverMonitor(
+            vpnService = this,
+            scope = scope,
+            onNetworkChanged = { networkKey ->
+                runCatching { client.notifyNetworkChanged(networkKey) }
+                runCatching { client.checkServices() }
+            },
+        )
+        netMon.start()
+        networkMonitor = netMon
+
+        val doze = DozeSuspendObserver(
+            context = this,
+            scope = scope,
+            onSuspendChanged = { suspended ->
+                runCatching { client.setSuspended(suspended) }
+            },
+            onTrimMemory = {
+                runCatching { client.trimMemory() }
+            },
+        )
+        doze.start()
+        dozeObserver = doze
+    }
+
+    private fun stopLifecycleMonitors() {
+        networkMonitor?.stop()
+        networkMonitor = null
+        dozeObserver?.stop()
+        dozeObserver = null
+    }
+
     private fun stopVpnTunnelLocked() {
+        stopLifecycleMonitors()
+        activeClient = null
         val current = vpnInterface
         vpnInterface = null
         DaemonController.setVpnState(active = false, busy = true)
@@ -217,6 +260,16 @@ class EgresscopeVpnService : VpnService() {
                 runCatching { current.close() }
             }
             DaemonController.setVpnState(active = false, busy = false)
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            val c = activeClient
+            if (c != null) {
+                scope.launch { runCatching { c.trimMemory() } }
+            }
         }
     }
 

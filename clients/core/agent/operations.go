@@ -13,6 +13,28 @@ import (
 	"strings"
 )
 
+// TraceParams specifies parameters for dry-run DNS and rule tracing via egressctl.
+type TraceParams struct {
+	Target   string `json:"target"`
+	Network  string `json:"network,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	SourceIP string `json:"sourceIp,omitempty"`
+	Process  string `json:"process,omitempty"`
+}
+
+// TraceTarget runs dry-run DNS & rule tracing on the local daemon or Docker Gateway.
+func (c *Client) TraceTarget(ctx context.Context, params TraceParams) (map[string]any, error) {
+	path := "/api/v1/diagnostics/trace"
+	if c.kind == TargetDocker {
+		path = "/api/rules/trace"
+	}
+	var res map[string]any
+	if err := c.doJSON(ctx, http.MethodPost, path, params, &res, nil); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
 // GetOverview returns a compact, token-efficient operational overview for macOS or Docker Gateway.
 func (c *Client) GetOverview(ctx context.Context) (map[string]any, error) {
 	if c.kind == TargetDocker {
@@ -42,6 +64,7 @@ func (c *Client) GetOverview(ctx context.Context) (map[string]any, error) {
 		"tunInterfaceActive": raw["tunInterfaceActive"],
 		"tunDevice":          raw["tunDevice"],
 		"tunScope":           raw["tunScope"],
+		"gatewayActive":      raw["gatewayActive"],
 		"sysproxyServices":   raw["sysproxyServices"],
 		"lanIp":              raw["lanIp"],
 		"rulesSummary":       raw["rulesSummary"],
@@ -57,6 +80,7 @@ func (c *Client) GetOverview(ctx context.Context) (map[string]any, error) {
 			"systemProxy":  settings["systemProxy"],
 			"tunEnabled":   settings["tunEnabled"],
 			"tunStack":     settings["tunStack"],
+			"gatewayMode":  settings["gatewayMode"],
 			"logLevel":     settings["logLevel"],
 		}
 	}
@@ -502,8 +526,24 @@ func (c *Client) ManageEgress(ctx context.Context, p EgressParams) (map[string]a
 				return nil, err
 			}
 			return map[string]any{"ok": true, "mode": val, "proxyRunning": res["proxyRunning"]}, nil
+		case "gateway_on", "gateway-on", "gateway_off", "gateway-off":
+			enable := strings.HasSuffix(val, "on")
+			var current map[string]any
+			if err := c.doJSON(ctx, http.MethodGet, "/api/v1/settings", nil, &current, nil); err != nil {
+				return nil, err
+			}
+			current["gatewayMode"] = enable
+			if enable {
+				current["tunEnabled"] = true
+				current["proxyEnabled"] = true
+			}
+			var res map[string]any
+			if err := c.doJSON(ctx, http.MethodPut, "/api/v1/settings", current, &res, reqOpts); err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "gatewayMode": enable, "gatewayActive": res["gatewayActive"], "proxyRunning": res["proxyRunning"]}, nil
 		default:
-			return nil, fmt.Errorf("无效的 mode 参数 %q（可选：rule | global | direct | start | restart | stop）", p.Mode)
+			return nil, fmt.Errorf("无效的 mode 参数 %q（可选：rule | global | direct | start | restart | stop | gateway-on | gateway-off）", p.Mode)
 		}
 
 	case "test_delay":
@@ -1165,6 +1205,135 @@ func (c *Client) RollbackLease(ctx context.Context, leaseID string) (map[string]
 	var res map[string]any
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/agent/lease/rollback", map[string]any{"leaseId": strings.TrimSpace(leaseID)}, &res, nil)
 	return res, err
+}
+
+// DevicesParams specifies actions on macOS LAN Gateway connected devices.
+type DevicesParams struct {
+	Action    string `json:"action"` // list | set | delete | disconnect
+	ID        string `json:"id,omitempty"`
+	IP        string `json:"ip,omitempty"`
+	MAC       string `json:"mac,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Icon      string `json:"icon,omitempty"`
+	Policy    string `json:"policy,omitempty"`
+	HasPolicy bool   `json:"hasPolicy,omitempty"`
+	Note      string `json:"note,omitempty"`
+	VerifyURL string `json:"verifyUrl,omitempty"`
+}
+
+// ManageDevices inspects and manages LAN client devices routed through macOS Gateway Mode.
+func (c *Client) ManageDevices(ctx context.Context, p DevicesParams) (map[string]any, error) {
+	if c.kind == TargetDocker {
+		return nil, errors.New("Docker 网关设备管理请使用 Web 控制台或 /api/device-aliases 接口；egressctl devices 用于 macOS 网关模式")
+	}
+	action := strings.ToLower(strings.TrimSpace(p.Action))
+	if action == "" {
+		action = "list"
+	}
+	reqOpts := &RequestOptions{VerifyURL: p.VerifyURL}
+
+	switch action {
+	case "list":
+		var res map[string]any
+		err := c.doJSON(ctx, http.MethodGet, "/api/v1/gateway/devices", nil, &res, nil)
+		return res, err
+
+	case "set", "update", "add":
+		selector := strings.TrimSpace(p.ID)
+		if selector == "" {
+			selector = strings.TrimSpace(p.IP)
+		}
+		if selector == "" {
+			selector = strings.TrimSpace(p.MAC)
+		}
+		if selector == "" {
+			return nil, errors.New("set 需要提供 --id、--ip 或 --mac")
+		}
+		// Fetch current device record so omitted fields (such as policy or name) are preserved.
+		var snap map[string]any
+		_ = c.doJSON(ctx, http.MethodGet, "/api/v1/gateway/devices", nil, &snap, nil)
+		body := map[string]any{
+			"id":   strings.TrimSpace(p.ID),
+			"ip":   strings.TrimSpace(p.IP),
+			"mac":  strings.TrimSpace(p.MAC),
+			"name": strings.TrimSpace(p.Name),
+			"icon": strings.TrimSpace(p.Icon),
+			"note": strings.TrimSpace(p.Note),
+		}
+		if devs, ok := snap["devices"].([]any); ok {
+			for _, item := range devs {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				idStr := strings.TrimSpace(fmt.Sprint(m["id"]))
+				ipStr := strings.TrimSpace(fmt.Sprint(m["ip"]))
+				macStr := strings.TrimSpace(fmt.Sprint(m["mac"]))
+				if strings.EqualFold(selector, idStr) || selector == ipStr || (macStr != "" && strings.EqualFold(selector, macStr)) {
+					if body["ip"] == "" {
+						body["ip"] = ipStr
+					}
+					if body["mac"] == "" {
+						body["mac"] = macStr
+					}
+					if body["name"] == "" {
+						if alias, _ := m["alias"].(string); alias != "" {
+							body["name"] = alias
+						}
+					}
+					if body["icon"] == "" {
+						if ic, _ := m["icon"].(string); ic != "" {
+							body["icon"] = ic
+						}
+					}
+					if body["note"] == "" {
+						if nt, _ := m["note"].(string); nt != "" {
+							body["note"] = nt
+						}
+					}
+					if !p.HasPolicy {
+						if pol, _ := m["policy"].(string); pol != "" {
+							body["policy"] = pol
+						}
+					}
+					break
+				}
+			}
+		}
+		if p.HasPolicy {
+			body["policy"] = strings.TrimSpace(p.Policy)
+		}
+		var res map[string]any
+		err := c.doJSON(ctx, http.MethodPut, "/api/v1/gateway/devices/"+url.PathEscape(selector), body, &res, reqOpts)
+		return res, err
+
+	case "delete", "remove":
+		selector := strings.TrimSpace(p.ID)
+		if selector == "" {
+			selector = strings.TrimSpace(p.IP)
+		}
+		if selector == "" {
+			return nil, errors.New("delete 需要提供 --id 或 --ip")
+		}
+		var res map[string]any
+		err := c.doJSON(ctx, http.MethodDelete, "/api/v1/gateway/devices/"+url.PathEscape(selector), nil, &res, reqOpts)
+		return res, err
+
+	case "disconnect", "kick":
+		selector := strings.TrimSpace(p.ID)
+		if selector == "" {
+			selector = strings.TrimSpace(p.IP)
+		}
+		if selector == "" {
+			return nil, errors.New("disconnect 需要提供 --id 或 --ip")
+		}
+		var res map[string]any
+		err := c.doJSON(ctx, http.MethodPost, "/api/v1/gateway/devices/"+url.PathEscape(selector)+"/disconnect", map[string]any{}, &res, nil)
+		return res, err
+
+	default:
+		return nil, fmt.Errorf("未知的 devices action %q（支持：list, set, delete, disconnect）", p.Action)
+	}
 }
 
 func jsonContainsFold(v any, lowerNeedle string) bool {

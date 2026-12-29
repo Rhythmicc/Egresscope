@@ -200,3 +200,11 @@ class G94SettingsRequest(BaseModel):
     nexusUuid: str = Field(default="", max_length=128)
     nexusSecret: str | None = Field(default=None, max_length=512)
     subscriptionUrl: str | None = Field(default=None, max_length=4096)
+
+
+class RouteTraceRequest(BaseModel):
+    target: str = Field(min_length=1, max_length=512)
+    network: str = Field(default="tcp", max_length=8)
+    port: int = Field(default=0, ge=0, le=65535)
+    sourceIp: str = Field(default="", max_length=64)
+    process: str = Field(default="", max_length=128)

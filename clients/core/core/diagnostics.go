@@ -17,7 +17,7 @@ import (
 const (
 	egressCacheTTL   = 60 * time.Second
 	servicesCacheTTL = 45 * time.Second
-	probeTimeout     = 4 * time.Second
+	probeTimeout     = 6500 * time.Millisecond
 )
 
 // EgressInfo describes the detected public exit IP and geolocation/ASN metadata.
@@ -157,9 +157,9 @@ func (m *Manager) buildProbeClient() (*http.Client, bool) {
 	transport := &http.Transport{
 		Proxy:               nil,
 		DisableKeepAlives:   true,
-		TLSHandshakeTimeout: 3 * time.Second,
+		TLSHandshakeTimeout: 4 * time.Second,
 		DialContext: (&net.Dialer{
-			Timeout: 3 * time.Second,
+			Timeout: 3500 * time.Millisecond,
 		}).DialContext,
 	}
 	if running && st.Settings.ProxyEnabled && st.Settings.MixedPort > 0 {
@@ -496,40 +496,53 @@ func (m *Manager) probeOneService(ctx context.Context, t serviceTarget) ServiceP
 	}
 	var lastErr string
 	for _, rawURL := range urls {
-		client, _ := m.buildProbeClient()
-		reqCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
-		if err != nil {
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				if ctx.Err() != nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					break
+				case <-time.After(120 * time.Millisecond):
+				}
+			}
+			client, _ := m.buildProbeClient()
+			reqCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+			if err != nil {
+				cancel()
+				lastErr = err.Error()
+				break
+			}
+			req.Header.Set("User-Agent", "EgresscopeMac/1.0")
+			start := time.Now()
+			resp, err := client.Do(req)
+			elapsed := int(time.Since(start).Milliseconds())
+			if err == nil && resp != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+			}
 			cancel()
-			lastErr = err.Error()
-			continue
-		}
-		req.Header.Set("User-Agent", "EgresscopeMac/1.0")
-		start := time.Now()
-		resp, err := client.Do(req)
-		elapsed := int(time.Since(start).Milliseconds())
-		if err == nil && resp != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-		}
-		cancel()
-		if err != nil {
-			lastErr = err.Error()
-			continue
-		}
-		if resp.StatusCode >= 200 && resp.StatusCode < 500 {
-			if elapsed <= 0 {
-				elapsed = 1
+			if err != nil {
+				lastErr = err.Error()
+				continue
 			}
-			return ServiceProbe{
-				ID:      t.id,
-				Name:    t.name,
-				URL:     t.url,
-				DelayMs: elapsed,
-				OK:      true,
+			if resp.StatusCode >= 200 && resp.StatusCode < 500 {
+				if elapsed <= 0 {
+					elapsed = 1
+				}
+				return ServiceProbe{
+					ID:      t.id,
+					Name:    t.name,
+					URL:     t.url,
+					DelayMs: elapsed,
+					OK:      true,
+				}
 			}
+			lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
+			break
 		}
-		lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
 	return ServiceProbe{
 		ID:    t.id,

@@ -201,6 +201,28 @@ func newSidecarHandler(state *sidecarState) http.Handler {
 		})
 	}))
 
+	mux.HandleFunc("/trace", withAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		var req mihomoengine.TraceRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		if state.engine == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "engine not ready"})
+			return
+		}
+		res, err := state.engine.TraceRoute(r.Context(), req, "", nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
+
 	return mux
 }
 

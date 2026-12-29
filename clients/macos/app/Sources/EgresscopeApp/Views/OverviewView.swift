@@ -466,12 +466,21 @@ struct OverviewView: View {
 
     private var lanIPCard: some View {
         let lanIP = appState.status.lanIp.isEmpty ? "—" : appState.status.lanIp
-        let allowLan = appState.status.settings.allowLan
+        let gatewayOn = appState.status.proxyRunning && appState.status.settings.tunEnabled && appState.status.settings.gatewayMode
+        let allowLan = appState.status.settings.allowLan || gatewayOn
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("内网 IP", systemImage: "network")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(EgressTheme.secondaryText)
+                if appState.status.gatewayActive {
+                    Text("网关")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.green)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                }
                 Spacer()
                 Button {
                     if !appState.status.lanIp.isEmpty {
@@ -485,6 +494,19 @@ struct OverviewView: View {
                         .foregroundStyle(copiedLANIP ? .green : EgressTheme.tertiaryText)
                 }
                 .buttonStyle(.plain)
+
+                Button {
+                    appState.selectedTab = .gateway
+                    if appState.connected {
+                        Task { await appState.refreshGatewayDevices() }
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(EgressTheme.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("前往网关与设备管理")
             }
 
             Text(lanIP)
@@ -496,21 +518,29 @@ struct OverviewView: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 8) {
-                Image(systemName: "wifi")
+                Image(systemName: gatewayOn ? "point.3.connected.trianglepath.dotted" : "wifi")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(allowLan ? EgressTheme.accent : EgressTheme.secondaryText)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("局域网代理")
+                    Text(gatewayOn ? "局域网网关" : "局域网代理")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(EgressTheme.primaryText)
-                    Text(allowLan ? "已开启" : "已关闭")
+                    Text(gatewayOn ? (appState.status.gatewayActive ? "网关 & DNS 就绪" : "网关已开启") : (allowLan ? "已开启" : "已关闭"))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(EgressTheme.tertiaryText)
                 }
                 Spacer(minLength: 2)
-                Toggle("局域网代理", isOn: Binding(
-                    get: { allowLan },
-                    set: { next in Task { await appState.setAllowLan(next) } }
+                Toggle(gatewayOn ? "局域网网关" : "局域网代理", isOn: Binding(
+                    get: { gatewayOn ? true : allowLan },
+                    set: { next in
+                        Task {
+                            if gatewayOn {
+                                await appState.setGatewayMode(next)
+                            } else {
+                                await appState.setAllowLan(next)
+                            }
+                        }
+                    }
                 ))
                 .toggleStyle(.egressSwitch(showsLabel: false))
                 .scaleEffect(0.84)

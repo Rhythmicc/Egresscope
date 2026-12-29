@@ -127,4 +127,28 @@ proxy-groups:
 	if smartEng.Snapshot().Evaluation.Samples != 0 {
 		t.Fatalf("expected 0 evaluation samples after reset")
 	}
+
+	// 7. POST /trace enforces auth, method, and engine readiness.
+	req = httptest.NewRequest(http.MethodPost, "/trace", bytes.NewReader([]byte(`{"target":"chatgpt.com"}`)))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /trace status = %d, want 401", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/trace", nil)
+	req.Header.Set("Authorization", "Bearer rotated-secret")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /trace status = %d, want 405", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/trace", bytes.NewReader([]byte(`{"target":"chatgpt.com"}`)))
+	req.Header.Set("Authorization", "Bearer rotated-secret")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST /trace with nil engine status = %d, want 503", rec.Code)
+	}
 }

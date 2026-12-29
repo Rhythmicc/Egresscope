@@ -1399,3 +1399,37 @@ func TestDefaultRuleSetsMatchesSharedCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeAnyTLSIdleSessionDefaults(t *testing.T) {
+	raw := []byte(`
+proxies:
+  - { name: "AnyTLS-30", type: anytls, server: a.example.com, port: 443, password: p1, idle-session-check-interval: 30, idle-session-timeout: 30, min-idle-session: 2 }
+  - { name: "AnyTLS-0", type: anytls, server: b.example.com, port: 443, password: p2 }
+  - { name: "AnyTLS-NoReuse", type: anytls, server: c.example.com, port: 443, password: p3, disable-reuse: true, idle-session-timeout: 30 }
+  - { name: "SS-Normal", type: ss, server: d.example.com, port: 443, cipher: aes-128-gcm, password: p4 }
+`)
+	nodes, err := ExtractProxyNodes(raw)
+	if err != nil {
+		t.Fatalf("ExtractProxyNodes: %v", err)
+	}
+	if len(nodes) != 4 {
+		t.Fatalf("expected 4 nodes, got %d", len(nodes))
+	}
+	for _, name := range []string{"AnyTLS-30", "AnyTLS-0"} {
+		var n map[string]any
+		for _, cand := range nodes {
+			if cand["name"] == name {
+				n = cand
+			}
+		}
+		if n["idle-session-check-interval"] != 6 || n["idle-session-timeout"] != 8 || n["min-idle-session"] != 0 {
+			t.Fatalf("%s not clamped properly: %+v", name, n)
+		}
+	}
+	if nodes[2]["idle-session-timeout"] != 30 {
+		t.Fatalf("disable-reuse node should be untouched, got %+v", nodes[2])
+	}
+	if _, exists := nodes[3]["idle-session-timeout"]; exists {
+		t.Fatalf("non-anytls node should not receive anytls fields: %+v", nodes[3])
+	}
+}

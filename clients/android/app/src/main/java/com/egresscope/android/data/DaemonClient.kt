@@ -235,4 +235,26 @@ class DaemonClient(
         val payload = buildJsonObject { put("group", group.orEmpty()) }
         return request("POST", "/api/v1/smart/reset", json.encodeToString(JsonObject.serializer(), payload))
     }
+
+    suspend fun traceRoute(target: String, network: String = "tcp", port: Int = 443): RouteTraceResult {
+        val payload = buildJsonObject {
+            put("target", target)
+            put("network", network)
+            put("port", port)
+        }
+        return request("POST", "/api/v1/diagnostics/trace", json.encodeToString(JsonObject.serializer(), payload))
+    }
+
+    suspend fun notifyNetworkChanged(networkKey: String): Unit {
+        val payload = buildJsonObject { put("networkKey", networkKey) }
+        request<Unit>("POST", "/api/v1/runtime/network-change", json.encodeToString(JsonObject.serializer(), payload))
+    }
+
+    suspend fun setSuspended(suspended: Boolean): Unit {
+        val payload = buildJsonObject { put("suspended", suspended) }
+        request<Unit>("POST", "/api/v1/runtime/suspend", json.encodeToString(JsonObject.serializer(), payload))
+    }
+
+    suspend fun trimMemory(): Unit =
+        request("POST", "/api/v1/runtime/trim-memory")
 }

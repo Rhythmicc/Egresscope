@@ -29,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,11 +63,18 @@ fun RulesScreen(
     onMoveRuleSet: (id: String, direction: String) -> Unit,
     onRefreshRuleSets: () -> Unit,
     onResetRuleSets: () -> Unit,
+    onTraceRoute: (target: String) -> Unit = {},
+    onClearTrace: () -> Unit = {},
 ) {
     val c = LocalBeColors.current
     val ws = state.rules
     var subTab by remember { mutableStateOf("custom") }
     var query by remember { mutableStateOf("") }
+    var traceInput by remember { mutableStateOf(state.routeTrace?.target.orEmpty()) }
+    LaunchedEffect(state.routeTrace?.target) {
+        val t = state.routeTrace?.target.orEmpty()
+        if (traceInput.isBlank() && t.isNotBlank()) traceInput = t
+    }
     var editingRule by remember { mutableStateOf<CustomRuleItem?>(null) }
     var showNewRule by remember { mutableStateOf(false) }
     var editingRuleSet by remember { mutableStateOf<RuleSetItem?>(null) }
@@ -87,6 +95,48 @@ fun RulesScreen(
         )
 
         Spacer(Modifier.height(7.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = traceInput,
+                onValueChange = { traceInput = it },
+                placeholder = { Text("输入域名/IP 测试分流走向", fontSize = 11.5.sp) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            BeSecondaryButton(
+                text = if (state.tracingRoute) "…" else "诊断",
+                enabled = traceInput.isNotBlank() && !state.tracingRoute,
+                onClick = { onTraceRoute(traceInput.trim()) },
+            )
+        }
+        state.routeTrace?.let { trace ->
+            Spacer(Modifier.height(4.dp))
+            BeCard(padding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${trace.matchedRule}  ·  ${trace.chains.joinToString(" › ")}",
+                        color = c.accent,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onClearTrace) { Text("清除", fontSize = 11.sp) }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),

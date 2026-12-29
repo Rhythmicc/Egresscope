@@ -46,6 +46,30 @@ proxies:
         source_format, nodes = _parse_subscription(source)
         self.assertEqual(source_format, "mihomo")
         self.assertEqual(nodes[0]["name"], "Tokyo")
+        self.assertNotIn("idle-session-timeout", nodes[0])
+
+    def test_normalizes_anytls_idle_session_bounds(self):
+        source = b"""
+proxies:
+  - name: US-AnyTLS-30
+    type: anytls
+    server: us.example.com
+    port: 443
+    password: secret
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    min-idle-session: 2
+  - name: US-AnyTLS-Default
+    type: anytls
+    server: us2.example.com
+    port: 443
+    password: secret
+"""
+        _, nodes = _parse_subscription(source)
+        for node in nodes:
+            self.assertEqual(node["idle-session-check-interval"], 6)
+            self.assertEqual(node["idle-session-timeout"], 8)
+            self.assertEqual(node["min-idle-session"], 0)
 
     def test_rejects_oversized_or_control_character_node_identity(self):
         oversized = yaml.safe_dump({"proxies": [{"name": "a" * 257, "type": "ss", "server": "example.com", "port": 443}]}, allow_unicode=True).encode()
@@ -149,6 +173,42 @@ proxies:
         surge = _surge_delivery("Example", nodes)
         self.assertNotIn(",🇯🇵 日本,update-interval=", surge)
 
+    def test_cached_anytls_nodes_clamped_during_merge_and_clash_delivery(self):
+        from server.delivery import _merge_subscription_node_sources
+        cached = [
+            {
+                "name": "🇺🇸 US AnyTLS",
+                "type": "anytls",
+                "server": "198.51.100.1",
+                "port": 443,
+                "password": "demo",
+                "idle-session-check-interval": 30,
+                "idle-session-timeout": 30,
+                "min-idle-session": 2,
+            },
+            {
+                "name": "🇺🇸 US NoReuse",
+                "type": "anytls",
+                "server": "198.51.100.2",
+                "port": 443,
+                "password": "demo",
+                "disable-reuse": True,
+                "idle-session-timeout": 30,
+            },
+        ]
+        merged, _ = _merge_subscription_node_sources([("s1", "Demo", cached)])
+        self.assertEqual(merged[0]["idle-session-check-interval"], 6)
+        self.assertEqual(merged[0]["idle-session-timeout"], 8)
+        self.assertEqual(merged[0]["min-idle-session"], 0)
+        self.assertEqual(merged[1]["idle-session-timeout"], 30)
+
+        clash = yaml.safe_load(_clash_delivery("Example", cached))
+        by_name = {p["name"]: p for p in clash["proxies"]}
+        self.assertEqual(by_name["🇺🇸 US AnyTLS"]["idle-session-check-interval"], 6)
+        self.assertEqual(by_name["🇺🇸 US AnyTLS"]["idle-session-timeout"], 8)
+        self.assertEqual(by_name["🇺🇸 US AnyTLS"]["min-idle-session"], 0)
+        self.assertEqual(by_name["🇺🇸 US NoReuse"]["idle-session-timeout"], 30)
+
 
 class SubscriptionUrlValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_rechecks_mihomo_fake_ip_with_public_dns(self):
@@ -163,6 +223,29 @@ class SubscriptionUrlValidationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(loop, "getaddrinfo", AsyncMock(return_value=[(2, 1, 6, "", ("192.168.1.10", 443))])):
             with self.assertRaisesRegex(ValueError, "局域网"):
                 await _validate_subscription_url("https://example.com/sub")
+
+
+class RouteTraceEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_route_trace_forwards_payload_and_maps_errors(self):
+        from fastapi import HTTPException
+        from server.main import _run_route_trace
+        from server.schemas import RouteTraceRequest
+
+        expected = {"target": "chatgpt.com", "matchedRule": "RuleSet,ai,💬 Ai平台", "finalOutbound": "US-1"}
+        with patch("server.main.mihomo.route_trace", AsyncMock(return_value=expected)) as mock_trace:
+            result = await _run_route_trace(RouteTraceRequest(target=" chatgpt.com "))
+            self.assertEqual(result, expected)
+            mock_trace.assert_awaited_once_with({"target": "chatgpt.com", "network": "tcp"})
+
+        with patch("server.main.mihomo.route_trace", AsyncMock(side_effect=ValueError("invalid target"))):
+            with self.assertRaises(HTTPException) as ctx:
+                await _run_route_trace(RouteTraceRequest(target="bad"))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+        with patch("server.main.mihomo.route_trace", AsyncMock(side_effect=RuntimeError("sidecar down"))):
+            with self.assertRaises(HTTPException) as ctx:
+                await _run_route_trace(RouteTraceRequest(target="chatgpt.com"))
+            self.assertEqual(ctx.exception.status_code, 502)
 
 
 if __name__ == "__main__":

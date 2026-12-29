@@ -53,6 +53,7 @@ func TestBuildPlistAndScripts(t *testing.T) {
 	for _, want := range []string{
 		"launchctl bootout system/com.egresscope.daemon",
 		"install -m 0755 -o root -g wheel",
+		"install -m 0600 -o root -g wheel '/Applications/Egresscope.app/Contents/Resources/egresscoped.pub' '/Library/Application Support/Egresscope/trusted_keys.pub'",
 		"launchctl bootstrap system '/Library/LaunchDaemons/com.egresscope.daemon.plist'",
 		"<string>/Users/alice/Library/Application Support/Egresscope</string>",
 	} {

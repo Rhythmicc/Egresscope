@@ -534,6 +534,7 @@ struct Settings: Codable, Equatable {
     var systemProxy: Bool
     var tunEnabled: Bool
     var tunStack: String
+    var gatewayMode: Bool
     var logLevel: String
     var controllerAddr: String
     var geoAutoUpdate: Bool
@@ -542,7 +543,7 @@ struct Settings: Codable, Equatable {
     var agent: AgentAccessConfig
 
     enum CodingKeys: String, CodingKey {
-        case proxyEnabled, mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, logLevel, controllerAddr
+        case proxyEnabled, mode, mixedPort, allowLan, systemProxy, tunEnabled, tunStack, gatewayMode, logLevel, controllerAddr
         case geoAutoUpdate, geoUpdateInterval, tailscale, agent
     }
 
@@ -554,6 +555,7 @@ struct Settings: Codable, Equatable {
         systemProxy: Bool,
         tunEnabled: Bool,
         tunStack: String,
+        gatewayMode: Bool = false,
         logLevel: String,
         controllerAddr: String,
         geoAutoUpdate: Bool = true,
@@ -568,6 +570,7 @@ struct Settings: Codable, Equatable {
         self.systemProxy = systemProxy
         self.tunEnabled = tunEnabled
         self.tunStack = tunStack
+        self.gatewayMode = gatewayMode
         self.logLevel = logLevel
         self.controllerAddr = controllerAddr
         self.geoAutoUpdate = geoAutoUpdate
@@ -585,6 +588,7 @@ struct Settings: Codable, Equatable {
         systemProxy = try c.decodeIfPresent(Bool.self, forKey: .systemProxy) ?? false
         tunEnabled = try c.decodeIfPresent(Bool.self, forKey: .tunEnabled) ?? false
         tunStack = try c.decodeIfPresent(String.self, forKey: .tunStack) ?? "mixed"
+        gatewayMode = try c.decodeIfPresent(Bool.self, forKey: .gatewayMode) ?? false
         logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "info"
         controllerAddr = try c.decodeIfPresent(String.self, forKey: .controllerAddr) ?? "127.0.0.1:9090"
         geoAutoUpdate = try c.decodeIfPresent(Bool.self, forKey: .geoAutoUpdate) ?? true
@@ -690,6 +694,7 @@ struct DaemonStatus: Codable, Equatable {
     var tunInterfaceActive: Bool
     var tunDevice: String
     var tunScope: String
+    var gatewayActive: Bool
     var externalTailscaleDetected: Bool
     var externalTailscaleIface: String
     var geoip: GeoIPStatus
@@ -703,7 +708,7 @@ struct DaemonStatus: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case running, proxyRunning, mode, privileged, serviceInstalled, serviceLoaded, daemonVersion, daemonPid, corePid
         case coreVersion, coreStartedAt, lastError, settings, activeProfile, activeProfileIds, activeProfiles, traffic, trafficHistory
-        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunDevice, tunScope
+        case memory, uploadTotal, downloadTotal, activeConnections, sysproxyServices, tunInterfaceActive, tunDevice, tunScope, gatewayActive
         case externalTailscaleDetected, externalTailscaleIface, geoip
         case lanIp, tailscale, rulesSummary, egress, services
     }
@@ -734,6 +739,7 @@ struct DaemonStatus: Codable, Equatable {
         tunInterfaceActive: Bool,
         tunDevice: String = "",
         tunScope: String = "none",
+        gatewayActive: Bool = false,
         externalTailscaleDetected: Bool = false,
         externalTailscaleIface: String = "",
         geoip: GeoIPStatus = .empty,
@@ -770,6 +776,7 @@ struct DaemonStatus: Codable, Equatable {
         self.tunInterfaceActive = tunInterfaceActive
         self.tunDevice = tunDevice
         self.tunScope = tunScope
+        self.gatewayActive = gatewayActive
         self.externalTailscaleDetected = externalTailscaleDetected
         self.externalTailscaleIface = externalTailscaleIface
         self.geoip = geoip
@@ -822,6 +829,7 @@ struct DaemonStatus: Codable, Equatable {
         tunInterfaceActive = try c.decodeIfPresent(Bool.self, forKey: .tunInterfaceActive) ?? false
         tunDevice = try c.decodeIfPresent(String.self, forKey: .tunDevice) ?? ""
         tunScope = try c.decodeIfPresent(String.self, forKey: .tunScope) ?? "none"
+        gatewayActive = try c.decodeIfPresent(Bool.self, forKey: .gatewayActive) ?? false
         externalTailscaleDetected = try c.decodeIfPresent(Bool.self, forKey: .externalTailscaleDetected) ?? false
         externalTailscaleIface = try c.decodeIfPresent(String.self, forKey: .externalTailscaleIface) ?? ""
         geoip = try c.decodeIfPresent(GeoIPStatus.self, forKey: .geoip) ?? .empty
@@ -1399,12 +1407,207 @@ struct SmartStatus: Codable, Equatable {
     static let empty = SmartStatus()
 }
 
+struct GatewayDevice: Codable, Identifiable, Equatable {
+    var id: String
+    var mac: String
+    var ip: String
+    var name: String
+    var alias: String
+    var hostname: String
+    var vendor: String
+    var icon: String
+    var policy: String
+    var effectivePolicy: String
+    var note: String
+    var saved: Bool
+    var online: Bool
+    var activeConnections: Int
+    var uploadBytes: Int64
+    var downloadBytes: Int64
+    var uploadRate: Int64
+    var downloadRate: Int64
+    var topHosts: [String]
+    var activeChains: [String]
+    var firstSeen: Date?
+    var lastSeen: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, mac, ip, name, alias, hostname, vendor, icon, policy, effectivePolicy, note
+        case saved, online, activeConnections, uploadBytes, downloadBytes, uploadRate, downloadRate
+        case topHosts, activeChains, firstSeen, lastSeen
+    }
+
+    init(
+        id: String,
+        mac: String = "",
+        ip: String,
+        name: String = "",
+        alias: String = "",
+        hostname: String = "",
+        vendor: String = "",
+        icon: String = "generic",
+        policy: String = "",
+        effectivePolicy: String = "跟随规则",
+        note: String = "",
+        saved: Bool = false,
+        online: Bool = false,
+        activeConnections: Int = 0,
+        uploadBytes: Int64 = 0,
+        downloadBytes: Int64 = 0,
+        uploadRate: Int64 = 0,
+        downloadRate: Int64 = 0,
+        topHosts: [String] = [],
+        activeChains: [String] = [],
+        firstSeen: Date? = nil,
+        lastSeen: Date? = nil
+    ) {
+        self.id = id
+        self.mac = mac
+        self.ip = ip
+        self.name = name
+        self.alias = alias
+        self.hostname = hostname
+        self.vendor = vendor
+        self.icon = icon
+        self.policy = policy
+        self.effectivePolicy = effectivePolicy
+        self.note = note
+        self.saved = saved
+        self.online = online
+        self.activeConnections = activeConnections
+        self.uploadBytes = uploadBytes
+        self.downloadBytes = downloadBytes
+        self.uploadRate = uploadRate
+        self.downloadRate = downloadRate
+        self.topHosts = topHosts
+        self.activeChains = activeChains
+        self.firstSeen = firstSeen
+        self.lastSeen = lastSeen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        mac = try c.decodeIfPresent(String.self, forKey: .mac) ?? ""
+        ip = try c.decodeIfPresent(String.self, forKey: .ip) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        alias = try c.decodeIfPresent(String.self, forKey: .alias) ?? ""
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        vendor = try c.decodeIfPresent(String.self, forKey: .vendor) ?? ""
+        icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "generic"
+        policy = try c.decodeIfPresent(String.self, forKey: .policy) ?? ""
+        effectivePolicy = try c.decodeIfPresent(String.self, forKey: .effectivePolicy) ?? "跟随规则"
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        saved = try c.decodeIfPresent(Bool.self, forKey: .saved) ?? false
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        activeConnections = try c.decodeIfPresent(Int.self, forKey: .activeConnections) ?? 0
+        uploadBytes = try c.decodeIfPresent(Int64.self, forKey: .uploadBytes) ?? 0
+        downloadBytes = try c.decodeIfPresent(Int64.self, forKey: .downloadBytes) ?? 0
+        uploadRate = try c.decodeIfPresent(Int64.self, forKey: .uploadRate) ?? 0
+        downloadRate = try c.decodeIfPresent(Int64.self, forKey: .downloadRate) ?? 0
+        topHosts = try c.decodeIfPresent([String].self, forKey: .topHosts) ?? []
+        activeChains = try c.decodeIfPresent([String].self, forKey: .activeChains) ?? []
+        firstSeen = try c.decodeIfPresent(Date.self, forKey: .firstSeen)
+        lastSeen = try c.decodeIfPresent(Date.self, forKey: .lastSeen)
+    }
+
+    var sfSymbol: String {
+        switch icon {
+        case "desktop": return "desktopcomputer"
+        case "laptop": return "laptopcomputer"
+        case "phone": return "iphone"
+        case "tablet": return "ipad"
+        case "tv": return "appletv"
+        case "game": return "gamecontroller"
+        case "server": return "server.rack"
+        case "speaker": return "hifispeaker"
+        case "iot": return "lightbulb"
+        case "router": return "wifi.router"
+        default: return "cpu"
+        }
+    }
+}
+
+struct GatewayDeviceUpsertRequest: Encodable {
+    var id: String?
+    var mac: String?
+    var ip: String
+    var name: String
+    var icon: String
+    var policy: String
+    var note: String
+    var closeConnections: Bool = true
+}
+
+struct GatewayDevicesSnapshot: Codable, Equatable {
+    var gatewayMode: Bool
+    var gatewayActive: Bool
+    var allowLan: Bool
+    var lanIp: String
+    var mixedPort: Int
+    var appMode: String
+    var globalTarget: String
+    var availablePolicies: [String]
+    var devices: [GatewayDevice]
+    var onlineCount: Int
+    var totalCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case gatewayMode, gatewayActive, allowLan, lanIp, mixedPort, appMode, globalTarget
+        case availablePolicies, devices, onlineCount, totalCount
+    }
+
+    init(
+        gatewayMode: Bool = false,
+        gatewayActive: Bool = false,
+        allowLan: Bool = false,
+        lanIp: String = "",
+        mixedPort: Int = 7890,
+        appMode: String = "rule",
+        globalTarget: String = "",
+        availablePolicies: [String] = [],
+        devices: [GatewayDevice] = [],
+        onlineCount: Int = 0,
+        totalCount: Int = 0
+    ) {
+        self.gatewayMode = gatewayMode
+        self.gatewayActive = gatewayActive
+        self.allowLan = allowLan
+        self.lanIp = lanIp
+        self.mixedPort = mixedPort
+        self.appMode = appMode
+        self.globalTarget = globalTarget
+        self.availablePolicies = availablePolicies
+        self.devices = devices
+        self.onlineCount = onlineCount
+        self.totalCount = totalCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        gatewayMode = try c.decodeIfPresent(Bool.self, forKey: .gatewayMode) ?? false
+        gatewayActive = try c.decodeIfPresent(Bool.self, forKey: .gatewayActive) ?? false
+        allowLan = try c.decodeIfPresent(Bool.self, forKey: .allowLan) ?? false
+        lanIp = try c.decodeIfPresent(String.self, forKey: .lanIp) ?? ""
+        mixedPort = try c.decodeIfPresent(Int.self, forKey: .mixedPort) ?? 7890
+        appMode = try c.decodeIfPresent(String.self, forKey: .appMode) ?? "rule"
+        globalTarget = try c.decodeIfPresent(String.self, forKey: .globalTarget) ?? ""
+        availablePolicies = try c.decodeIfPresent([String].self, forKey: .availablePolicies) ?? []
+        devices = try c.decodeIfPresent([GatewayDevice].self, forKey: .devices) ?? []
+        onlineCount = try c.decodeIfPresent(Int.self, forKey: .onlineCount) ?? 0
+        totalCount = try c.decodeIfPresent(Int.self, forKey: .totalCount) ?? 0
+    }
+
+    static let empty = GatewayDevicesSnapshot()
+}
+
 enum SidebarTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case proxies = "Proxies"
     case profiles = "Profiles"
     case rules = "Rules"
     case mesh = "Mesh"
+    case gateway = "Gateway"
     case connections = "Connections"
     case logs = "Logs"
     case settings = "Settings"
@@ -1418,6 +1621,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .profiles: return "订阅"
         case .rules: return "规则"
         case .mesh: return "组网"
+        case .gateway: return "网关"
         case .connections: return "连接"
         case .logs: return "日志"
         case .settings: return "设置"
@@ -1431,6 +1635,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .profiles: return "tray.full"
         case .rules: return "list.bullet.rectangle"
         case .mesh: return "network.badge.shield.half.filled"
+        case .gateway: return "wifi.router"
         case .connections: return "arrow.left.arrow.right.circle"
         case .logs: return "doc.text.magnifyingglass"
         case .settings: return "gearshape"
@@ -1457,4 +1662,33 @@ enum ByteFormat {
         }
         return String(format: "%.1f %@", size, units[idx])
     }
+}
+
+struct RouteTraceStep: Codable, Equatable {
+    let stage: String
+    let detail: String
+    let result: String
+}
+
+struct RouteTraceResult: Codable, Equatable {
+    let target: String
+    let host: String
+    let resolvedIp: String?
+    let dnsMode: String
+    let network: String
+    let port: Int
+    let sourceIp: String?
+    let process: String?
+    let tunnelMode: String
+    let matchedRule: String
+    let ruleType: String
+    let rulePayload: String?
+    let ruleIndex: Int
+    let rulesChecked: Int
+    let policy: String
+    let chains: [String]
+    let finalOutbound: String
+    let outboundType: String?
+    let supportUdp: Bool
+    let steps: [RouteTraceStep]
 }

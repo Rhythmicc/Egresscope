@@ -77,11 +77,24 @@ struct ConnectionsView: View {
             CustomRuleEditorSheet(draft: draft)
                 .environmentObject(appState)
         }
+        .onAppear {
+            applyConnectionFilterSeed()
+        }
+        .onChange(of: appState.connectionFilterSeed) { _, _ in
+            applyConnectionFilterSeed()
+        }
+    }
+
+    private func applyConnectionFilterSeed() {
+        let seed = appState.connectionFilterSeed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !seed.isEmpty else { return }
+        filterText = seed
+        appState.connectionFilterSeed = ""
     }
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            SearchFieldPill(placeholder: "筛选域名 / 进程 / 节点 / 规则", text: $filterText)
+            SearchFieldPill(placeholder: "筛选域名 / 来源 IP / 进程 / 节点 / 规则", text: $filterText)
                 .frame(maxWidth: 340)
 
             Spacer(minLength: 8)
@@ -110,6 +123,7 @@ struct ConnectionsView: View {
         guard !q.isEmpty else { return appState.connections.connections }
         return appState.connections.connections.filter { conn in
             conn.metadata.displayHost.localizedCaseInsensitiveContains(q)
+            || conn.metadata.sourceIP.localizedCaseInsensitiveContains(q)
             || conn.metadata.displayProcess.localizedCaseInsensitiveContains(q)
             || conn.chains.contains(where: { $0.localizedCaseInsensitiveContains(q) })
             || conn.rule.localizedCaseInsensitiveContains(q)

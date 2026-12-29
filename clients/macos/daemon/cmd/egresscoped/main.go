@@ -20,6 +20,7 @@ import (
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
 	"github.com/Rhythmicc/Egresscope/clients/core/mihomoengine"
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
+	"github.com/Rhythmicc/Egresscope/clients/core/service"
 	"github.com/Rhythmicc/Egresscope/clients/core/sysproxy"
 )
 
@@ -50,10 +51,17 @@ func main() {
 		handoffPreviousDaemon(*dataDir)
 	}
 
-	// Refuse starting a second unprivileged User Mode daemon if an active daemon already owns dataDir.
-	if *mode == "user" && isExistingDaemonHealthy(*dataDir) {
-		fmt.Fprintln(os.Stderr, "another healthy egresscoped instance is already running for this data directory")
-		os.Exit(1)
+	// Refuse starting a second unprivileged User Mode daemon if an active daemon already owns dataDir,
+	// or if privileged Service Mode (LaunchDaemon) is currently installed and loaded.
+	if *mode == "user" {
+		if isExistingDaemonHealthy(*dataDir) {
+			fmt.Fprintln(os.Stderr, "another healthy egresscoped instance is already running for this data directory")
+			os.Exit(1)
+		}
+		if svcSt := service.InspectStatus(context.Background(), "user"); svcSt.Installed && svcSt.Loaded {
+			fmt.Fprintln(os.Stderr, "privileged Service Mode LaunchDaemon is loaded; waiting for service daemon instead of starting user-mode daemon")
+			os.Exit(1)
+		}
 	}
 
 	resolvedCoreDir := resolveCoreDir(*coreDir)
@@ -65,10 +73,11 @@ func main() {
 	}
 
 	privileged := os.Geteuid() == 0
-	if !privileged && store.GetState().Settings.TUNEnabled {
+	if !privileged && (store.GetState().Settings.TUNEnabled || store.GetState().Settings.GatewayMode) {
 		// Prevent failed startup loops if user rebooted without Service Mode installed.
 		_, _ = store.Update(func(st *config.AppState) error {
 			st.Settings.TUNEnabled = false
+			st.Settings.GatewayMode = false
 			return nil
 		})
 	}
@@ -76,6 +85,9 @@ func main() {
 	coreMgr := core.NewManager(store, resolvedCoreDir, *ownerUID, *ownerGID)
 	coreMgr.SetAndroidMode(false)
 	coreMgr.SetPrivileged(privileged)
+	if tsSvc := coreMgr.TailscaleService(); tsSvc != nil {
+		tsSvc.SetLocalIPCPort(*ipcPort)
+	}
 	coreMgr.SetEmbeddedEngine(mihomoengine.New(mihomoengine.Options{
 		AndroidMode:   false,
 		SmartEngine:   coreMgr.SmartEngine(),

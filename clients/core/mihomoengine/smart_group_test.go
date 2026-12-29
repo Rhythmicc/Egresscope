@@ -295,3 +295,121 @@ proxy-groups:
 		t.Fatalf("expected US-Dead offline at bottom, got %+v", bottom)
 	}
 }
+
+func TestTelemetryConnClassifiesLongSilentCloseAsTimeoutAndURLTestSyncs(t *testing.T) {
+	smartEng := smart.NewEngine(smart.EngineOptions{RandSeed: 9})
+	defer smartEng.Close()
+	smartEng.SyncGroup("🇺🇸 美国智能", []string{"StallNode"})
+
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	probeCalled := false
+	tc := &telemetryConn{
+		Conn:      &fakeMihomoConn{ExtendedConn: N.NewExtendedConn(c1), chains: C.Chain{"StallNode"}},
+		engine:    smartEng,
+		group:     "🇺🇸 美国智能",
+		node:      "StallNode",
+		site:      "example.com",
+		dialedAt:  time.Now().Add(-2500 * time.Millisecond),
+		dialMs:    1,
+		onTimeout: func(string) { probeCalled = true },
+	}
+	tc.firstWriteDone.Store(true)
+	tc.mu.Lock()
+	tc.firstWriteAt = time.Now().Add(-2200 * time.Millisecond)
+	tc.mu.Unlock()
+	_ = tc.Close()
+
+	recs := smartEng.ExportTelemetry()
+	if len(recs) != 1 || recs[0].Outcome != smart.OutcomeTimeout {
+		t.Fatalf("expected OutcomeTimeout on post-write silent stall close, got %+v", recs)
+	}
+	if !probeCalled {
+		t.Fatalf("expected onTimeout stall probe callback to fire")
+	}
+
+	// Verify SmartGroup.URLTest delegates and syncs live health into Smart Engine.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	utYAML := []byte(`proxies:
+  - {name: "GoodNode", type: ss, server: 198.51.100.10, port: 443, cipher: aes-128-gcm, password: p1}
+proxy-groups:
+  - name: "🇯🇵 日本智能"
+    type: url-test
+    url: "` + srv.URL + `"
+    interval: 300
+    proxies: ["GoodNode"]
+`)
+	cfg, err := executor.ParseWithBytes(utYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodAP := cfg.Proxies["GoodNode"].(*adapter.Proxy)
+	goodAP.ProxyAdapter = &mockDialAdapter{
+		Base: outbound.NewBase(outbound.BaseOption{Name: "GoodNode", Type: C.Socks5}),
+		dialFn: func(ctx context.Context, _ *C.Metadata) (C.Conn, error) {
+			raw, derr := (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			if derr != nil {
+				return nil, derr
+			}
+			return &fakeMihomoConn{ExtendedConn: N.NewExtendedConn(raw), chains: C.Chain{"GoodNode"}}, nil
+		},
+	}
+	groups := wrapSmartGroupsCollect(cfg, smartEng)
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 wrapped group, got %d", len(groups))
+	}
+	sg := groups[0]
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	mp, err := sg.URLTest(ctx, srv.URL, nil)
+	if err != nil || mp["GoodNode"] == 0 {
+		t.Fatalf("SmartGroup.URLTest failed: mp=%+v err=%v", mp, err)
+	}
+	snap := smartEng.Snapshot()
+	var jpNode *smart.NodeSnapshot
+	for i := range snap.Groups {
+		if snap.Groups[i].Name == "🇯🇵 日本智能" && len(snap.Groups[i].Nodes) > 0 {
+			jpNode = &snap.Groups[i].Nodes[0]
+		}
+	}
+	if jpNode == nil || jpNode.URLTestMs == 0 {
+		t.Fatalf("expected SmartGroup.URLTest to sync URLTestMs into smart.Engine, got %+v", snap)
+	}
+}
+
+func TestNormalizeAnyTLSProxyMapClampsLegacyDefaults(t *testing.T) {
+	legacy := map[string]any{
+		"name":                        "AnyTLS-Legacy",
+		"type":                        "anytls",
+		"server":                      "198.51.100.1",
+		"port":                        443,
+		"password":                    "demo",
+		"idle-session-check-interval": 30,
+		"idle-session-timeout":        30,
+		"min-idle-session":            2,
+	}
+	normalizeAnyTLSProxyMap(legacy)
+	if legacy["idle-session-check-interval"] != 6 || legacy["idle-session-timeout"] != 8 || legacy["min-idle-session"] != 0 {
+		t.Fatalf("expected legacy anytls clamped to 6/8/0, got %+v", legacy)
+	}
+
+	noReuse := map[string]any{
+		"name":                 "AnyTLS-NoReuse",
+		"type":                 "anytls",
+		"disable-reuse":        true,
+		"idle-session-timeout": 30,
+	}
+	normalizeAnyTLSProxyMap(noReuse)
+	if noReuse["idle-session-timeout"] != 30 {
+		t.Fatalf("expected disable-reuse anytls untouched, got %+v", noReuse)
+	}
+
+	ss := map[string]any{"name": "SS", "type": "ss"}
+	normalizeAnyTLSProxyMap(ss)
+	if _, ok := ss["idle-session-timeout"]; ok {
+		t.Fatalf("expected non-anytls untouched, got %+v", ss)
+	}
+}

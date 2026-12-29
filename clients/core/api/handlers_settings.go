@@ -6,9 +6,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/Rhythmicc/Egresscope/clients/core/authorize"
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
 	"github.com/Rhythmicc/Egresscope/clients/core/service"
@@ -33,9 +37,19 @@ func (h *handler) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if nextSettings.TUNEnabled && !h.canEnableTUN() {
-		writeError(w, http.StatusConflict, "service_required", "TUN mode requires privileged Service Mode (LaunchDaemon)")
+	if (nextSettings.TUNEnabled || nextSettings.GatewayMode) && !h.canEnableTUN() {
+		writeError(w, http.StatusConflict, "service_required", "TUN / Gateway mode requires privileged Service Mode (LaunchDaemon)")
 		return
+	}
+
+	if nextSettings.GatewayMode && !prevState.Settings.GatewayMode {
+		nextSettings.TUNEnabled = true
+		nextSettings.ProxyEnabled = true
+	} else if !nextSettings.TUNEnabled && prevState.Settings.TUNEnabled {
+		nextSettings.GatewayMode = false
+	}
+	if nextSettings.GatewayMode {
+		nextSettings.TUNEnabled = true
 	}
 
 	if (nextSettings.TUNEnabled && !prevState.Settings.TUNEnabled) ||
@@ -162,6 +176,71 @@ func (h *handler) handleServiceScripts(w http.ResponseWriter, r *http.Request) {
 		"installScript":   installScript,
 		"uninstallScript": service.BuildUninstallScript(),
 	})
+}
+func (h *handler) handleServiceSelfUpgrade(w http.ResponseWriter, r *http.Request) {
+	if !h.deps.Privileged || h.deps.Mode != "service" {
+		writeError(w, http.StatusConflict, "service_not_active", "当前未运行在特权 Service Mode，无法执行免密自升级")
+		return
+	}
+	var req struct {
+		AppDaemonBin string `json:"appDaemonBin"`
+		AppSigPath   string `json:"appSigPath"`
+		AppCoreDir   string `json:"appCoreDir"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.AppDaemonBin) == "" || strings.TrimSpace(req.AppSigPath) == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "appDaemonBin and appSigPath are required")
+		return
+	}
+	sigBytes, err := os.ReadFile(req.AppSigPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "sig_missing", "读取签名文件失败："+err.Error())
+		return
+	}
+	geoCandidate := ""
+	if trimmedCore := strings.TrimSpace(req.AppCoreDir); trimmedCore != "" {
+		geoCandidate = filepath.Join(trimmedCore, "geoip.metadb")
+	}
+	installedBuild, err := authorize.VerifyAndInstall(authorize.VerifyOptions{
+		TrustedKeysPath:    service.TrustedKeysPath,
+		CandidateBinPath:   req.AppDaemonBin,
+		SigText:            string(sigBytes),
+		CurrentBuild:       authorize.ParseDaemonBuildNumber(service.DaemonVersion),
+		TargetBinPath:      service.InstalledDaemonBin,
+		CandidateGeoIPPath: geoCandidate,
+		TargetGeoIPPath:    filepath.Join(service.InstalledCoreDir, "geoip.metadb"),
+		ValidateGeoIPFn:    core.ValidateGeoIPDatabase,
+		RequireRoot:        true,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, authorize.ErrTrustNotEnrolled):
+			writeError(w, http.StatusConflict, "trust_not_enrolled", err.Error())
+		case errors.Is(err, authorize.ErrDowngradeRejected):
+			writeError(w, http.StatusForbidden, "downgrade_rejected", err.Error())
+		default:
+			writeError(w, http.StatusForbidden, "invalid_signature", err.Error())
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"installedBuild": installedBuild,
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cmd := exec.Command("/bin/launchctl", "kickstart", "-k", "system/"+service.Label)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		_ = cmd.Start()
+	}()
 }
 func (h *handler) invalidateServiceCache() {
 	h.svcCacheMu.Lock()

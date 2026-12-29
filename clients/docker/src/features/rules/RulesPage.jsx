@@ -165,6 +165,38 @@ export function RulesPage({ canManage }) {
   const [github, setGithub] = useState(null);
   const [githubEditor, setGithubEditor] = useState(null);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [traceTarget, setTraceTarget] = useState("");
+  const [traceBusy, setTraceBusy] = useState(false);
+  const [traceResult, setTraceResult] = useState(null);
+  const [traceError, setTraceError] = useState("");
+
+  const runTrace = async (event) => {
+    if (event) event.preventDefault();
+    const target = traceTarget.trim();
+    if (!target) return;
+    setTraceBusy(true);
+    setTraceError("");
+    try {
+      if (DEMO_MODE) {
+        setTraceResult({
+          target,
+          host: target.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0],
+          dnsMode: "fake-ip",
+          matchedRule: "RULE-SET,egresscope-ai,💬 Ai平台",
+          policy: "💬 Ai平台",
+          chains: ["💬 Ai平台", "🇺🇸 美国", "🇺🇸 美国智能", "US-West-01"],
+          finalOutbound: "US-West-01",
+        });
+      } else {
+        setTraceResult(await api.traceRoute({ target }));
+      }
+    } catch (error) {
+      setTraceResult(null);
+      setTraceError(error.message || "分流诊断失败");
+    } finally {
+      setTraceBusy(false);
+    }
+  };
 
   const load = async () => {
     try {
@@ -674,6 +706,59 @@ export function RulesPage({ canManage }) {
           <strong>{workspace?.fallbackRules?.at(-1)?.policy || "—"}</strong>
         </div>
       </div>
+
+      <form className="rules-trace-bar" onSubmit={runTrace}>
+        <label className="search-box rules-trace-input">
+          <MagnifyingGlass />
+          <input
+            value={traceTarget}
+            onChange={(event) => setTraceTarget(event.target.value)}
+            placeholder="输入域名、URL 或 IP 测试实际分流走向（如 chatgpt.com）"
+          />
+          {traceTarget && (
+            <button
+              type="button"
+              aria-label="清空诊断输入"
+              onClick={() => {
+                setTraceTarget("");
+                setTraceResult(null);
+                setTraceError("");
+              }}
+            >
+              <X />
+            </button>
+          )}
+        </label>
+        <button type="submit" className="filter-button" disabled={traceBusy || !traceTarget.trim()}>
+          {traceBusy ? "诊断中…" : "诊断"}
+        </button>
+        {traceResult && (
+          <div className="rules-trace-result" title={(traceResult.chains || [traceResult.finalOutbound]).filter(Boolean).join(" › ")}>
+            <span className="rules-trace-rule">{traceResult.matchedRule || traceResult.policy}</span>
+            <span className="rules-trace-sep">·</span>
+            <span className="rules-trace-chain">
+              {(traceResult.chains && traceResult.chains.length ? traceResult.chains : [traceResult.finalOutbound]).filter(Boolean).join(" › ")}
+            </span>
+            {traceResult.dnsMode && <em className="rules-trace-dns">{traceResult.dnsMode}</em>}
+            <button
+              type="button"
+              className="rules-trace-clear"
+              onClick={() => {
+                setTraceResult(null);
+                setTraceError("");
+              }}
+            >
+              清除
+            </button>
+          </div>
+        )}
+        {traceError && (
+          <div className="rules-trace-result is-error">
+            <WarningCircle />
+            <span>{traceError}</span>
+          </div>
+        )}
+      </form>
 
       {tab === "sets" && (
         <section className="panel rules-sets-panel">

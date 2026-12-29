@@ -24,6 +24,8 @@ const (
 	InstalledDaemonBin = "/Library/Application Support/Egresscope/egresscoped"
 	// InstalledCoreDir holds the root-owned mihomo binary and geoip database for Service Mode.
 	InstalledCoreDir = "/Library/Application Support/Egresscope/core"
+	// TrustedKeysPath holds the root-owned Ed25519 public key(s) trusted for passwordless self-upgrade.
+	TrustedKeysPath = "/Library/Application Support/Egresscope/trusted_keys.pub"
 	// LogOutPath is the LaunchDaemon stdout log file.
 	LogOutPath = "/Library/Logs/egresscope-daemon.log"
 	// LogErrPath is the LaunchDaemon stderr log file.
@@ -42,12 +44,13 @@ type Status struct {
 
 // InstallParams supplies paths and ownership for generating the LaunchDaemon plist and install script.
 type InstallParams struct {
-	AppDaemonBin string `json:"appDaemonBin"`
-	AppCoreDir   string `json:"appCoreDir"`
-	DataDir      string `json:"dataDir"`
-	OwnerUID     int    `json:"ownerUid"`
-	OwnerGID     int    `json:"ownerGid"`
-	IPCPort      int    `json:"ipcPort"`
+	AppDaemonBin  string `json:"appDaemonBin"`
+	AppCoreDir    string `json:"appCoreDir"`
+	AppPubKeyPath string `json:"appPubKeyPath,omitempty"`
+	DataDir       string `json:"dataDir"`
+	OwnerUID      int    `json:"ownerUid"`
+	OwnerGID      int    `json:"ownerGid"`
+	IPCPort       int    `json:"ipcPort"`
 }
 
 // CommandRunner abstracts `launchctl` execution for tests.
@@ -168,6 +171,10 @@ func BuildInstallScript(p InstallParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	pubKeySrc := strings.TrimSpace(p.AppPubKeyPath)
+	if pubKeySrc == "" {
+		pubKeySrc = filepath.Join(filepath.Dir(p.AppCoreDir), "egresscoped.pub")
+	}
 	lines := []string{
 		"set -e",
 		fmt.Sprintf("launchctl bootout system/%s >/dev/null 2>&1 || true", Label),
@@ -175,6 +182,7 @@ func BuildInstallScript(p InstallParams) (string, error) {
 		fmt.Sprintf("chown root:wheel %s %s", shellQuote(SupportDir), shellQuote(InstalledCoreDir)),
 		fmt.Sprintf("chmod 0755 %s %s", shellQuote(SupportDir), shellQuote(InstalledCoreDir)),
 		fmt.Sprintf("install -m 0755 -o root -g wheel %s %s", shellQuote(p.AppDaemonBin), shellQuote(InstalledDaemonBin)),
+		fmt.Sprintf("if [ -f %s ]; then install -m 0600 -o root -g wheel %s %s; fi", shellQuote(pubKeySrc), shellQuote(pubKeySrc), shellQuote(TrustedKeysPath)),
 		fmt.Sprintf("if [ -f %s ]; then install -m 0755 -o root -g wheel %s %s; fi", shellQuote(filepath.Join(p.AppCoreDir, "mihomo")), shellQuote(filepath.Join(p.AppCoreDir, "mihomo")), shellQuote(filepath.Join(InstalledCoreDir, "mihomo"))),
 		fmt.Sprintf("if [ -f %s ]; then install -m 0644 -o root -g wheel %s %s; fi", shellQuote(filepath.Join(p.AppCoreDir, "geoip.metadb")), shellQuote(filepath.Join(p.AppCoreDir, "geoip.metadb")), shellQuote(filepath.Join(InstalledCoreDir, "geoip.metadb"))),
 		fmt.Sprintf("cat <<'EGRESSCOPE_PLIST_EOF' > %s\n%sEGRESSCOPE_PLIST_EOF", shellQuote(PlistPath), plistContent),

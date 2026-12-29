@@ -157,6 +157,28 @@ enum PreviewSnapshotter {
         )
 
         // 5b. Rules (Light & Dark)
+        activeState.routeTraceResult = RouteTraceResult(
+            target: "chatgpt.com",
+            host: "chatgpt.com",
+            resolvedIp: nil,
+            dnsMode: "fake-ip",
+            network: "tcp",
+            port: 443,
+            sourceIp: nil,
+            process: nil,
+            tunnelMode: "rule",
+            matchedRule: "RULE-SET,egresscope-ai,💬 Ai平台",
+            ruleType: "RuleSet",
+            rulePayload: "egresscope-ai",
+            ruleIndex: 6,
+            rulesChecked: 6,
+            policy: "💬 Ai平台",
+            chains: ["💬 Ai平台", "🇺🇸 美国", "🇺🇸 美国智能", "US-West-03"],
+            finalOutbound: "US-West-03",
+            outboundType: "AnyTLS",
+            supportUdp: true,
+            steps: []
+        )
         activeState.selectedTab = .rules
         capture(
             MainWindowView().environmentObject(activeState).environmentObject(activeState.telemetry),
@@ -171,6 +193,54 @@ enum PreviewSnapshotter {
             dark: true,
             reduceTransparency: false,
             to: "\(outputDir)/rules-dark.png"
+        )
+
+        // 5d. Gateway (Light & Dark)
+        let gatewayState = makeActiveDemoState()
+        gatewayState.status.proxyRunning = true
+        gatewayState.status.mode = "service"
+        gatewayState.status.privileged = true
+        gatewayState.status.serviceInstalled = true
+        gatewayState.status.serviceLoaded = true
+        gatewayState.status.settings.proxyEnabled = true
+        gatewayState.status.settings.tunEnabled = true
+        gatewayState.status.settings.gatewayMode = true
+        gatewayState.status.settings.allowLan = true
+        gatewayState.status.gatewayActive = true
+        gatewayState.status.lanIp = "192.168.31.236"
+        gatewayState.gatewayDevices = GatewayDevicesSnapshot(
+            gatewayMode: true,
+            gatewayActive: true,
+            allowLan: true,
+            lanIp: "192.168.31.236",
+            mixedPort: 7890,
+            appMode: "rule",
+            globalTarget: "🚀 节点选择",
+            availablePolicies: ["DIRECT", "🚀 节点选择", "🇺🇸 美国", "🇯🇵 日本", "🇭🇰 香港", "REJECT"],
+            devices: [
+                GatewayDevice(id: "d1", mac: "58:d3:49:46:83:aa", ip: "192.168.31.149", name: "客厅", hostname: "HomePod mini", vendor: "Apple", icon: "speaker", policy: "", effectivePolicy: "跟随规则", saved: false, online: true, activeConnections: 3, uploadBytes: 4_200_000, downloadBytes: 38_500_000),
+                GatewayDevice(id: "d2", mac: "a8:51:ab:12:4c:10", ip: "192.168.31.151", name: "客厅 Apple TV", hostname: "Apple TV 4K", vendor: "Apple", icon: "tv", policy: "🇺🇸 美国", effectivePolicy: "🇺🇸 美国", saved: true, online: true, activeConnections: 8, uploadBytes: 12_800_000, downloadBytes: 842_000_000),
+                GatewayDevice(id: "d3", mac: "68:ab:bc:a6:d1:b6", ip: "192.168.31.108", name: "iPad Pro", hostname: "iPad-Pro.local", vendor: "Apple", icon: "tablet", policy: "", effectivePolicy: "跟随规则", saved: false, online: true, activeConnections: 5, uploadBytes: 9_100_000, downloadBytes: 164_000_000),
+                GatewayDevice(id: "d4", mac: "18:ef:3a:ce:57:f7", ip: "192.168.31.148", name: "MacBook Pro", hostname: "macbook-pro.local", vendor: "Apple", icon: "laptop", policy: "🇺🇸 美国", effectivePolicy: "🇺🇸 美国", saved: true, online: true, activeConnections: 14, uploadBytes: 64_000_000, downloadBytes: 512_000_000),
+                GatewayDevice(id: "d5", mac: "5c:02:14:2c:a8:ce", ip: "192.168.31.155", name: "Aqara 空调伴侣", hostname: "lumi-acpartner", vendor: "Aqara", icon: "iot", policy: "DIRECT", effectivePolicy: "DIRECT", saved: true, online: true, activeConnections: 1, uploadBytes: 320_000, downloadBytes: 980_000)
+            ],
+            onlineCount: 5,
+            totalCount: 5
+        )
+        gatewayState.selectedTab = .gateway
+        capture(
+            MainWindowView().environmentObject(gatewayState).environmentObject(gatewayState.telemetry),
+            size: CGSize(width: 1120, height: 740),
+            dark: false,
+            reduceTransparency: false,
+            to: "\(outputDir)/gateway-light.png"
+        )
+        capture(
+            MainWindowView().environmentObject(gatewayState).environmentObject(gatewayState.telemetry),
+            size: CGSize(width: 1120, height: 740),
+            dark: true,
+            reduceTransparency: false,
+            to: "\(outputDir)/gateway-dark.png"
         )
 
         // 5c. Mesh: Tailscale (Light, Dark, Auth Banner Light)

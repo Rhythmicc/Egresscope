@@ -153,6 +153,9 @@ struct SettingsView: View {
                             if appState.status.tunScope == "tailscale" {
                                 return "\(dev) 仅 Tailscale 组网"
                             }
+                            if appState.status.gatewayActive {
+                                return "\(dev) 全局代理 + 局域网网关"
+                            }
                             return "\(dev) 全局代理"
                         }
                         return appState.status.settings.tunEnabled && appState.status.running ? "启动失败" : "未激活"
@@ -170,14 +173,39 @@ struct SettingsView: View {
                     )
                 }
 
-                if appState.status.proxyRunning && appState.status.settings.systemProxy && appState.status.settings.tunEnabled {
-                    settingRow("并行接管") {
-                        Text("系统代理与 TUN 同时生效：浏览器等应用直连代理端口，终端与 UDP 由 TUN 兜底；如个别 CLI / Electron 应用异常，可单独关闭系统代理。")
-                            .font(.caption)
-                            .foregroundStyle(EgressTheme.secondaryText)
-                            .multilineTextAlignment(.trailing)
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("局域网网关（Gateway Mode）") {
+                    HStack(spacing: 10) {
+                        StatusPill(
+                            label: appState.status.gatewayActive
+                                ? "已开启 · \(appState.status.lanIp.isEmpty ? "53 端口就绪" : appState.status.lanIp)"
+                                : "未开启",
+                            symbol: appState.status.gatewayActive ? "wifi.router" : "network.slash",
+                            tone: appState.status.gatewayActive ? .green : EgressTheme.secondaryText
+                        )
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                appState.selectedTab = .gateway
+                            }
+                            if appState.connected {
+                                Task { await appState.refreshGatewayDevices() }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("前往「网关」管理")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                        }
+                        .secondaryGlassButton()
+                        .controlSize(.small)
                     }
-                } else if !appState.status.privileged && appState.status.proxyRunning && appState.status.settings.systemProxy && appState.status.settings.tailscale.enabled {
+                }
+
+                if !appState.status.privileged && appState.status.proxyRunning && appState.status.settings.systemProxy && appState.status.settings.tailscale.enabled {
                     settingRow("User Mode 组网") {
                         Text("已通过系统代理转发 100.64.0.0/10 浏览器流量；终端直连与 ICMP 需安装 Service Mode。")
                             .font(.caption)
@@ -283,23 +311,14 @@ struct SettingsView: View {
                         tone: agent.enabled ? EgressTheme.accent : EgressTheme.secondaryText,
                         size: 40
                     )
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text("AI Agent 接入")
-                                .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(EgressTheme.primaryText)
-                            StatusPill(
-                                label: !agent.enabled ? "已关闭" : (installed ? "CLI & Skill 已就绪" : "待安装工具链"),
-                                symbol: !agent.enabled ? "pause.circle" : (installed ? "checkmark.circle.fill" : "terminal"),
-                                tone: !agent.enabled ? EgressTheme.secondaryText : (installed ? .green : EgressTheme.teal)
-                            )
-                        }
-                        Text("支持 Claude Code、Codex、Antigravity、Cursor 通过 egressctl 或精简 MCP 排障与调优")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(EgressTheme.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                    Text("AI Agent 接入")
+                        .font(.system(size: 18, weight: .semibold, design: .rounded))
+                        .foregroundStyle(EgressTheme.primaryText)
+                    StatusPill(
+                        label: !agent.enabled ? "已关闭" : (installed ? "已就绪" : "待安装"),
+                        symbol: !agent.enabled ? "pause.circle" : (installed ? "checkmark.circle.fill" : "terminal"),
+                        tone: !agent.enabled ? EgressTheme.secondaryText : (installed ? .green : EgressTheme.teal)
+                    )
 
                     Spacer(minLength: 10)
 
@@ -329,7 +348,7 @@ struct SettingsView: View {
                     .fill(EgressTheme.divider)
                     .frame(height: 1)
 
-                settingRow("允许 AI Agent 接入", detail: "对本机 Agent 开放脱敏状态查询、连接排障、分流规则与节点切换") {
+                settingRow("允许 AI Agent 接入") {
                     Toggle("允许 AI Agent 接入", isOn: Binding(
                         get: { agent.enabled },
                         set: { enabled in Task { await appState.setAgentEnabled(enabled) } }
@@ -338,7 +357,7 @@ struct SettingsView: View {
                     .disabled(!appState.connected)
                 }
 
-                settingRow("防断网自动回滚", detail: "规则或节点变更后自动探测外网连通性，失联时自动还原快照") {
+                settingRow("防断网自动回滚") {
                     Toggle("防断网自动回滚", isOn: Binding(
                         get: { agent.autoRollback },
                         set: { enabled in Task { await appState.setAgentAutoRollback(enabled) } }
@@ -347,7 +366,7 @@ struct SettingsView: View {
                     .disabled(!appState.connected || !agent.enabled)
                 }
 
-                settingRow("允许高危变更", detail: "放行删除订阅、停止代理、重置规则集与登出 Tailscale") {
+                settingRow("允许高危变更") {
                     Toggle("允许高危变更", isOn: Binding(
                         get: { agent.allowHighRisk },
                         set: { enabled in Task { await appState.setAgentAllowHighRisk(enabled) } }

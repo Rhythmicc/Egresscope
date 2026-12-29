@@ -148,7 +148,7 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
             }
         } else {
             runCatching {
-                context.startActivity(AppUpdater.buildInstallApkIntent(context, apkFile))
+                AppUpdater.installApk(context, apkFile)
             }.onFailure { err ->
                 vm.showToast("调起系统安装器失败: ${err.message}")
             }
@@ -400,11 +400,14 @@ private fun EgresscopeRoot(vm: EgresscopeViewModel) {
                         onMoveRuleSet = vm::moveRuleSet,
                         onRefreshRuleSets = vm::refreshRuleSets,
                         onResetRuleSets = vm::resetRuleSets,
+                        onTraceRoute = { target -> vm.traceRoute(target) },
+                        onClearTrace = vm::clearRouteTrace,
                     )
                     MainTab.Mesh -> MeshScreen(
                         state = state,
                         onUpdateTailscale = vm::updateTailscale,
                         onLoginTailscale = vm::loginTailscale,
+                        onSaveAndLoginTailscale = vm::saveAndLoginTailscale,
                         onLogoutTailscale = vm::logoutTailscale,
                         onOpenUrl = openBrowserUrl,
                         onSetExitNode = vm::setTailscaleExitNode,

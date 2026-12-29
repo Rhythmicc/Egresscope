@@ -87,10 +87,12 @@ egressctl egress test-delay --group "🇺🇸 美国最佳"
 # Switch outbound mode on macOS (rule | global | direct)
 egressctl egress mode --mode rule
 
-# Core proxy lifecycle on macOS (start only opens mixed-port kernel without enabling System Proxy/TUN; stop requires allowHighRisk)
+# Core proxy lifecycle & LAN L3 Gateway Mode on macOS (stop / gateway-on / gateway-off require allowHighRisk)
 egressctl egress mode --action start
 egressctl egress mode --action restart
 egressctl egress mode --action stop
+egressctl egress mode --action gateway-on
+egressctl egress mode --action gateway-off
 
 # Reset online Smart Bandit statistics (all groups or one group)
 egressctl egress reset-smart --group "🇺🇸 美国智能"
@@ -112,6 +114,15 @@ egressctl tailscale ping --target 100.64.0.7
 egressctl tailscale set-upstream --upstream "DIRECT"
 egressctl tailscale set-exit-node --exit-node ""
 egressctl tailscale enable
+```
+
+### G. LAN Gateway Device Management (macOS Gateway Mode)
+```bash
+egressctl devices list
+egressctl devices set --ip 192.168.31.120 --name "客厅 Apple TV" --icon tv --policy "🇯🇵 日本"
+egressctl devices set --ip 192.168.31.120 --policy ""   # 恢复跟随 App 工作模式与默认规则
+egressctl devices disconnect --ip 192.168.31.120
+egressctl devices delete --ip 192.168.31.120
 ```
 
 ## 3. Safety & Permission Guardrails

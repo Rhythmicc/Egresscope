@@ -53,6 +53,12 @@ type CoreController interface {
 	SmartStatus() smart.StatusSnapshot
 	ResetSmart(group string) error
 	SmartTelemetry() []smart.TelemetryRecord
+	ListGatewayDevices(ctx context.Context) core.GatewayDevicesSnapshot
+	DisconnectGatewayDevice(ctx context.Context, ip string) (int, error)
+	TraceRoute(ctx context.Context, req core.TraceRequest) (core.TraceResult, error)
+	OnNetworkChanged(ctx context.Context, networkKey string) error
+	SetSuspended(suspended bool)
+	TrimMemory()
 }
 
 // SysproxyController abstracts macOS system proxy configuration.
@@ -230,6 +236,7 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"tunInterfaceActive":        tunInterfaceActive,
 		"tunDevice":                 coreSt.TUNDevice,
 		"tunScope":                  coreSt.TUNScope,
+		"gatewayActive":             coreSt.GatewayActive,
 		"externalTailscaleDetected": coreSt.ExternalTailscale,
 		"externalTailscaleIface":    coreSt.ExternalTailscaleIface,
 		"geoip":                     h.deps.Core.GeoIPStatus(),
@@ -242,8 +249,8 @@ func (h *handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 func (h *handler) handleCoreStart(w http.ResponseWriter, r *http.Request) {
 	prevState := h.deps.Store.GetState()
-	if prevState.Settings.TUNEnabled && !h.canEnableTUN() {
-		writeError(w, http.StatusConflict, "service_required", "TUN mode requires privileged Service Mode (LaunchDaemon)")
+	if (prevState.Settings.TUNEnabled || prevState.Settings.GatewayMode) && !h.canEnableTUN() {
+		writeError(w, http.StatusConflict, "service_required", "TUN / Gateway mode requires privileged Service Mode (LaunchDaemon)")
 		return
 	}
 	wasRunning := h.deps.Core.Status().Running

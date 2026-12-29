@@ -78,6 +78,7 @@ type RuntimeStatus struct {
 	TUNActive              bool
 	TUNDevice              string
 	TUNScope               string
+	GatewayActive          bool
 	ExternalTailscale      bool
 	ExternalTailscaleIface string
 }
@@ -127,6 +128,8 @@ type Manager struct {
 
 	ts                *tailscale.Service
 	resolverMgr       *tailscale.ResolverManager
+	gateway           *gatewayController
+	devices           *deviceTracker
 	smart             *smart.Engine
 	tsUpstreamPort    int
 	routesReloadMu    sync.Mutex
@@ -160,6 +163,8 @@ func NewManager(store *config.Store, sourceCoreDir string, ownerUID, ownerGID in
 	}
 	m.ts = tailscale.NewService(store, m.AppendLog, m.handleTailscaleRoutesChanged)
 	m.resolverMgr = tailscale.NewResolverManager(tailscale.DefaultResolverDir, m.AppendLog)
+	m.gateway = newGatewayController(m.AppendLog)
+	m.devices = newDeviceTracker()
 	m.smart = smart.NewEngine(smart.EngineOptions{
 		StatePath: filepath.Join(store.DataDir(), "smart_state.json"),
 	})
@@ -422,7 +427,27 @@ func (m *Manager) Status() RuntimeStatus {
 			}
 		}
 	}
+	if m.gateway != nil {
+		st.GatewayActive = st.ProxyRunning && st.TUNScope == config.TUNScopeFull && m.gateway.Active()
+	}
 	return st
+}
+
+func (m *Manager) reconcileGatewayForwarding(st config.AppState) {
+	if m.gateway == nil {
+		return
+	}
+	m.mu.Lock()
+	privileged := m.privileged
+	androidMode := m.androidMode
+	running := m.running
+	tunScope := m.tunScope
+	m.mu.Unlock()
+
+	want := privileged && !androidMode && running &&
+		st.Settings.ProxyEnabled && st.Settings.TUNEnabled && st.Settings.GatewayMode &&
+		tunScope == config.TUNScopeFull
+	_, _ = m.gateway.Reconcile(want)
 }
 
 func (m *Manager) syncTailscaleTUNState() {
@@ -616,6 +641,7 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 	renderSettings := st.Settings
 	if !st.Settings.ProxyEnabled {
 		renderSettings.TUNEnabled = false
+		renderSettings.GatewayMode = false
 		renderSettings.SystemProxy = false
 		renderSettings.AllowLAN = false
 	}
@@ -625,6 +651,9 @@ func (m *Manager) RenderAndWriteConfig(st config.AppState) (string, error) {
 	tsOpts.AndroidMode = androidMode
 	tsOpts.AllowScopedTailscaleTUN = privileged && !androidMode && tunFD == 0
 	tsOpts.ProxyDisabled = !st.Settings.ProxyEnabled
+	if st.Settings.ProxyEnabled && (st.Settings.GatewayMode || st.Settings.AllowLAN) {
+		tsOpts.GatewayDevices = st.Devices
+	}
 	enabled, upstream := config.ResolveTailscaleEffective(renderSettings)
 	hasProfile := len(entries) > 0
 	if enabled && m.ts != nil {
@@ -772,6 +801,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.coreVersion = version
 	m.mu.Unlock()
 
+	m.reconcileGatewayForwarding(st)
 	go m.client.RunTrafficSampler(trafficCtx)
 	go m.reconcileTailscale(st)
 	return nil
@@ -794,6 +824,9 @@ func (m *Manager) Stop(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
+	if m.gateway != nil {
+		_, _ = m.gateway.Reconcile(false)
+	}
 	if m.resolverMgr != nil {
 		_ = m.resolverMgr.Cleanup()
 	}
@@ -854,6 +887,9 @@ func (m *Manager) Close() {
 		m.routesReloadTimer = nil
 	}
 	m.routesReloadMu.Unlock()
+	if m.gateway != nil {
+		_, _ = m.gateway.Reconcile(false)
+	}
 	if m.resolverMgr != nil {
 		_ = m.resolverMgr.Cleanup()
 	}
@@ -912,6 +948,7 @@ func (m *Manager) ApplyState(ctx context.Context, nextState config.AppState, for
 	nextRenderSettings := nextState.Settings
 	if !nextState.Settings.ProxyEnabled {
 		nextRenderSettings.TUNEnabled = false
+		nextRenderSettings.GatewayMode = false
 		nextRenderSettings.SystemProxy = false
 		nextRenderSettings.AllowLAN = false
 	}
@@ -921,6 +958,7 @@ func (m *Manager) ApplyState(ctx context.Context, nextState config.AppState, for
 		prev.ProxyEnabled != nextState.Settings.ProxyEnabled ||
 		prevTUNScope != nextTUNScope ||
 		prev.TUNEnabled != nextState.Settings.TUNEnabled ||
+		prev.GatewayMode != nextState.Settings.GatewayMode ||
 		prev.TUNStack != nextState.Settings.TUNStack ||
 		prev.MixedPort != nextState.Settings.MixedPort ||
 		prev.AllowLAN != nextState.Settings.AllowLAN ||
@@ -1033,6 +1071,7 @@ func (m *Manager) startEmbedded(ctx context.Context, embedded EmbeddedEngine) er
 
 	m.AppendLog("daemon", "info", fmt.Sprintf("started embedded mihomo (version=%s, tunFD=%d, mixedPort=%d)", version, m.TUNFD(), st.Settings.MixedPort))
 
+	m.reconcileGatewayForwarding(st)
 	m.syncTailscaleTUNState()
 	go m.client.RunTrafficSampler(trafficCtx)
 	go m.reconcileTailscale(st)
@@ -1068,6 +1107,7 @@ func (m *Manager) reloadEmbeddedOrController(ctx context.Context, nextState conf
 	} else {
 		m.AppendLog("daemon", "info", fmt.Sprintf("reloaded embedded mihomo config (mode=%s, logLevel=%s)", nextState.Settings.Mode, nextState.Settings.LogLevel))
 	}
+	m.reconcileGatewayForwarding(nextState)
 	m.syncTailscaleTUNState()
 	go m.reconcileTailscale(nextState)
 	return nil

@@ -11,6 +11,7 @@ import com.egresscope.android.data.DaemonStatus
 import com.egresscope.android.data.LogEntry
 import com.egresscope.android.data.ProfileItem
 import com.egresscope.android.data.ProxyNode
+import com.egresscope.android.data.RouteTraceResult
 import com.egresscope.android.data.RuleSetItem
 import com.egresscope.android.data.RulesWorkspace
 import com.egresscope.android.data.SmartStatus
@@ -45,6 +46,8 @@ data class EgresscopeUiState(
     val proxies: Map<String, ProxyNode> = emptyMap(),
     val smartStatus: SmartStatus = SmartStatus(),
     val rules: RulesWorkspace = RulesWorkspace(),
+    val routeTrace: RouteTraceResult? = null,
+    val tracingRoute: Boolean = false,
     val connections: List<ConnectionItem> = emptyList(),
     val logs: List<LogEntry> = emptyList(),
     val busyAction: Boolean = false,
@@ -312,6 +315,79 @@ class EgresscopeViewModel(application: Application) : AndroidViewModel(applicati
     fun resetRuleSets() = runAction("已恢复默认规则集") { c ->
         val ws = c.resetRuleSets()
         _uiState.update { it.copy(rules = ws) }
+    }
+
+    fun traceRoute(target: String, network: String = "tcp") {
+        val trimmed = target.trim()
+        val c = client ?: run {
+            showToast("本地核心尚未就绪")
+            return
+        }
+        if (trimmed.isEmpty() || _uiState.value.tracingRoute) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(tracingRoute = true) }
+            runCatching { c.traceRoute(trimmed, network = network) }
+                .onSuccess { res ->
+                    _uiState.update { it.copy(routeTrace = res, tracingRoute = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(tracingRoute = false) }
+                    showToast("分流诊断失败: ${err.message ?: "请检查输入"}")
+                }
+        }
+    }
+
+    fun clearRouteTrace() {
+        _uiState.update { it.copy(routeTrace = null) }
+    }
+
+    fun saveAndLoginTailscale(
+        hostname: String,
+        controlUrl: String,
+        authKey: String?,
+        acceptRoutes: Boolean,
+        acceptDns: Boolean,
+        defaultUpstream: String,
+    ) {
+        val c = client ?: run {
+            showToast("本地核心尚未就绪")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyAction = true) }
+            showToast("正在保存配置并获取认证链接…")
+            runCatching {
+                val updated = c.updateTailscale(
+                    enabled = true,
+                    hostname = hostname,
+                    controlUrl = controlUrl,
+                    authKey = authKey,
+                    acceptRoutes = acceptRoutes,
+                    acceptDns = acceptDns,
+                    defaultUpstream = defaultUpstream,
+                )
+                DaemonController.setHasConnectableConfig(updated.hasActiveProfile || updated.tailscale.enabled)
+                _uiState.update { it.copy(status = updated, daemonReady = true) }
+                c.loginTailscale()
+            }
+                .onSuccess { resp ->
+                    DaemonController.setHasConnectableConfig(resp.hasActiveProfile || resp.tailscale.enabled)
+                    _uiState.update { it.copy(status = resp, daemonReady = true) }
+                    val ts = resp.tailscale
+                    when {
+                        ts.authUrl.isNotBlank() -> showToast("已获取认证链接，可打开浏览器或复制链接")
+                        ts.displayError.isNotBlank() -> showToast("获取认证链接失败: ${ts.displayError}")
+                        ts.state == "connected" -> showToast("Tailscale 已连接")
+                        ts.state == "needs_approval" -> showToast("已提交认证，等待后台审批")
+                        else -> showToast("已发起认证请求，等待控制面返回…")
+                    }
+                    refreshAll()
+                }
+                .onFailure { err ->
+                    showToast("获取认证链接失败: ${err.message ?: "请检查控制面地址与网络"}")
+                }
+            _uiState.update { it.copy(busyAction = false) }
+        }
     }
 
     fun updateTailscale(

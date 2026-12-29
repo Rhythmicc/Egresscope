@@ -84,6 +84,11 @@ func NewRouter(deps Dependencies) http.Handler {
 	authed.HandleFunc("POST /api/v1/diagnostics/egress/refresh", h.handleRefreshEgress)
 	authed.HandleFunc("GET /api/v1/diagnostics/services", h.handleGetServices)
 	authed.HandleFunc("POST /api/v1/diagnostics/services/check", h.handleCheckServices)
+	authed.HandleFunc("POST /api/v1/diagnostics/trace", h.handleTraceRoute)
+
+	authed.HandleFunc("POST /api/v1/runtime/network-change", h.handleRuntimeNetworkChange)
+	authed.HandleFunc("POST /api/v1/runtime/suspend", h.handleRuntimeSuspend)
+	authed.HandleFunc("POST /api/v1/runtime/trim-memory", h.handleRuntimeTrimMemory)
 
 	authed.HandleFunc("GET /api/v1/proxies", h.handleGetProxies)
 	authed.HandleFunc("PUT /api/v1/proxies/{group}", h.handleSelectProxy)
@@ -98,9 +103,16 @@ func NewRouter(deps Dependencies) http.Handler {
 	authed.HandleFunc("DELETE /api/v1/connections", h.handleCloseAllConnections)
 	authed.HandleFunc("DELETE /api/v1/connections/{id}", h.handleCloseConnection)
 
+	authed.HandleFunc("GET /api/v1/gateway/devices", h.handleListGatewayDevices)
+	authed.HandleFunc("POST /api/v1/gateway/devices", h.handleUpsertGatewayDevice)
+	authed.HandleFunc("PUT /api/v1/gateway/devices/{id}", h.handleUpdateGatewayDevice)
+	authed.HandleFunc("DELETE /api/v1/gateway/devices/{id}", h.handleDeleteGatewayDevice)
+	authed.HandleFunc("POST /api/v1/gateway/devices/{id}/disconnect", h.handleDisconnectGatewayDevice)
+
 	authed.HandleFunc("GET /api/v1/logs", h.handleLogs)
 	authed.HandleFunc("GET /api/v1/service/status", h.handleServiceStatus)
 	authed.HandleFunc("POST /api/v1/service/scripts", h.handleServiceScripts)
+	authed.HandleFunc("POST /api/v1/service/self-upgrade", h.handleServiceSelfUpgrade)
 
 	authed.HandleFunc("GET /api/v1/agent/policy", h.handleGetAgentPolicy)
 	authed.HandleFunc("POST /api/v1/agent/lease", h.handleCreateAgentLease)

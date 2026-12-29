@@ -256,6 +256,44 @@ func RunCLI(ctx context.Context, rawArgs []string, stdin io.Reader, stdout, stde
 		writeCLIJSON(stdout, res)
 		return 0
 
+	case "trace":
+		fs := flag.NewFlagSet("trace", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		srcIP := fs.String("src-ip", "", "simulated client source IP (e.g. 192.168.31.148)")
+		port := fs.Int("port", 443, "destination port")
+		udp := fs.Bool("udp", false, "simulate UDP instead of TCP")
+		proc := fs.String("process", "", "simulated process name")
+		if err := fs.Parse(reorderFlagsFirst(sub, map[string]bool{"udp": true})); err != nil {
+			writeCLIError(stderr, err)
+			return 2
+		}
+		if fs.NArg() == 0 {
+			writeCLIError(stderr, errors.New("用法: egressctl trace <target> [--src-ip <ip>] [--udp] [--port <n>] [--process <name>]"))
+			return 2
+		}
+		network := "tcp"
+		if *udp {
+			network = "udp"
+		}
+		client, err := NewClient(opts)
+		if err != nil {
+			writeCLIError(stderr, err)
+			return 1
+		}
+		res, err := client.TraceTarget(ctx, TraceParams{
+			Target:   fs.Arg(0),
+			Network:  network,
+			Port:     *port,
+			SourceIP: *srcIP,
+			Process:  *proc,
+		})
+		if err != nil {
+			writeCLIError(stderr, err)
+			return 1
+		}
+		writeCLIJSON(stdout, res)
+		return 0
+
 	case "egress", "proxies":
 		action := "list"
 		if len(sub) > 0 && !strings.HasPrefix(sub[0], "-") {
@@ -433,6 +471,58 @@ func RunCLI(ctx context.Context, rawArgs []string, stdin io.Reader, stdout, stde
 			Target:    *target,
 			Upstream:  *upstream,
 			ExitNode:  *exitNode,
+			VerifyURL: opts.VerifyURL,
+		})
+		if err != nil {
+			writeCLIError(stderr, err)
+			return 1
+		}
+		writeCLIJSON(stdout, res)
+		return 0
+
+	case "devices", "device":
+		action := "list"
+		if len(sub) > 0 && !strings.HasPrefix(sub[0], "-") {
+			action = strings.ReplaceAll(strings.ToLower(sub[0]), "-", "_")
+			sub = sub[1:]
+		}
+		fs := flag.NewFlagSet("devices", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		id := fs.String("id", "", "device id, MAC, or IP")
+		ip := fs.String("ip", "", "device LAN IPv4/IPv6 address")
+		mac := fs.String("mac", "", "device MAC address")
+		name := fs.String("name", "", "device display alias")
+		icon := fs.String("icon", "", "device icon key (desktop|laptop|phone|tablet|tv|game|server|iot|router|generic)")
+		policy := fs.String("policy", "", "routing policy (empty for follow rules, DIRECT, REJECT, or strategy group)")
+		note := fs.String("note", "", "device note")
+		if err := fs.Parse(reorderFlagsFirst(sub, nil)); err != nil {
+			writeCLIError(stderr, err)
+			return 2
+		}
+		hasPolicy := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "policy" {
+				hasPolicy = true
+			}
+		})
+		if *id == "" && *ip == "" && fs.NArg() > 0 {
+			*ip = fs.Arg(0)
+		}
+		client, err := NewClient(opts)
+		if err != nil {
+			writeCLIError(stderr, err)
+			return 1
+		}
+		res, err := client.ManageDevices(ctx, DevicesParams{
+			Action:    action,
+			ID:        *id,
+			IP:        *ip,
+			MAC:       *mac,
+			Name:      *name,
+			Icon:      *icon,
+			Policy:    *policy,
+			HasPolicy: hasPolicy,
+			Note:      *note,
 			VerifyURL: opts.VerifyURL,
 		})
 		if err != nil {
@@ -674,10 +764,12 @@ func printCLIUsage(w io.Writer) {
 Usage:
   egressctl overview
   egressctl diagnose [--target <domain|app|peer>] [--probe]
+  egressctl trace <target> [--src-ip <ip>] [--udp] [--port <n>] [--process <name>]
   egressctl egress <list|select|mode|test-delay|reset-smart|close-connections> [flags]
   egressctl rules <list|add|update|delete|move|update-set|refresh-sets> [flags]
   egressctl subscriptions <list|set-active|toggle|refresh|add|delete> [flags]
   egressctl tailscale <status|ping|set-upstream|set-exit-node|enable|disable|logout> [flags]
+  egressctl devices <list|set|delete|disconnect> [flags]
   egressctl lease <create|confirm|rollback> [--ttl 20] [--id <leaseId>]
   egressctl skill <install|status|print|mcp-config>
   egressctl mcp
@@ -693,6 +785,11 @@ Global Flags (or Environment Variables):
 
 func printSubcommandHelp(w io.Writer, cmd string) {
 	switch cmd {
+	case "trace":
+		_, _ = io.WriteString(w, `Usage: egressctl trace <target> [--src-ip <ip>] [--udp] [--port <n>] [--process <name>]
+
+Dry-run DNS & rule step-by-step trace without opening external connections or mutating Smart Bandit stats.
+`)
 	case "diagnose":
 		_, _ = io.WriteString(w, `Usage: egressctl diagnose [--target <domain|app|peer>] [--probe]
 
@@ -743,6 +840,13 @@ Notes:
   egressctl tailscale enable
   egressctl tailscale disable   (requires allowHighRisk)
   egressctl tailscale logout    (requires allowHighRisk)
+`)
+	case "devices", "device":
+		_, _ = io.WriteString(w, `Usage:
+  egressctl devices list
+  egressctl devices set --ip <lan_ip> [--name "<alias>"] [--icon <tv|laptop|phone|game|server|...>] [--policy "<policy_or_empty>"] [--note "..."]
+  egressctl devices disconnect --ip <lan_ip>
+  egressctl devices delete --id <id_or_ip>
 `)
 	case "lease":
 		_, _ = io.WriteString(w, `Usage:

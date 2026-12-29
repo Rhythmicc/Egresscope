@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -353,5 +356,98 @@ func TestShouldHandleICMPAndPingSelf(t *testing.T) {
 	sigOn := buildRestartSig(cfg, "host", "DIRECT", 0, true)
 	if sigOff == sigOn {
 		t.Fatalf("expected restart sig to change when bindBypass changes: %s", sigOff)
+	}
+}
+
+func writeFakeFileStore(t *testing.T, path string, entries map[string][]byte) []byte {
+	t.Helper()
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestEnsureCleanControlPlaneState(t *testing.T) {
+	newSvc := func() (*Service, string, string, string) {
+		dir := t.TempDir()
+		svc := &Service{
+			stateDir: dir,
+			logFn:    func(string, string, string) {},
+		}
+		return svc, filepath.Join(dir, "tailscaled.state"), filepath.Join(dir, "tailscaled.state.bak"), filepath.Join(dir, ".control_url")
+	}
+
+	// 1. Legacy unauthenticated _machinekey-only stub + no marker -> switching to Headscale wipes stub.
+	svc, stateFile, backupFile, markerFile := newSvc()
+	writeFakeFileStore(t, stateFile, map[string][]byte{
+		"_machinekey": []byte("privkey:stub"),
+	})
+	if err := os.WriteFile(backupFile, []byte("backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.ensureCleanControlPlaneState("https://Headscale.Example.com/")
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("expected unauthenticated stub wiped on legacy -> headscale switch, err=%v", err)
+	}
+	if _, err := os.Stat(backupFile); !os.IsNotExist(err) {
+		t.Fatalf("expected tailscaled.state.bak wiped, err=%v", err)
+	}
+	if marker, err := os.ReadFile(markerFile); err != nil || string(marker) != "https://headscale.example.com\n" {
+		t.Fatalf("unexpected marker: %q (err=%v)", string(marker), err)
+	}
+
+	// 2. Legacy logged-in official Tailscale profile + no marker -> switching to Headscale wipes official state.
+	svc, stateFile, _, _ = newSvc()
+	writeFakeFileStore(t, stateFile, map[string][]byte{
+		"_current-profile": []byte("profile-1"),
+		"profile-1":        []byte(`{"ControlURL":"https://controlplane.tailscale.com"}`),
+	})
+	svc.ensureCleanControlPlaneState("https://headscale.example.com")
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy official state wiped on switch to headscale, err=%v", err)
+	}
+
+	// 3. Legacy authenticated Headscale profile + NO marker -> upgrading with same Headscale URL preserves state!
+	svc, stateFile, _, markerFile = newSvc()
+	origHeadscale := writeFakeFileStore(t, stateFile, map[string][]byte{
+		"_machinekey":      []byte("privkey:real"),
+		"_current-profile": []byte("profile-bf94"),
+		"profile-bf94":     []byte(`{"ControlURL":"https://headscale.example.com"}`),
+	})
+	svc.ensureCleanControlPlaneState("https://Headscale.Example.com/")
+	if raw, err := os.ReadFile(stateFile); err != nil || !bytes.Equal(raw, origHeadscale) {
+		t.Fatalf("expected authenticated legacy Headscale state preserved, got err=%v len=%d", err, len(raw))
+	}
+	if marker, err := os.ReadFile(markerFile); err != nil || string(marker) != "https://headscale.example.com\n" {
+		t.Fatalf("expected .control_url written on legacy preserve, got %q (err=%v)", string(marker), err)
+	}
+
+	// 4. Unparseable non-JSON legacy state + no marker -> fail-safe preserves state.
+	svc, stateFile, _, _ = newSvc()
+	if err := os.WriteFile(stateFile, []byte("not-json-legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.ensureCleanControlPlaneState("https://headscale.example.com")
+	if raw, err := os.ReadFile(stateFile); err != nil || string(raw) != "not-json-legacy" {
+		t.Fatalf("expected unparseable legacy state preserved fail-safe, got %q (err=%v)", string(raw), err)
+	}
+
+	// 5. Marker-tracked transitions: same normalized URL preserves; Headscale -> official ("" or default URL) wipes.
+	svc, stateFile, _, _ = newSvc()
+	svc.ensureCleanControlPlaneState("https://Headscale.Example.com/")
+	if err := os.WriteFile(stateFile, []byte("headscale-profile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.ensureCleanControlPlaneState("https://headscale.example.com")
+	if raw, err := os.ReadFile(stateFile); err != nil || string(raw) != "headscale-profile" {
+		t.Fatalf("expected state preserved when URL unchanged, got %q (err=%v)", string(raw), err)
+	}
+	svc.ensureCleanControlPlaneState("https://controlplane.tailscale.com/")
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("expected state wiped when switching headscale -> official, err=%v", err)
 	}
 }

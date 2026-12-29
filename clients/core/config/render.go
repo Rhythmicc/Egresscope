@@ -211,6 +211,7 @@ type TailscaleRenderOpts struct {
 	ExternalTailscaleCoexist bool
 	AllowScopedTailscaleTUN  bool
 	ProxyDisabled            bool
+	GatewayDevices           []GatewayDevice
 }
 
 const (
@@ -493,6 +494,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	var nodes []map[string]any
 	if tsOpts.ProxyDisabled {
 		norm.TUNEnabled = false
+		norm.GatewayMode = false
 		norm.SystemProxy = false
 		norm.AllowLAN = false
 	} else {
@@ -512,7 +514,11 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	if !tsOpts.ProxyDisabled && norm.MixedPort > 0 {
 		root["mixed-port"] = norm.MixedPort
 	}
-	root["allow-lan"] = !tsOpts.ProxyDisabled && norm.AllowLAN
+	allowLAN := !tsOpts.ProxyDisabled && (norm.AllowLAN || norm.GatewayMode)
+	root["allow-lan"] = allowLAN
+	if allowLAN {
+		root["bind-address"] = "*"
+	}
 	root["mode"] = norm.Mode
 	root["log-level"] = norm.LogLevel
 	root["external-controller"] = norm.ControllerAddr
@@ -556,8 +562,14 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 	defaultAndroidBootstrapDNS := []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"}
 	defaultAndroidNameserver := append([]string(nil), defaultDirectNameservers...)
 	if enableFullTUN {
+		gatewayActive := norm.GatewayMode && !isMobile && tsOpts.TUNFD == 0
 		dnsCfg := ensureStringMap(root["dns"])
 		dnsCfg["enable"] = true
+		if gatewayActive {
+			dnsCfg["listen"] = "0.0.0.0:53"
+		} else {
+			delete(dnsCfg, "listen")
+		}
 		if _, ok := dnsCfg["enhanced-mode"]; !ok {
 			dnsCfg["enhanced-mode"] = "fake-ip"
 		}
@@ -569,7 +581,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 			dnsCfg["default-nameserver"] = defaultAndroidBootstrapDNS
 		}
 		if _, ok := dnsCfg["proxy-server-nameserver"]; !ok {
-			if isMobile {
+			if isMobile || gatewayActive {
 				dnsCfg["proxy-server-nameserver"] = defaultAndroidBootstrapDNS
 			} else {
 				dnsCfg["proxy-server-nameserver"] = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "system"}
@@ -581,15 +593,21 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		if _, ok := dnsCfg["nameserver"]; !ok {
 			if isMobile {
 				dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
+			} else if gatewayActive {
+				dnsCfg["nameserver"] = []string{"223.5.5.5", "119.29.29.29", "https://dns.alidns.com/dns-query"}
 			} else {
 				dnsCfg["nameserver"] = []string{"223.5.5.5", "119.29.29.29", "https://dns.alidns.com/dns-query", "system"}
 			}
 		}
-		if isMobile {
+		if isMobile || gatewayActive {
 			dnsCfg["default-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["default-nameserver"]), defaultAndroidBootstrapDNS)
 			dnsCfg["proxy-server-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["proxy-server-nameserver"]), defaultAndroidBootstrapDNS)
 			dnsCfg["direct-nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["direct-nameserver"]), defaultDirectNameservers)
-			dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
+			if isMobile {
+				dnsCfg["nameserver"] = append([]string(nil), defaultAndroidNameserver...)
+			} else {
+				dnsCfg["nameserver"] = stripSystemDNS(toStringSlice(dnsCfg["nameserver"]), defaultDirectNameservers)
+			}
 		}
 		root["dns"] = dnsCfg
 
@@ -617,7 +635,11 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 				"auto-route":            true,
 				"auto-redirect":         false,
 				"auto-detect-interface": true,
-				"strict-route":          true,
+				"strict-route":          !gatewayActive,
+			}
+			if gatewayActive {
+				tunCfg["mtu"] = 1500
+				tunCfg["endpoint-independent-nat"] = true
 			}
 			if !isMobile && !tsEnabled && tsOpts.ExternalTailscaleCoexist {
 				tunCfg["route-exclude-address"] = []string{
@@ -644,6 +666,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		// Scoped Tailscale TUN: route only Tailscale + subnet CIDRs, never hijack default route or global DNS.
 		// Use redir-host + 198.19.254.1/24 so Mihomo's derived utun IPv4 address never collides with Surge (198.18.0.0/16).
 		dnsCfg := ensureStringMap(root["dns"])
+		delete(dnsCfg, "listen")
 		dnsCfg["enable"] = true
 		dnsCfg["enhanced-mode"] = "redir-host"
 		if tsOpts.TUNFD > 0 {
@@ -689,6 +712,11 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		// Always explicitly override any tun block carried by third-party subscriptions.
 		root["tun"] = map[string]any{
 			"enable": false,
+		}
+		if rawDNS, ok := root["dns"]; ok {
+			dnsCfg := ensureStringMap(rawDNS)
+			delete(dnsCfg, "listen")
+			root["dns"] = dnsCfg
 		}
 		if isMobile {
 			dnsCfg := ensureStringMap(root["dns"])
@@ -744,6 +772,7 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		}
 	}
 
+	injectGatewayDeviceRules(root, norm, tsOpts)
 	injectTailscaleConfig(root, norm, tsOpts)
 
 	out, err := yaml.Marshal(root)
@@ -751,6 +780,93 @@ func RenderMihomoConfigForProfiles(entries []NamedProfileYAML, settings Settings
 		return nil, fmt.Errorf("marshal mihomo config: %w", err)
 	}
 	return out, nil
+}
+
+// injectGatewayDeviceRules prepends per-device SRC-IP-CIDR rules in strict synchronization
+// with the App's outbound work mode (rule / global / direct) while protecting private LAN access.
+// Tailscale rules are prepended afterward by injectTailscaleConfig so Tailscale always takes precedence.
+func injectGatewayDeviceRules(root map[string]any, norm Settings, opts TailscaleRenderOpts) {
+	if opts.ProxyDisabled || len(opts.GatewayDevices) == 0 {
+		return
+	}
+	// Follow App work mode: only apply per-device routing overrides in "rule" mode.
+	// In "global" or "direct" mode, all LAN devices stay synchronized with the App's work mode.
+	if norm.Mode != "rule" {
+		return
+	}
+
+	validPolicies := make(map[string]bool, len(builtinRulePolicies)+32)
+	for k := range builtinRulePolicies {
+		validPolicies[k] = true
+	}
+	hasMainPolicy := false
+	for _, g := range toMapSlice(root["proxy-groups"]) {
+		if name := strings.TrimSpace(stringField(g["name"])); name != "" {
+			validPolicies[name] = true
+			if name == MainPolicy {
+				hasMainPolicy = true
+			}
+		}
+	}
+	for _, p := range toMapSlice(root["proxies"]) {
+		if name := strings.TrimSpace(stringField(p["name"])); name != "" {
+			validPolicies[name] = true
+		}
+	}
+
+	deviceRules := make([]string, 0, len(opts.GatewayDevices))
+	seenIP := make(map[string]bool, len(opts.GatewayDevices))
+	for _, raw := range opts.GatewayDevices {
+		policy := strings.TrimSpace(raw.Policy)
+		if policy == "" || strings.EqualFold(policy, "default") {
+			continue
+		}
+		ip := net.ParseIP(strings.TrimSpace(raw.IP))
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
+			continue
+		}
+		ipKey := ip.String()
+		if seenIP[ipKey] {
+			continue
+		}
+
+		targetPolicy := policy
+		if !validPolicies[targetPolicy] {
+			if allRegionalNames[targetPolicy] && hasMainPolicy {
+				targetPolicy = MainPolicy
+			} else {
+				continue
+			}
+		}
+
+		seenIP[ipKey] = true
+		if ip.To4() != nil {
+			deviceRules = append(deviceRules, fmt.Sprintf("SRC-IP-CIDR,%s/32,%s", ipKey, targetPolicy))
+		} else {
+			deviceRules = append(deviceRules, fmt.Sprintf("SRC-IP-CIDR,%s/128,%s", ipKey, targetPolicy))
+		}
+	}
+	if len(deviceRules) == 0 {
+		return
+	}
+
+	// Keep local LAN destinations directly reachable even when a client device is pinned to a remote region or REJECT.
+	lanGuardRules := []string{
+		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+	}
+
+	existing := toStringSlice(root["rules"])
+	if len(existing) == 0 {
+		existing = []string{"MATCH,DIRECT"}
+	}
+	combined := make([]string, 0, len(lanGuardRules)+len(deviceRules)+len(existing))
+	combined = append(combined, lanGuardRules...)
+	combined = append(combined, deviceRules...)
+	combined = append(combined, existing...)
+	root["rules"] = combined
 }
 
 func injectTailscaleConfig(root map[string]any, settings Settings, opts TailscaleRenderOpts) {

@@ -90,6 +90,19 @@ class MihomoClient:
         response.raise_for_status()
         return response.content, response.headers.get("content-type", "application/x-ndjson; charset=utf-8")
 
+    async def route_trace(self, payload: dict) -> dict:
+        if not self.smart_client:
+            raise RuntimeError("smart sidecar client is not configured")
+        response = await self.smart_client.post("/trace", json=payload)
+        if response.status_code == 400:
+            try:
+                detail = str((response.json() or {}).get("error") or "").strip()
+            except ValueError:
+                detail = ""
+            raise ValueError(detail or "分流诊断参数无效")
+        response.raise_for_status()
+        return response.json()
+
     async def refresh_rule_provider(self, provider: str) -> None:
         if not self.client:
             raise RuntimeError("mihomo client is not started")

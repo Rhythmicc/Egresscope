@@ -107,15 +107,16 @@ fun NodesScreen(
         }
 
         val groups = remember(state.proxies) {
+            val hiddenInternal = setOf("GLOBAL", "🌐 Tailscale", "Tailscale", "🛑 全球拦截", "🍃 应用净化")
             val preferred = listOf(
-                "🚀 节点选择", "🔧 手动切换", "🌐 Tailscale",
+                "🚀 节点选择", "🔧 手动切换",
                 "🇺🇸 美国", "🇯🇵 日本", "🇭🇰 香港", "🇸🇬 新加坡",
                 "💬 Ai平台", "🐙 GitHub", "🔍 谷歌服务", "🎵 TikTok",
                 "📹 油管视频", "🎥 奈飞视频", "🎬 Disney+", "🎞️ HBO",
                 "🎓 学术资源", "🪙 加密货币", "📲 电报信息"
             )
             state.proxies.values
-                .filter { it.all.isNotEmpty() && it.name != "GLOBAL" }
+                .filter { it.all.isNotEmpty() && it.name !in hiddenInternal }
                 .sortedWith(
                     compareBy<com.egresscope.android.data.ProxyNode> {
                         val idx = preferred.indexOf(it.name)

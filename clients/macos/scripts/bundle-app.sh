@@ -164,8 +164,35 @@ find "${APP_BUNDLE}" -exec xattr -c {} + 2>/dev/null || true
 echo "Ad-hoc signing nested binaries and bundle..."
 codesign --force --sign - "${APP_BUNDLE}/Contents/MacOS/egresscoped"
 codesign --force --sign - "${APP_BUNDLE}/Contents/MacOS/EgresscopeApp"
-codesign --force --deep --sign - "${APP_BUNDLE}"
+
+echo "Signing egresscoped for passwordless Service Mode self-upgrade..."
+DAEMON_SIG_PATH="${APP_BUNDLE}/Contents/Resources/egresscoped.sig"
+DAEMON_PUB_PATH="${APP_BUNDLE}/Contents/Resources/egresscoped.pub"
+(
+  cd "${ROOT_DIR}/daemon"
+  go run ./cmd/egresscope-sign \
+    -bin "${APP_BUNDLE}/Contents/MacOS/egresscoped" \
+    -build "${APP_BUILD}" \
+    -sig-out "${DAEMON_SIG_PATH}" \
+    -pub-out "${DAEMON_PUB_PATH}"
+  go run ./cmd/egresscope-sign \
+    -verify \
+    -bin "${APP_BUNDLE}/Contents/MacOS/egresscoped" \
+    -sig "${DAEMON_SIG_PATH}" \
+    -pub "${DAEMON_PUB_PATH}"
+)
+
+# Sign the outer bundle WITHOUT --deep so Contents/MacOS/egresscoped bytes stay identical to egresscoped.sig.
+codesign --force --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
+(
+  cd "${ROOT_DIR}/daemon"
+  go run ./cmd/egresscope-sign \
+    -verify \
+    -bin "${APP_BUNDLE}/Contents/MacOS/egresscoped" \
+    -sig "${DAEMON_SIG_PATH}" \
+    -pub "${DAEMON_PUB_PATH}"
+)
 
 echo "Verifying binary architectures (expected: ${TARGET_ARCH})..."
 for bin in \

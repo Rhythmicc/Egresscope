@@ -338,9 +338,41 @@ data class SmartGroupSnapshot(
 @Serializable
 data class SmartStatus(
     val algorithm: String = "contextual-bandit-v1",
+    val networkKey: String = "",
     val totalDecisions: Long = 0,
     val totalFailovers: Long = 0,
     val trackedSites: Int = 0,
     val telemetryCount: Int = 0,
     val groups: List<SmartGroupSnapshot> = emptyList(),
+)
+
+@Serializable
+data class RouteTraceStep(
+    val stage: String = "",
+    val detail: String = "",
+    val result: String = "",
+)
+
+@Serializable
+data class RouteTraceResult(
+    val target: String = "",
+    val host: String = "",
+    val resolvedIp: String = "",
+    val dnsMode: String = "",
+    val network: String = "tcp",
+    val port: Int = 443,
+    val sourceIp: String = "",
+    val process: String = "",
+    val tunnelMode: String = "",
+    val matchedRule: String = "",
+    val ruleType: String = "",
+    val rulePayload: String = "",
+    val ruleIndex: Int = 0,
+    val rulesChecked: Int = 0,
+    val policy: String = "",
+    val chains: List<String> = emptyList(),
+    val finalOutbound: String = "",
+    val outboundType: String = "",
+    val supportUdp: Boolean = false,
+    val steps: List<RouteTraceStep> = emptyList(),
 )

@@ -96,6 +96,8 @@ struct RulesView: View {
     @EnvironmentObject private var appState: AppState
     @State private var subtab: RulesSubtab = .custom
     @State private var searchText: String = ""
+    @State private var traceTarget: String = ""
+    @State private var traceUDP: Bool = false
     @State private var customDraft: CustomRuleDraft?
     @State private var setDraft: RuleSetDraft?
     @State private var pendingDeleteCustom: CustomRuleItem?
@@ -133,6 +135,11 @@ struct RulesView: View {
                 .padding(.top, 4)
                 .frame(maxWidth: .infinity)
 
+            routeTraceBar
+                .frame(maxWidth: EgressTheme.contentWidth)
+                .padding(.horizontal, EgressTheme.inset)
+                .frame(maxWidth: .infinity)
+
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(spacing: 14) {
                     if subtab == .custom {
@@ -150,6 +157,9 @@ struct RulesView: View {
             .egressScrollEdgeEffect()
         }
         .onAppear {
+            if traceTarget.isEmpty, let prev = appState.routeTraceResult?.target {
+                traceTarget = prev
+            }
             if appState.connected {
                 Task { await appState.refreshRules() }
             }
@@ -267,6 +277,91 @@ struct RulesView: View {
                 }
             }
             .fixedSize()
+        }
+    }
+
+    private var routeTraceBar: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(EgressTheme.accent)
+                TextField("输入域名、URL 或 IP 测试分流走向", text: $traceTarget)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .onSubmit {
+                        Task { await appState.traceRoute(target: traceTarget, network: traceUDP ? "udp" : "tcp") }
+                    }
+                Button {
+                    traceUDP.toggle()
+                } label: {
+                    Text(traceUDP ? "UDP" : "TCP")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(traceUDP ? EgressTheme.accentText : EgressTheme.secondaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(traceUDP ? EgressTheme.accentSoft : EgressTheme.bentoInsetSurface, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    Task { await appState.traceRoute(target: traceTarget, network: traceUDP ? "udp" : "tcp") }
+                } label: {
+                    if appState.tracingRoute {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("诊断")
+                    }
+                }
+                .secondaryGlassButton()
+                .controlSize(.small)
+                .disabled(!appState.connected || traceTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.tracingRoute)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .bentoCard(cornerRadius: 11)
+
+            if let trace = appState.routeTraceResult {
+                HStack(spacing: 7) {
+                    Text(trace.dnsMode)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(EgressTheme.accentText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(EgressTheme.accentSoft, in: Capsule())
+                    Text(trace.matchedRule)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(EgressTheme.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("·")
+                        .foregroundStyle(EgressTheme.tertiaryText)
+                    Text(trace.chains.joined(separator: " › "))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(EgressTheme.teal)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                    if trace.supportUdp {
+                        Text("UDP")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(EgressTheme.bentoInsetSurface, in: Capsule())
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        appState.clearRouteTrace()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(EgressTheme.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
         }
     }
 

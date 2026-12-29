@@ -140,6 +140,31 @@ func (f *fakeCore) SmartTelemetry() []smart.TelemetryRecord {
 	}
 	return f.smartRecords
 }
+func (f *fakeCore) ListGatewayDevices(_ context.Context) core.GatewayDevicesSnapshot {
+	return core.GatewayDevicesSnapshot{
+		AvailablePolicies: []string{"DIRECT", "🚀 节点选择", "🇺🇸 美国", "🇯🇵 日本", "REJECT"},
+		Devices:           []core.GatewayDeviceRuntime{},
+		AppMode:           "rule",
+	}
+}
+func (f *fakeCore) DisconnectGatewayDevice(_ context.Context, _ string) (int, error) {
+	return 2, nil
+}
+func (f *fakeCore) TraceRoute(_ context.Context, req core.TraceRequest) (core.TraceResult, error) {
+	return core.TraceResult{
+		Target:        req.Target,
+		Host:          req.Target,
+		DNSMode:       "fake-ip",
+		MatchedRule:   "MATCH,🚀 节点选择",
+		Policy:        "🚀 节点选择",
+		Chains:        []string{"🚀 节点选择", "US-01"},
+		FinalOutbound: "US-01",
+		Steps:         []core.TraceStep{},
+	}, nil
+}
+func (f *fakeCore) OnNetworkChanged(_ context.Context, _ string) error { return nil }
+func (f *fakeCore) SetSuspended(_ bool)                                {}
+func (f *fakeCore) TrimMemory()                                        {}
 func (f *fakeCore) GeoIPStatus() core.GeoIPStatus {
 	if f.geoip.FileName == "" {
 		return core.GeoIPStatus{
@@ -1698,5 +1723,141 @@ func TestCanEnableTUNIncludesIOSModes(t *testing.T) {
 	unprivDesktop := &handler{deps: Dependencies{Mode: "user", Privileged: false}}
 	if unprivDesktop.canEnableTUN() {
 		t.Fatal("expected canEnableTUN=false for unprivileged desktop user mode")
+	}
+}
+
+func TestGatewayModePrivilegeAndCoupling(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fc := &fakeCore{}
+	fsp := &fakeSysproxy{}
+
+	// 1. Unprivileged daemon must reject gatewayMode=true with 409 service_required.
+	unprivSrv := NewHTTPServer("127.0.0.1:0", Dependencies{
+		Store:      store,
+		Core:       fc,
+		Sysproxy:   fsp,
+		Fetcher:    profile.NewFetcher(5 * time.Second),
+		Mode:       "user",
+		Privileged: false,
+		IPCToken:   "gui-tok",
+		AgentToken: "agent-tok",
+	})
+	body := strings.NewReader(`{"gatewayMode":true}`)
+	req := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:19098/api/v1/settings", body)
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec := httptest.NewRecorder()
+	unprivSrv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for unprivileged gatewayMode, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Privileged daemon auto-enables TUN & Proxy when gatewayMode=true, and clears gatewayMode when TUN is disabled.
+	privSrv := NewHTTPServer("127.0.0.1:0", Dependencies{
+		Store:      store,
+		Core:       fc,
+		Sysproxy:   fsp,
+		Fetcher:    profile.NewFetcher(5 * time.Second),
+		Mode:       "service",
+		Privileged: true,
+		IPCToken:   "gui-tok",
+		AgentToken: "agent-tok",
+	})
+	req = httptest.NewRequest(http.MethodPut, "http://127.0.0.1:19098/api/v1/settings", strings.NewReader(`{"gatewayMode":true}`))
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec = httptest.NewRecorder()
+	privSrv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling gatewayMode in service mode, got %d: %s", rec.Code, rec.Body.String())
+	}
+	st := store.GetState()
+	if !st.Settings.GatewayMode || !st.Settings.TUNEnabled || !st.Settings.ProxyEnabled {
+		t.Fatalf("expected gatewayMode/tunEnabled/proxyEnabled all true, got %+v", st.Settings)
+	}
+
+	// Agent without allowHighRisk cannot toggle gatewayMode.
+	req = httptest.NewRequest(http.MethodPut, "http://127.0.0.1:19098/api/v1/settings", strings.NewReader(`{"gatewayMode":false,"tunEnabled":true,"proxyEnabled":true}`))
+	req.Header.Set("Authorization", "Bearer agent-tok")
+	rec = httptest.NewRecorder()
+	privSrv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for agent toggling gatewayMode without allowHighRisk, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// GUI disabling TUN automatically clears gatewayMode.
+	req = httptest.NewRequest(http.MethodPut, "http://127.0.0.1:19098/api/v1/settings", strings.NewReader(`{"tunEnabled":false,"gatewayMode":true,"proxyEnabled":true}`))
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec = httptest.NewRecorder()
+	privSrv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 disabling TUN, got %d: %s", rec.Code, rec.Body.String())
+	}
+	st = store.GetState()
+	if st.Settings.TUNEnabled || st.Settings.GatewayMode {
+		t.Fatalf("expected tunEnabled=false and gatewayMode=false, got %+v", st.Settings)
+	}
+}
+
+func TestGatewayDevicesAPILifecycle(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_, _ = store.Update(func(st *config.AppState) error {
+		st.Settings.ProxyEnabled = true
+		st.Settings.TUNEnabled = true
+		st.Settings.GatewayMode = true
+		return nil
+	})
+	fc := &fakeCore{running: true, proxyRunning: true}
+	srv := NewHTTPServer("127.0.0.1:0", Dependencies{
+		Store:      store,
+		Core:       fc,
+		Sysproxy:   &fakeSysproxy{},
+		Fetcher:    profile.NewFetcher(5 * time.Second),
+		Mode:       "service",
+		Privileged: true,
+		IPCToken:   "gui-tok",
+		AgentToken: "agent-tok",
+	})
+
+	// 1. Add device via POST /api/v1/gateway/devices
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19098/api/v1/gateway/devices", strings.NewReader(`{"ip":"192.168.31.120","mac":"a4:5e:60:1:2:3","name":"客厅 Apple TV","icon":"tv","policy":"🇯🇵 日本"}`))
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST device, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if fc.reloadCalls != 1 {
+		t.Fatalf("expected ReloadRenderedConfig called on policy add, got %d", fc.reloadCalls)
+	}
+	if len(store.GetState().Devices) != 1 || store.GetState().Devices[0].ID != "mac:a4:5e:60:01:02:03" {
+		t.Fatalf("unexpected persisted devices: %+v", store.GetState().Devices)
+	}
+
+	// 2. Disconnect device connections
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19098/api/v1/gateway/devices/192.168.31.120/disconnect", nil)
+	req.Header.Set("Authorization", "Bearer agent-tok")
+	rec = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on disconnect, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Delete device & verify hot-reload triggered
+	req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:19098/api/v1/gateway/devices/192.168.31.120", nil)
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on DELETE device, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(store.GetState().Devices) != 0 || fc.reloadCalls != 2 {
+		t.Fatalf("expected devices cleared and reloadCalls=2, got len=%d reloads=%d", len(store.GetState().Devices), fc.reloadCalls)
 	}
 }

@@ -65,6 +65,10 @@ final class AppState: ObservableObject {
     @Published var logs: [LogEntry] = []
     @Published var rulesWorkspace: RulesWorkspace = .empty
     @Published var smartStatus: SmartStatus = .empty
+    @Published var gatewayDevices: GatewayDevicesSnapshot = .empty
+    @Published var routeTraceResult: RouteTraceResult?
+    @Published var tracingRoute: Bool = false
+    @Published var connectionFilterSeed: String = ""
 
     @Published var busyMessage: String?
     @Published var errorBanner: String?
@@ -565,6 +569,11 @@ final class AppState: ObservableObject {
             if selectedTab == .rules && tick % 4 == 0 {
                 await refreshRules()
             }
+            if selectedTab == .gateway && tick % 2 == 0 {
+                await refreshGatewayDevices()
+            } else if nextStatus.gatewayActive && tick % 6 == 0 {
+                await refreshGatewayDevices()
+            }
         } catch {
             connected = false
             client.reset()
@@ -581,6 +590,7 @@ final class AppState: ObservableObject {
             }
             await refreshProfiles()
             await refreshRules()
+            await refreshGatewayDevices()
             if nextStatus.proxyRunning {
                 await refreshProxies()
                 await refreshSmartStatus()
@@ -684,6 +694,110 @@ final class AppState: ObservableObject {
             if userInitiated {
                 errorBanner = "刷新日志失败：\(error.localizedDescription)"
             }
+        }
+    }
+
+    func refreshGatewayDevices(userInitiated: Bool = false) async {
+        guard connected else { return }
+        do {
+            let next = try await client.getGatewayDevices(forceRefresh: userInitiated)
+            if self.gatewayDevices != next {
+                self.gatewayDevices = next
+            }
+            if userInitiated {
+                errorBanner = nil
+                showToast("局域网设备已刷新（\(next.onlineCount) 台在线）")
+            }
+        } catch {
+            if userInitiated {
+                errorBanner = "刷新局域网设备失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func saveGatewayDevice(
+        existingId: String? = nil,
+        ip: String,
+        mac: String = "",
+        name: String,
+        icon: String,
+        policy: String,
+        note: String
+    ) async throws {
+        let payload = GatewayDeviceUpsertRequest(
+            id: existingId,
+            mac: mac.isEmpty ? nil : mac,
+            ip: ip,
+            name: name,
+            icon: icon,
+            policy: policy,
+            note: note,
+            closeConnections: true
+        )
+        let next: GatewayDevicesSnapshot
+        if let existingId, !existingId.isEmpty {
+            next = try await client.updateGatewayDevice(id: existingId, payload: payload)
+        } else {
+            next = try await client.upsertGatewayDevice(payload)
+        }
+        self.gatewayDevices = next
+        errorBanner = nil
+        showToast("已保存设备配置：\(name.isEmpty ? ip : name)")
+    }
+
+    func setGatewayDevicePolicy(device: GatewayDevice, policy: String) async {
+        guard connected else { return }
+        do {
+            let payload = GatewayDeviceUpsertRequest(
+                id: device.id,
+                mac: device.mac.isEmpty ? nil : device.mac,
+                ip: device.ip,
+                name: device.alias,
+                icon: device.icon,
+                policy: policy,
+                note: device.note,
+                closeConnections: true
+            )
+            let next = try await client.updateGatewayDevice(id: device.id, payload: payload)
+            self.gatewayDevices = next
+            errorBanner = nil
+            let label = policy.isEmpty ? "跟随规则" : policy
+            showToast("已将「\(device.name)」切换为 \(label)")
+        } catch {
+            errorBanner = "更新设备策略失败：\(error.localizedDescription)"
+        }
+    }
+
+    func deleteGatewayDevice(_ device: GatewayDevice) async {
+        guard connected else { return }
+        do {
+            let next = try await client.deleteGatewayDevice(id: device.id)
+            self.gatewayDevices = next
+            errorBanner = nil
+            showToast("已移除设备记录：\(device.name)")
+        } catch {
+            errorBanner = "移除设备失败：\(error.localizedDescription)"
+        }
+    }
+
+    func disconnectGatewayDevice(_ device: GatewayDevice) async {
+        guard connected else { return }
+        do {
+            let closed = try await client.disconnectGatewayDevice(id: device.id)
+            await refreshGatewayDevices()
+            await refreshConnections()
+            errorBanner = nil
+            showToast("已断开「\(device.name)」的 \(closed) 条活跃连接")
+        } catch {
+            errorBanner = "断开设备连接失败：\(error.localizedDescription)"
+        }
+    }
+
+    func inspectConnectionsForDevice(_ device: GatewayDevice) {
+        connectionFilterSeed = device.ip
+        selectedTab = .connections
+        if connected {
+            Task { await refreshConnections() }
         }
     }
 
@@ -818,20 +932,46 @@ final class AppState: ObservableObject {
         next.tunEnabled = enabled
         if enabled {
             next.proxyEnabled = true
+        } else {
+            next.gatewayMode = false
         }
         await applySettings(next)
+    }
+
+    func setGatewayMode(_ enabled: Bool) async {
+        if enabled && !status.privileged {
+            showServiceInstallPrompt = true
+            return
+        }
+        var next = status.settings
+        next.gatewayMode = enabled
+        if enabled {
+            next.tunEnabled = true
+            next.proxyEnabled = true
+        }
+        await applySettings(
+            next,
+            toastMessage: enabled ? "已开启局域网网关模式（端口 53 DNS 与 L3 路由转发就绪）" : "已关闭局域网网关模式"
+        )
+        await refreshGatewayDevices()
     }
 
     func setMode(_ mode: String) async {
         var next = status.settings
         next.mode = mode
         await applySettings(next)
+        if selectedTab == .gateway || status.gatewayActive {
+            await refreshGatewayDevices()
+        }
     }
 
     func setAllowLan(_ enabled: Bool) async {
         var next = status.settings
         next.allowLan = enabled
         await applySettings(next)
+        if selectedTab == .gateway {
+            await refreshGatewayDevices()
+        }
     }
 
     func setAgentEnabled(_ enabled: Bool) async {
@@ -1434,6 +1574,23 @@ final class AppState: ObservableObject {
         }
     }
 
+    func traceRoute(target: String, network: String = "tcp") async {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard connected, !trimmed.isEmpty, !tracingRoute else { return }
+        tracingRoute = true
+        defer { tracingRoute = false }
+        do {
+            routeTraceResult = try await client.traceRoute(target: trimmed, network: network)
+            errorBanner = nil
+        } catch {
+            errorBanner = "分流诊断失败：\(error.localizedDescription)"
+        }
+    }
+
+    func clearRouteTrace() {
+        routeTraceResult = nil
+    }
+
     func refreshRuleSets(id: String? = nil) async {
         guard connected, !refreshingRuleSets else { return }
         refreshingRuleSets = true
@@ -1470,33 +1627,57 @@ final class AppState: ObservableObject {
 
         let wasServiceMode = status.mode == "service"
         let previousDaemonPid = status.daemonPid
+        let pubKeyPath = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.pub").path
+        let sigURL = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.sig")
 
         busyMessage = wasServiceMode
-            ? "正在等待管理员授权升级 Service Mode..."
+            ? "正在升级 Service Mode..."
             : "正在等待管理员授权安装 Service Mode..."
         defer { busyMessage = nil }
 
         do {
-            let scripts = try await client.getServiceScripts(
-                appDaemonBin: daemonBin.path,
-                appCoreDir: coreDir.path,
-                dataDir: dataDir,
-                ownerUID: Int(getuid()),
-                ownerGID: Int(getgid()),
-                ipcPort: ipcPort
-            )
-
-            if !wasServiceMode {
-                // Shut down user-mode daemon cleanly before LaunchDaemon binds the IPC port.
-                try? await client.shutdownDaemon()
-                spawnedDaemon?.terminate()
-                spawnedDaemon = nil
-                connected = false
-                client.reset()
-                try? await Task.sleep(for: .milliseconds(250))
+            var didSelfUpgrade = false
+            if wasServiceMode, let sigURL, FileManager.default.isReadableFile(atPath: sigURL.path) {
+                busyMessage = "正在免密校验并升级后台服务..."
+                do {
+                    _ = try await client.selfUpgradeService(
+                        appDaemonBin: daemonBin.path,
+                        appSigPath: sigURL.path,
+                        appCoreDir: coreDir.path
+                    )
+                    didSelfUpgrade = true
+                } catch {
+                    // Fall back to one-time admin authorization (e.g. first enrollment of trusted_keys.pub).
+                    didSelfUpgrade = false
+                }
             }
 
-            try runAdminShellScript(scripts.installScript)
+            if !didSelfUpgrade {
+                let scripts = try await client.getServiceScripts(
+                    appDaemonBin: daemonBin.path,
+                    appCoreDir: coreDir.path,
+                    appPubKeyPath: (pubKeyPath.map { FileManager.default.isReadableFile(atPath: $0) } == true) ? pubKeyPath : nil,
+                    dataDir: dataDir,
+                    ownerUID: Int(getuid()),
+                    ownerGID: Int(getgid()),
+                    ipcPort: ipcPort
+                )
+
+                if !wasServiceMode {
+                    // Shut down user-mode daemon cleanly before LaunchDaemon binds the IPC port.
+                    try? await client.shutdownDaemon()
+                    spawnedDaemon?.terminate()
+                    spawnedDaemon = nil
+                    connected = false
+                    client.reset()
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+
+                busyMessage = wasServiceMode
+                    ? "正在等待管理员授权升级 Service Mode..."
+                    : "正在等待管理员授权安装 Service Mode..."
+                try runAdminShellScript(scripts.installScript)
+            }
 
             connected = false
             client.reset()

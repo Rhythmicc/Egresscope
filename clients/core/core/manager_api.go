@@ -1,6 +1,11 @@
 package core
 
-import "context"
+import (
+	"context"
+	"time"
+
+	"github.com/Rhythmicc/Egresscope/clients/core/config"
+)
 
 // LatestTraffic returns the latest sampled upload/download rates.
 func (m *Manager) LatestTraffic() TrafficSample {
@@ -28,12 +33,35 @@ func (m *Manager) SelectProxy(ctx context.Context, group, target string) error {
 
 // TestProxyDelay measures node latency via Mihomo's controller API.
 func (m *Manager) TestProxyDelay(ctx context.Context, name, testURL string, timeoutMs int) (int, error) {
-	return m.client.TestProxyDelay(ctx, name, testURL, timeoutMs)
+	delay, err := m.client.TestProxyDelay(ctx, name, testURL, timeoutMs)
+	m.syncEmbeddedSmartHealth()
+	return delay, err
 }
 
 // TestGroupDelay measures latency for all nodes in a group.
 func (m *Manager) TestGroupDelay(ctx context.Context, group, testURL string, timeoutMs int) (map[string]int, error) {
-	return m.client.TestGroupDelay(ctx, group, testURL, timeoutMs)
+	if group == config.MainPolicy {
+		m.mu.Lock()
+		emb := m.embedded
+		m.mu.Unlock()
+		if warmer, ok := emb.(interface{ WarmupSmartGroups(context.Context, bool) }); ok {
+			wCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+			warmer.WarmupSmartGroups(wCtx, true)
+			cancel()
+		}
+	}
+	delays, err := m.client.TestGroupDelay(ctx, group, testURL, timeoutMs)
+	m.syncEmbeddedSmartHealth()
+	return delays, err
+}
+
+func (m *Manager) syncEmbeddedSmartHealth() {
+	m.mu.Lock()
+	emb := m.embedded
+	m.mu.Unlock()
+	if syncer, ok := emb.(interface{ SyncSmartHealth() }); ok {
+		syncer.SyncSmartHealth()
+	}
 }
 
 // GetConnections returns active connections and traffic totals.

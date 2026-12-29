@@ -273,10 +273,65 @@ final class EgresscopeAppTests: XCTestCase {
         XCTAssertTrue(decoded.agent.enabled)
         XCTAssertFalse(decoded.agent.allowHighRisk)
         XCTAssertTrue(decoded.agent.autoRollback)
+        XCTAssertFalse(decoded.gatewayMode)
+
+        let gwSettingsJSON = #"{"mode":"rule","mixedPort":7890,"tunEnabled":true,"gatewayMode":true}"#.data(using: .utf8)!
+        let decodedGW = try JSONDecoder().decode(Settings.self, from: gwSettingsJSON)
+        XCTAssertTrue(decodedGW.gatewayMode)
+        XCTAssertTrue(decodedGW.tunEnabled)
 
         let mcpJSON = AppState.buildLocalMCPConfigJSON(daemonPath: "/Applications/Egresscope.app/Contents/MacOS/egresscoped")
         XCTAssertTrue(mcpJSON.contains("\"egresscope\""))
         XCTAssertTrue(mcpJSON.contains("/Applications/Egresscope.app/Contents/MacOS/egresscoped"))
         XCTAssertTrue(mcpJSON.contains("\"mcp\""))
+    }
+
+    func testGatewayDevicesSnapshotDecodingAndSidebarTab() throws {
+        XCTAssertTrue(SidebarTab.allCases.contains(.gateway))
+        XCTAssertEqual(SidebarTab.gateway.title, "网关")
+        XCTAssertEqual(SidebarTab.gateway.systemImage, "wifi.router")
+
+        let payload = #"""
+        {
+          "gatewayMode": true,
+          "gatewayActive": true,
+          "allowLan": true,
+          "lanIp": "192.168.31.236",
+          "mixedPort": 7890,
+          "appMode": "rule",
+          "availablePolicies": ["DIRECT", "🚀 节点选择", "🇯🇵 日本", "REJECT"],
+          "onlineCount": 1,
+          "totalCount": 1,
+          "devices": [
+            {
+              "id": "mac:a4:5e:60:01:02:03",
+              "mac": "a4:5e:60:01:02:03",
+              "ip": "192.168.31.120",
+              "name": "客厅 Apple TV",
+              "alias": "客厅 Apple TV",
+              "vendor": "Apple",
+              "icon": "tv",
+              "policy": "🇯🇵 日本",
+              "effectivePolicy": "🇯🇵 日本",
+              "saved": true,
+              "online": true,
+              "activeConnections": 3,
+              "uploadBytes": 1024,
+              "downloadBytes": 4096,
+              "uploadRate": 128,
+              "downloadRate": 512,
+              "topHosts": ["youtube.com"],
+              "activeChains": ["🇯🇵 Tokyo 01"]
+            }
+          ]
+        }
+        """#.data(using: .utf8)!
+
+        let snap = try JSONDecoder().decode(GatewayDevicesSnapshot.self, from: payload)
+        XCTAssertTrue(snap.gatewayActive)
+        XCTAssertEqual(snap.lanIp, "192.168.31.236")
+        XCTAssertEqual(snap.devices.count, 1)
+        XCTAssertEqual(snap.devices[0].sfSymbol, "appletv")
+        XCTAssertEqual(snap.devices[0].effectivePolicy, "🇯🇵 日本")
     }
 }

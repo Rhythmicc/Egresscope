@@ -71,6 +71,7 @@ type Settings struct {
 	SystemProxy       bool              `json:"systemProxy"`
 	TUNEnabled        bool              `json:"tunEnabled"`
 	TUNStack          string            `json:"tunStack"`
+	GatewayMode       bool              `json:"gatewayMode"`
 	LogLevel          string            `json:"logLevel"`
 	ControllerAddr    string            `json:"controllerAddr"`
 	GeoAutoUpdate     bool              `json:"geoAutoUpdate"`
@@ -81,12 +82,13 @@ type Settings struct {
 
 // AppState is persisted to state.json under the daemon data directory.
 type AppState struct {
-	ActiveProfileID  string      `json:"activeProfileId"`
-	ActiveProfileIDs []string    `json:"activeProfileIds,omitempty"`
-	Profiles         []Profile   `json:"profiles"`
-	Settings         Settings    `json:"settings"`
-	Rules            RulesConfig `json:"rules"`
-	ControllerSecret string      `json:"controllerSecret"`
+	ActiveProfileID  string          `json:"activeProfileId"`
+	ActiveProfileIDs []string        `json:"activeProfileIds,omitempty"`
+	Profiles         []Profile       `json:"profiles"`
+	Settings         Settings        `json:"settings"`
+	Rules            RulesConfig     `json:"rules"`
+	Devices          []GatewayDevice `json:"devices,omitempty"`
+	ControllerSecret string          `json:"controllerSecret"`
 }
 
 // EffectiveActiveProfileIDs returns deduplicated active profile IDs in order,
@@ -278,6 +280,7 @@ func DefaultState() AppState {
 		Profiles:         []Profile{},
 		Settings:         DefaultSettings(),
 		Rules:            DefaultRulesConfig(),
+		Devices:          []GatewayDevice{},
 		ControllerSecret: GenerateRandomHex(16),
 	}
 }
@@ -528,6 +531,12 @@ func cloneState(st AppState) AppState {
 		copy(out.Settings.Tailscale.ExtraRoutes, st.Settings.Tailscale.ExtraRoutes)
 	}
 	out.Rules = CloneRulesConfig(st.Rules)
+	if len(st.Devices) > 0 {
+		out.Devices = make([]GatewayDevice, len(st.Devices))
+		copy(out.Devices, st.Devices)
+	} else {
+		out.Devices = []GatewayDevice{}
+	}
 	return out
 }
 
@@ -549,6 +558,10 @@ func normalizeStateDefaults(st *AppState) bool {
 	defs := DefaultSettings()
 	if st.Profiles == nil {
 		st.Profiles = []Profile{}
+		changed = true
+	}
+	if st.Devices == nil {
+		st.Devices = []GatewayDevice{}
 		changed = true
 	}
 	for i := range st.Profiles {
