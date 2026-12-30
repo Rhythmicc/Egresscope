@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Device Tree Overlay for Egresscope-RK3566-Gateway-V1 Carrier Board
+ * Target SoM: LCSC Taishan-Pi 1F RK3566 (260-Pin DDR4 SO-DIMM, 2GB + 16GB eMMC)
+ *
+ * Pin mapping matches Schematic-Egresscope-V1 / PCB-Egresscope-V1 verbatim:
+ *   - ST7789V SPI IPS Display (J601 8P HDR & J602 12P 0.5mm FPC):
+ *       SPI3_CLK_M1  -> GPIO4_C2 (SPI3 M1 SCK)
+ *       SPI3_MOSI_M1 -> GPIO4_C3 (SPI3 M1 MOSI)
+ *       CS           -> GPIO3_B5 (active low)
+ *       DC           -> GPIO3_B6 (active high)
+ *       RESET        -> GPIO3_C1 (active low)
+ *       BACKLIGHT    -> PWM0_M0  (20 kHz PWM -> R604 -> J601.8 BLK / Q601 AO3400A -> J602.3 LEDK)
+ *   - Status RGB LED (LED7, common-anode VDD_3V3):
+ *       RED          -> GPIO1_B0 (active low)
+ *       GREEN        -> GPIO1_B1 (active low)
+ *       BLUE         -> GPIO1_B2 (active low)
+ *   - User Tactile Key (SW4):
+ *       USER / PAGE  -> GPIO3_C7 (active low -> Linux KEY_PROG1)
+ *   - Gigabit Ethernet (GMAC1, 1.8V RGMII):
+ *       RTL8211F-CG  -> official Taishan-Pi 1F GMAC1 pinout preserved intact
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/pwm/pwm.h>
+
+/ {
+	compatible = "rockchip,rk3566";
+
+	fragment@0 {
+		target = <&pwm0>;
+		__overlay__ {
+			status = "okay";
+			pinctrl-names = "default";
+			pinctrl-0 = <&pwm0m0_pins>;
+		};
+	};
+
+	fragment@1 {
+		target-path = "/";
+		__overlay__ {
+			lcd_backlight: egresscope-backlight {
+				compatible = "pwm-backlight";
+				pwms = <&pwm0 0 50000 0>; /* 20 kHz PWM0_M0 */
+				brightness-levels = <0 16 32 64 96 128 160 192 224 255>;
+				default-brightness-level = <8>;
+				status = "okay";
+			};
+
+			egresscope_leds: egresscope-leds {
+				compatible = "gpio-leds";
+				pinctrl-names = "default";
+
+				led-red {
+					label = "egresscope:red:fault";
+					gpios = <&gpio1 RK_PB0 GPIO_ACTIVE_LOW>;
+					default-state = "off";
+				};
+
+				led-green {
+					label = "egresscope:green:online";
+					gpios = <&gpio1 RK_PB1 GPIO_ACTIVE_LOW>;
+					linux,default-trigger = "heartbeat";
+				};
+
+				led-blue {
+					label = "egresscope:blue:mesh";
+					gpios = <&gpio1 RK_PB2 GPIO_ACTIVE_LOW>;
+					default-state = "off";
+				};
+			};
+
+			egresscope_keys: egresscope-keys {
+				compatible = "gpio-keys";
+				autorepeat;
+
+				key-user {
+					label = "egresscope-hud-page";
+					linux,code = <KEY_PROG1>;
+					gpios = <&gpio3 RK_PC7 GPIO_ACTIVE_LOW>;
+					debounce-interval = <25>;
+				};
+			};
+		};
+	};
+
+	fragment@2 {
+		target = <&spi3>;
+		__overlay__ {
+			status = "okay";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&spi3m1_pins>;
+			cs-gpios = <&gpio3 RK_PB5 GPIO_ACTIVE_LOW>;
+
+			/*
+			 * Primary: kernel DRM/fbdev ST7789V panel (/dev/fb0) for zero-overhead HUD.
+			 * Compatible with 1.54" 240x240 and 1.9" 170x320 ST7789V SPI modules on J601/J602.
+			 */
+			st7789v@0 {
+				compatible = "sitronix,st7789v";
+				reg = <0>;
+				spi-max-frequency = <40000000>;
+				dc-gpios = <&gpio3 RK_PB6 GPIO_ACTIVE_HIGH>;
+				reset-gpios = <&gpio3 RK_PC1 GPIO_ACTIVE_LOW>;
+				backlight = <&lcd_backlight>;
+				width = <240>;
+				height = <240>;
+				buswidth = <8>;
+				rotate = <0>;
+				fps = <20>;
+				bgr;
+				status = "okay";
+			};
+		};
+	};
+
+	fragment@3 {
+		target = <&gmac1>;
+		__overlay__ {
+			status = "okay";
+			phy-mode = "rgmii";
+			clock_in_out = "output";
+			snps,reset-gpio = <&gpio3 RK_PB0 GPIO_ACTIVE_LOW>;
+			snps,reset-active-low;
+			snps,reset-delays-us = <0 20000 100000>;
+		};
+	};
+};

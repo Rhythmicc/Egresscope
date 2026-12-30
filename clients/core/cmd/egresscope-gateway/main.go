@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Rhythmicc/Egresscope/clients/core/gatewaypanel"
+	"github.com/Rhythmicc/Egresscope/clients/core/hwdisplay"
 )
 
 func runHealthcheck(listenAddr string) int {
@@ -39,6 +41,48 @@ func runHealthcheck(listenAddr string) int {
 		return 1
 	}
 	return 0
+}
+
+func detectPrimaryLANIP() string {
+	// Prefer a non-loopback IPv4 private LAN address (RFC1918) for the gateway IP display.
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "0.0.0.0"
+	}
+	var fallbackIP string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		name := strings.ToLower(iface.Name)
+		if strings.HasPrefix(name, "mihomo") || strings.HasPrefix(name, "utun") || strings.HasPrefix(name, "tailscale") || strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "veth") {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			v4 := ipNet.IP.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() {
+				continue
+			}
+			if v4.IsPrivate() {
+				return v4.String()
+			}
+			if fallbackIP == "" {
+				fallbackIP = v4.String()
+			}
+		}
+	}
+	if fallbackIP != "" {
+		return fallbackIP
+	}
+	return "0.0.0.0"
 }
 
 func main() {
@@ -79,6 +123,63 @@ func main() {
 	if err := panelServer.Start(rootCtx); err != nil {
 		_ = panelServer.Close()
 		log.Fatalf("egresscope-gateway start failed: %v", err)
+	}
+
+	if settings.LCDEnable {
+		startTime := time.Now()
+		w, h := hwdisplay.ParseSize(settings.LCDSize)
+		var rxHist []uint64
+		lcdRunner := hwdisplay.NewRunner(hwdisplay.Config{
+			Enable:     true,
+			DevicePath: settings.LCDDevice,
+			Width:      w,
+			Height:     h,
+			PWMPath:    settings.LCDPWMPath,
+			Brightness: settings.LCDBrightness,
+			KeyEvent:   settings.LCDKeyEvent,
+			Interval:   time.Second,
+		}, func(page int) hwdisplay.Snapshot {
+			gwIP := detectPrimaryLANIP()
+			_, port, err := net.SplitHostPort(settings.ListenAddr)
+			if err != nil || port == "" {
+				port = "2086"
+			}
+			var mem runtime.MemStats
+			runtime.ReadMemStats(&mem)
+			var rxBps, txBps uint64
+			var clients int
+			if panelServer.Collector != nil {
+				conns := panelServer.Collector.LatestConnections()
+				seen := map[string]struct{}{}
+				for _, c := range conns {
+					if ip := strings.TrimSpace(c.Metadata.SourceIP); ip != "" {
+						seen[ip] = struct{}{}
+					}
+				}
+				clients = len(seen)
+			}
+			rxHist = append(rxHist, rxBps)
+			if len(rxHist) > 48 {
+				rxHist = rxHist[len(rxHist)-48:]
+			}
+			return hwdisplay.Snapshot{
+				GatewayIP:     gwIP,
+				DNSAddr:       gwIP,
+				PanelURL:      fmt.Sprintf("http://%s:%s", gwIP, port),
+				Mode:          "RULE",
+				Healthy:       true,
+				EgressLabel:   "SMART AUTO",
+				RxBps:         rxBps,
+				TxBps:         txBps,
+				RxHistory:     rxHist,
+				ActiveClients: clients,
+				MemMiB:        float64(mem.Sys) / (1024 * 1024),
+				Uptime:        time.Since(startTime),
+				Version:       "v" + settings.PanelVersion,
+				Page:          page,
+			}
+		})
+		_ = lcdRunner.Start(rootCtx)
 	}
 
 	httpServer := &http.Server{

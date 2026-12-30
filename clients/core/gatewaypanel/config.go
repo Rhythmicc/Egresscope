@@ -57,6 +57,12 @@ type Settings struct {
 	SmartURL                 string
 	ManagedConfigPath        string
 	PanelVersion             string
+	LCDEnable                bool
+	LCDDevice                string
+	LCDSize                  string
+	LCDPWMPath               string
+	LCDKeyEvent              string
+	LCDBrightness            int
 }
 
 func envWithLegacy(name, legacy, fallback string) string {
@@ -161,6 +167,12 @@ func LoadSettingsFromEnv() Settings {
 		SmartURL:                 smartURL,
 		ManagedConfigPath:        managedCfg,
 		PanelVersion:             panelVersion,
+		LCDEnable:                envBool("EGRESSCOPE_LCD_ENABLE", "", false),
+		LCDDevice:                envWithLegacy("EGRESSCOPE_LCD_DEV", "", "/dev/fb0"),
+		LCDSize:                  envWithLegacy("EGRESSCOPE_LCD_SIZE", "", "240x240"),
+		LCDPWMPath:               strings.TrimSpace(envWithLegacy("EGRESSCOPE_LCD_PWM", "", "")),
+		LCDKeyEvent:              strings.TrimSpace(envWithLegacy("EGRESSCOPE_LCD_KEY", "", "")),
+		LCDBrightness:            envInt("EGRESSCOPE_LCD_BRIGHTNESS", "", 85),
 	}
 }
 

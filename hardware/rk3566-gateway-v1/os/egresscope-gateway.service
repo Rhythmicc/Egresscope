@@ -1,0 +1,27 @@
+[Unit]
+Description=Egresscope Pure-Go Transparent Gateway & Onboard ST7789V HUD
+After=network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/egresscope-gateway
+EnvironmentFile=-/etc/egresscope/gateway.env
+WorkingDirectory=/var/lib/egresscope
+Restart=always
+RestartSec=2
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+MemoryMax=256M
+Environment=GOMEMLIMIT=180MiB
+Environment=EGRESSCOPE_EMBED_MIHOMO=true
+Environment=EGRESSCOPE_DATA_DIR=/var/lib/egresscope
+Environment=MIHOMO_CONFIG_PATH=/etc/egresscope/mihomo.yaml
+Environment=EGRESSCOPE_STATIC_DIR=/usr/share/egresscope/static
+Environment=EGRESSCOPE_LCD_ENABLE=true
+Environment=EGRESSCOPE_LCD_DEV=/dev/fb0
+Environment=EGRESSCOPE_LCD_SIZE=240x240
+
+[Install]
+WantedBy=multi-user.target
