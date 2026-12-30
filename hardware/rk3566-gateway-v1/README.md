@@ -29,14 +29,25 @@ Dedicated **4-layer Gigabit transparent gateway carrier board** (`96.0 × 76.0 m
 
 ## Fabrication & SMT Ordering (JLCPCB)
 
-All production artifacts live under [`manufacturing/`](manufacturing/) and [`project/`](project/):
+All production artifacts live under [`manufacturing/`](manufacturing/), [`enclosure/`](enclosure/), and [`project/`](project/):
 
 1. Upload `manufacturing/Gerber_Egresscope-RK3566-Gateway-V1.zip` to JLCPCB:
-   - Layers: **4**, Dimensions: **96.0 × 76.0 mm**, Thickness: **1.6 mm**, Stackup: **`JLC04161H-7628`** (impedance controlled optional for RGMII/USB), Surface finish: **ENIG** (recommended for 0.5 mm SO-DIMM `CN16` & 0.4 mm WQFN `U21`).
-2. Enable SMT Assembly (Top & Bottom) and upload:
-   - `manufacturing/BOM_Egresscope-RK3566-Gateway-V1.csv` (PoE DNP parts `DB501, DB502, U502, D502, C506` are automatically excluded from SMT BOM).
-   - `manufacturing/CPL_Egresscope-RK3566-Gateway-V1.csv` (verify `CN16`, `U21`, `U501`, `D501`, `Q601` orientation in JLCPCB 3D placement preview).
-3. **Optional Later PoE Upgrade**: To populate the reserved 802.3af PoE PD section without re-spinning the PCB, replace `L6` (`G2406S`) with a 350 mA DC-bias Gigabit PoE magnetics transformer (e.g. `H5007NL` / `G24103SKG`), populate `U502` (`Ag9705`/`DP9705` 5 V 10P SIP — or external `DB501/DB502` `MB10S` bridges for DC-input modules), `C506` (`22 µF`), and `D502` (`SS54`).
+   - Layers: **4**, Dimensions: **96.01 × 76.00 mm** (single-piece outline, panel rails removed, `RJ1` mid-mount notch integrated, fits `100 × 100 mm` tier), Thickness: **1.6 mm**, Stackup: **`JLC04161H-7628`** (impedance controlled optional for RGMII/USB), Surface finish: **ENIG** (recommended for 0.5 mm SO-DIMM `CN16` & 0.4 mm WQFN `U21`).
+2. Enable Dual-Side SMT Assembly (Top & Bottom) and upload:
+   - **Slim Enclosure Prototype (recommended)**: `manufacturing/BOM_SMT_NoHeaders_Egresscope-RK3566-Gateway-V1.csv` + `manufacturing/CPL_SMT_NoHeaders_Egresscope-RK3566-Gateway-V1.csv` (excludes vertical `J601` 8P header, `H1` 3P UART header, and PoE DNP parts `DB501, DB502, U502, D502, C506`; retains `J602` 12P 0.5 mm FPC for the `1.54"` IPS display).
+   - **Full Bench-Debug Variant**: `manufacturing/BOM_Egresscope-RK3566-Gateway-V1.csv` + `manufacturing/CPL_Egresscope-RK3566-Gateway-V1.csv`.
+   - Verify `CN16`, `U21`, `U501`, `D501`, `Q601` orientation in JLCPCB 3D placement preview.
+3. **3D-Printed Top-Vented Enclosure (`102.01 × 82.50 × 23.60 mm`)**:
+   - Regenerate watertight `Bottom_Chassis.stl` & `Top_Cover.stl` (with 7-slot top heatsink chimney exhaust grille, `J602`-aligned `1.54"` IPS window, 4 right-bezel cantilevered pill buttons, and automated 161-part 0-collision SDF fitment verification):
+     ```bash
+     cd hardware/rk3566-gateway-v1
+     go run ./enclosure/gen_enclosure.go
+     ```
+   - Recommended material on JLC 3D Printing (`jlc-3dp.cn`): **PA12 Black Nylon (`HP尼龙` / `黑色尼龙`)** for thermal headroom above the heatsink and durable cantilevered button springs (or black tough resin for prototypes).
+4. **Sourcing Warning — Core Module & Display**:
+   - **Taishan-Pi 1F SoM**: Buy the pre-soldered **`2G+16G` (or `4G+32G`) finished core board** (e.g., via official Taobao store). Do **not** order LCSC `C52988836` (`LCKFB-TSPI1F-RK3566-0G-0G`), which ships without LPDDR4 RAM or eMMC flash.
+   - **1.54" IPS Display**: Order a `240×240 ST7789V 12Pin 0.5mm` plug-in bare LCD matching `J602` (`1:GND, 2:LEDA, 3:LEDK, 4:VDD, 5:GND, 6:RES, 7:DC, 8:SDA, 9:SCL, 10:IOVCC, 11:CS, 12:GND`).
+5. **Optional Later PoE Upgrade**: To populate the reserved 802.3af PoE PD section without re-spinning the PCB, replace `L6` (`G2406S`) with a 350 mA DC-bias Gigabit PoE magnetics transformer (e.g. `H5007NL` / `G24103SKG`), populate `U502` (`Ag9705`/`DP9705` 5 V 10P SIP — or external `DB501/DB502` `MB10S` bridges for DC-input modules), `C506` (`22 µF`), and `D502` (`SS54`).
 
 ## Flashing & Appliance Setup (Egresscope OS on Taishan-Pi 1F)
 

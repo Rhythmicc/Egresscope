@@ -44,3 +44,7 @@ clients/ios/Egresscope.xcodeproj/
 *.jks
 *.p12
 *.mobileprovision
+
+# Generated 3D enclosure binary meshes & local previews (rebuilt via `go run ./enclosure/gen_enclosure.go`)
+hardware/rk3566-gateway-v1/enclosure/*.stl
+hardware/rk3566-gateway-v1/enclosure/*.png
