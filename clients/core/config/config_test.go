@@ -1385,6 +1385,7 @@ func TestDefaultRuleSetsMatchesSharedCatalog(t *testing.T) {
 	}
 	for _, rel := range []string{
 		filepath.Join("..", "..", "..", "shared", "default-rule-sets.json"),
+		filepath.Join("..", "gatewaypanel", "default-rule-sets.json"),
 		filepath.Join("..", "..", "docker", "server", "default-rule-sets.json"),
 	} {
 		other, err := os.ReadFile(rel)

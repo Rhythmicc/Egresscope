@@ -31,20 +31,44 @@ const (
 )
 
 var dlvServicePolicies = []string{
+	"💬 Ai平台",
+	"🐙 GitHub",
+	"🔍 谷歌服务",
+	"🎵 TikTok",
+	"📹 油管视频",
+	"🎥 奈飞视频",
+	"🎬 Disney+",
+	"🎞️ HBO",
+	"📺 巴哈姆特",
 	"🌍 国外媒体",
 	"📲 电报信息",
-	"🍎 苹果服务",
-	"💬 Ai平台",
-	"📢 谷歌FCM",
-	"📹 油管视频",
-	"📺 哔哩哔哩",
-	"Ⓜ️ 微软云盘",
+	"🎓 学术资源",
+	"🪙 加密货币",
 	"🎮 游戏平台",
+	"📺 哔哩哔哩",
 	"🌏 国内媒体",
-	"🎥 奈飞视频",
+	"🍎 苹果服务",
 	"Ⓜ️ 微软服务",
-	"📺 巴哈姆特",
-	"Ⓜ️ 微软Bing",
+	"📢 谷歌FCM",
+}
+
+var dlvDirectFirstServicePolicies = map[string]bool{
+	"🌏 国内媒体":  true,
+	"📺 哔哩哔哩":  true,
+	"🍎 苹果服务":  true,
+	"Ⓜ️ 微软服务": true,
+	"📢 谷歌FCM": true,
+}
+
+var dlvSurgeBuiltinFastRules = []string{
+	"RULE-SET,LAN," + dlvDirectPolicy + ",no-resolve",
+	"DOMAIN-SUFFIX,lan," + dlvDirectPolicy,
+	"DOMAIN-SUFFIX,local," + dlvDirectPolicy,
+	"DOMAIN-SUFFIX,douyin.com," + dlvDirectPolicy,
+	"DOMAIN-SUFFIX,douyinvod.com," + dlvDirectPolicy,
+	"DOMAIN-SUFFIX,snssdk.com," + dlvDirectPolicy,
+	"DOMAIN-SUFFIX,toutiaopage.com," + dlvDirectPolicy,
+	"DOMAIN-SUFFIX,githubusercontent.com,🐙 GitHub",
 }
 
 var dlvSubscriptionTypes = map[string]bool{
@@ -596,6 +620,17 @@ func dlvParseSurgeProxy(name, value string) map[string]any {
 		return nil
 	}
 	proxyType := strings.ToLower(parts[0])
+	tlsImplicit := false
+	switch proxyType {
+	case "https":
+		proxyType = "http"
+		tlsImplicit = true
+	case "socks5-tls":
+		proxyType = "socks5"
+		tlsImplicit = true
+	case "tuic-v5":
+		proxyType = "tuic"
+	}
 	if proxyType == "direct" || !dlvSubscriptionTypes[proxyType] {
 		return nil
 	}
@@ -615,6 +650,9 @@ func dlvParseSurgeProxy(name, value string) map[string]any {
 		"server": parts[1],
 		"port":   port,
 	}
+	if tlsImplicit {
+		proxy["tls"] = true
+	}
 	switch proxyType {
 	case "ss":
 		cipher := params["encrypt-method"]
@@ -626,12 +664,39 @@ func dlvParseSurgeProxy(name, value string) map[string]any {
 		}
 		proxy["cipher"] = cipher
 		proxy["password"] = params["password"]
+		if obfs := params["obfs"]; obfs != "" {
+			proxy["obfs"] = obfs
+		}
+		if obfsHost := params["obfs-host"]; obfsHost != "" {
+			proxy["obfs-host"] = obfsHost
+		}
 	case "trojan", "anytls", "hysteria", "hysteria2":
 		pass := params["password"]
 		if pass == "" {
 			pass = params["auth"]
 		}
 		proxy["password"] = pass
+		if proxyType == "hysteria2" {
+			if sp := params["salamander-password"]; sp != "" {
+				proxy["salamander-password"] = sp
+			}
+			if dbw := params["download-bandwidth"]; dbw != "" {
+				proxy["download-bandwidth"] = dbw
+			}
+			if ph := params["port-hopping"]; ph != "" {
+				proxy["port-hopping"] = ph
+			}
+		}
+	case "tuic":
+		if u := params["uuid"]; u != "" {
+			proxy["uuid"] = u
+		}
+		if p := params["password"]; p != "" {
+			proxy["password"] = p
+		}
+		if tok := params["token"]; tok != "" {
+			proxy["token"] = tok
+		}
 	case "vmess", "vless":
 		u := params["username"]
 		if u == "" {
@@ -656,6 +721,9 @@ func dlvParseSurgeProxy(name, value string) map[string]any {
 				cipher = "auto"
 			}
 			proxy["cipher"] = cipher
+			if aead, exists := params["vmess-aead"]; exists {
+				proxy["vmess-aead"] = dlvSurgeBool(aead)
+			}
 		}
 	case "socks5", "http":
 		if params["username"] != "" {
@@ -671,6 +739,9 @@ func dlvParseSurgeProxy(name, value string) map[string]any {
 		{"server-name", "servername"},
 		{"client-fingerprint", "client-fingerprint"},
 		{"network", "network"},
+		{"ws-path", "ws-path"},
+		{"ws-headers", "ws-headers"},
+		{"alpn", "alpn"},
 	}
 	for _, pair := range strOpts {
 		if val := params[pair[0]]; val != "" {
@@ -682,11 +753,15 @@ func dlvParseSurgeProxy(name, value string) map[string]any {
 		{"tfo", "tfo"},
 		{"udp-relay", "udp"},
 		{"tls", "tls"},
+		{"ws", "ws"},
 	}
 	for _, pair := range boolOpts {
 		if val, exists := params[pair[0]]; exists {
 			proxy[pair[1]] = dlvSurgeBool(val)
 		}
+	}
+	if reuse, exists := params["reuse"]; exists && !dlvSurgeBool(reuse) {
+		proxy["disable-reuse"] = true
 	}
 	return proxy
 }
@@ -1143,7 +1218,28 @@ func dlvDeliveryRegions(nodes []map[string]any) []dlvRegionGroup {
 	return result
 }
 
-func dlvDeliveryPolicy(policy string, regions []dlvRegionGroup) string {
+func dlvDeliveryPolicy(policy string, regions []dlvRegionGroup, validPolicies map[string]bool, isSurge bool) string {
+	p := strings.TrimSpace(policy)
+	if p == "" {
+		return dlvMainPolicy
+	}
+	switch strings.ToUpper(p) {
+	case "DIRECT":
+		return "DIRECT"
+	case "REJECT":
+		return "REJECT"
+	case "REJECT-DROP", "REJECT-TINYGIF":
+		if isSurge {
+			return strings.ToUpper(p)
+		}
+		return "REJECT"
+	}
+	if validPolicies != nil {
+		if validPolicies[p] {
+			return p
+		}
+		return dlvMainPolicy
+	}
 	available := make(map[string]bool, len(regions))
 	for _, r := range regions {
 		available[dlvDeliveryRegionPolicy(r.region)] = true
@@ -1152,8 +1248,8 @@ func dlvDeliveryPolicy(policy string, regions []dlvRegionGroup) string {
 	for region := range dlvRegionEmojis {
 		regional[dlvDeliveryRegionPolicy(region)] = true
 	}
-	if !regional[policy] || available[policy] {
-		return policy
+	if !regional[p] || available[p] {
+		return p
 	}
 	return dlvMainPolicy
 }
@@ -1262,6 +1358,10 @@ func RenderClashDelivery(name string, nodes []map[string]any, ruleSets []map[str
 	policyChoices = append(policyChoices, dlvMainPolicy, dlvDirectPolicy, dlvManualPolicy)
 	policyChoices = append(policyChoices, regionalGroups...)
 
+	directFirstChoices := make([]string, 0, 3+len(regionalGroups))
+	directFirstChoices = append(directFirstChoices, dlvDirectPolicy, dlvMainPolicy, dlvManualPolicy)
+	directFirstChoices = append(directFirstChoices, regionalGroups...)
+
 	mainProxies := make([]string, 0, len(regionalGroups)+2)
 	mainProxies = append(mainProxies, regionalGroups...)
 	mainProxies = append(mainProxies, dlvManualPolicy, "DIRECT")
@@ -1278,7 +1378,12 @@ func RenderClashDelivery(name string, nodes []map[string]any, ruleSets []map[str
 		dlvClashProxyGroup{Name: dlvManualPolicy, Type: "select", Proxies: manualProxies},
 	)
 	for _, policy := range dlvServicePolicies {
-		choicesCopy := append([]string(nil), policyChoices...)
+		var choicesCopy []string
+		if dlvDirectFirstServicePolicies[policy] {
+			choicesCopy = append([]string(nil), directFirstChoices...)
+		} else {
+			choicesCopy = append([]string(nil), policyChoices...)
+		}
 		proxyGroups = append(proxyGroups, dlvClashProxyGroup{Name: policy, Type: "select", Proxies: choicesCopy})
 	}
 	proxyGroups = append(proxyGroups,
@@ -1336,6 +1441,16 @@ func RenderClashDelivery(name string, nodes []map[string]any, ruleSets []map[str
 		)
 	}
 
+	validPolicies := make(map[string]bool, len(proxyGroups)+len(nodes))
+	for _, g := range proxyGroups {
+		validPolicies[g.Name] = true
+	}
+	for _, node := range nodes {
+		if n := dlvString(node["name"]); n != "" {
+			validPolicies[n] = true
+		}
+	}
+
 	ruleProviders := make(map[string]dlvClashRuleProvider, len(ruleSets))
 	rules := make([]string, 0, len(ruleSets)+2)
 	for _, item := range ruleSets {
@@ -1370,7 +1485,7 @@ func RenderClashDelivery(name string, nodes []map[string]any, ruleSets []map[str
 			Format:   fmtName,
 			Proxy:    dlvMainPolicy,
 		}
-		targetPolicy := dlvDeliveryPolicy(dlvString(item["policy"]), regions)
+		targetPolicy := dlvDeliveryPolicy(dlvString(item["policy"]), regions, validPolicies, false)
 		if dlvTruthy(item["noResolve"]) {
 			rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s,no-resolve", providerID, targetPolicy))
 		} else {
@@ -1447,6 +1562,67 @@ func dlvSurgeScalar(v any) string {
 	return b.String()
 }
 
+func dlvParseLeadingPositiveInt(v any) int {
+	if n, ok := dlvToInt(v); ok && n > 0 {
+		return n
+	}
+	s := strings.TrimSpace(dlvString(v))
+	if s == "" {
+		return 0
+	}
+	var digits strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			digits.WriteRune(r)
+		} else if digits.Len() > 0 {
+			break
+		}
+	}
+	if digits.Len() == 0 {
+		return 0
+	}
+	n, _ := strconv.Atoi(digits.String())
+	return n
+}
+
+func dlvSurgeWSOptions(node map[string]any) []string {
+	isWS := strings.EqualFold(strings.TrimSpace(dlvString(node["network"])), "ws") || dlvTruthy(node["ws"])
+	if !isWS {
+		return nil
+	}
+	opts := []string{"ws=true"}
+	wsPath := strings.TrimSpace(dlvString(node["ws-path"]))
+	wsHeaders := strings.TrimSpace(dlvString(node["ws-headers"]))
+	if wsMap, ok := node["ws-opts"].(map[string]any); ok && wsMap != nil {
+		if p := strings.TrimSpace(dlvString(wsMap["path"])); p != "" {
+			wsPath = p
+		}
+		if hdrs, ok := wsMap["headers"].(map[string]any); ok && len(hdrs) > 0 {
+			keys := make([]string, 0, len(hdrs))
+			for k := range hdrs {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			pairs := make([]string, 0, len(keys))
+			for _, k := range keys {
+				if val := strings.TrimSpace(dlvString(hdrs[k])); val != "" {
+					pairs = append(pairs, fmt.Sprintf("%s:%s", strings.TrimSpace(k), val))
+				}
+			}
+			if len(pairs) > 0 {
+				wsHeaders = strings.Join(pairs, "|")
+			}
+		}
+	}
+	if wsPath != "" {
+		opts = append(opts, "ws-path="+dlvSurgeScalar(wsPath))
+	}
+	if wsHeaders != "" {
+		opts = append(opts, "ws-headers="+dlvSurgeScalar(wsHeaders))
+	}
+	return opts
+}
+
 func dlvSurgeNodeLine(node map[string]any) string {
 	name := dlvSurgeScalar(node["name"])
 	proxyType := strings.ToLower(strings.TrimSpace(dlvString(node["type"])))
@@ -1455,7 +1631,27 @@ func dlvSurgeNodeLine(node map[string]any) string {
 	if !ok {
 		return ""
 	}
-	parts := []string{proxyType, server, strconv.Itoa(port)}
+
+	surgeType := proxyType
+	useTLS := dlvTruthy(node["tls"])
+	switch proxyType {
+	case "http":
+		if useTLS {
+			surgeType = "https"
+		}
+	case "socks5":
+		if useTLS {
+			surgeType = "socks5-tls"
+		}
+	case "tuic":
+		if strings.TrimSpace(dlvString(node["token"])) == "" && strings.TrimSpace(dlvString(node["uuid"])) != "" {
+			surgeType = "tuic-v5"
+		}
+	}
+
+	parts := []string{surgeType, server, strconv.Itoa(port)}
+	supportsTLS := false
+
 	switch proxyType {
 	case "ss":
 		cipher := dlvString(node["cipher"])
@@ -1466,14 +1662,90 @@ func dlvSurgeNodeLine(node map[string]any) string {
 			"encrypt-method="+dlvSurgeScalar(cipher),
 			"password="+dlvSurgeScalar(node["password"]),
 		)
-	case "trojan", "anytls", "hysteria2":
+		obfsMode := strings.ToLower(strings.TrimSpace(dlvString(node["obfs"])))
+		obfsHost := strings.TrimSpace(dlvString(node["obfs-host"]))
+		plugin := strings.ToLower(strings.TrimSpace(dlvString(node["plugin"])))
+		if pluginOpts, ok := node["plugin-opts"].(map[string]any); ok && pluginOpts != nil {
+			if plugin == "obfs" || plugin == "obfs-local" {
+				if m := strings.ToLower(strings.TrimSpace(dlvString(pluginOpts["mode"]))); m != "" {
+					obfsMode = m
+				}
+				if h := strings.TrimSpace(dlvString(pluginOpts["host"])); h != "" {
+					obfsHost = h
+				}
+			} else if plugin == "v2ray-plugin" && strings.EqualFold(dlvString(pluginOpts["mode"]), "websocket") {
+				if dlvTruthy(pluginOpts["tls"]) {
+					obfsMode = "wss"
+				} else {
+					obfsMode = "ws"
+				}
+				if h := strings.TrimSpace(dlvString(pluginOpts["host"])); h != "" {
+					obfsHost = h
+				}
+			}
+		}
+		if obfsMode == "http" || obfsMode == "tls" || obfsMode == "ws" || obfsMode == "wss" {
+			parts = append(parts, "obfs="+dlvSurgeScalar(obfsMode))
+			if obfsHost != "" {
+				parts = append(parts, "obfs-host="+dlvSurgeScalar(obfsHost))
+			}
+		}
+	case "trojan":
+		supportsTLS = true
 		parts = append(parts, "password="+dlvSurgeScalar(node["password"]))
+		parts = append(parts, dlvSurgeWSOptions(node)...)
+	case "anytls":
+		supportsTLS = true
+		parts = append(parts, "password="+dlvSurgeScalar(node["password"]))
+	case "hysteria2":
+		supportsTLS = true
+		parts = append(parts, "password="+dlvSurgeScalar(node["password"]))
+		if bw := dlvParseLeadingPositiveInt(node["download-bandwidth"]); bw > 0 {
+			parts = append(parts, "download-bandwidth="+strconv.Itoa(bw))
+		} else if bw := dlvParseLeadingPositiveInt(node["down"]); bw > 0 {
+			parts = append(parts, "download-bandwidth="+strconv.Itoa(bw))
+		}
+		if ph := strings.TrimSpace(dlvString(node["port-hopping"])); ph != "" {
+			parts = append(parts, "port-hopping="+dlvSurgeScalar(ph))
+		} else if ph := strings.TrimSpace(dlvString(node["ports"])); ph != "" {
+			parts = append(parts, "port-hopping="+dlvSurgeScalar(ph))
+		}
+		sp := strings.TrimSpace(dlvString(node["salamander-password"]))
+		if sp == "" && strings.EqualFold(strings.TrimSpace(dlvString(node["obfs"])), "salamander") {
+			sp = strings.TrimSpace(dlvString(node["obfs-password"]))
+		}
+		if sp != "" {
+			parts = append(parts, "salamander-password="+dlvSurgeScalar(sp))
+		}
 	case "vmess":
 		parts = append(parts, "username="+dlvSurgeScalar(node["uuid"]))
-		if cipher := dlvString(node["cipher"]); cipher != "" {
+		cipher := strings.ToLower(strings.TrimSpace(dlvString(node["cipher"])))
+		if cipher == "chacha20-poly1305" {
+			cipher = "chacha20-ietf-poly1305"
+		}
+		// Surge vmess encrypt-method only accepts aes-128-gcm or chacha20-ietf-poly1305;
+		// omit encrypt-method for "auto", "none", "zero", or empty so Surge negotiates cleanly.
+		if cipher == "aes-128-gcm" || cipher == "chacha20-ietf-poly1305" {
 			parts = append(parts, "encrypt-method="+dlvSurgeScalar(cipher))
 		}
+		if aeadVal, exists := node["vmess-aead"]; exists && aeadVal != nil {
+			if dlvTruthy(aeadVal) {
+				parts = append(parts, "vmess-aead=true")
+			} else {
+				parts = append(parts, "vmess-aead=false")
+			}
+		} else if altID, hasAlt := dlvToInt(node["alterId"]); !hasAlt || altID == 0 {
+			parts = append(parts, "vmess-aead=true")
+		}
+		if useTLS {
+			supportsTLS = true
+			parts = append(parts, "tls=true")
+		}
+		parts = append(parts, dlvSurgeWSOptions(node)...)
 	case "http", "socks5":
+		if useTLS {
+			supportsTLS = true
+		}
 		if u := dlvString(node["username"]); u != "" {
 			parts = append(parts, "username="+dlvSurgeScalar(u))
 		}
@@ -1481,27 +1753,37 @@ func dlvSurgeNodeLine(node map[string]any) string {
 			parts = append(parts, "password="+dlvSurgeScalar(p))
 		}
 	case "tuic":
-		tok := dlvString(node["token"])
-		if tok == "" {
-			tok = dlvString(node["password"])
+		supportsTLS = true
+		if surgeType == "tuic-v5" {
+			parts = append(parts,
+				"uuid="+dlvSurgeScalar(node["uuid"]),
+				"password="+dlvSurgeScalar(node["password"]),
+			)
+		} else {
+			tok := dlvString(node["token"])
+			if tok == "" {
+				tok = dlvString(node["password"])
+			}
+			parts = append(parts, "token="+dlvSurgeScalar(tok))
 		}
-		parts = append(parts, "token="+dlvSurgeScalar(tok))
 	default:
 		return ""
 	}
 
-	sni := dlvString(node["sni"])
-	if sni == "" {
-		sni = dlvString(node["servername"])
-	}
-	if sni != "" {
-		parts = append(parts, "sni="+dlvSurgeScalar(sni))
-	}
-	if scv, exists := node["skip-cert-verify"]; exists && scv != nil {
-		if dlvTruthy(scv) {
-			parts = append(parts, "skip-cert-verify=true")
-		} else {
-			parts = append(parts, "skip-cert-verify=false")
+	if supportsTLS {
+		sni := dlvString(node["sni"])
+		if sni == "" {
+			sni = dlvString(node["servername"])
+		}
+		if sni != "" {
+			parts = append(parts, "sni="+dlvSurgeScalar(sni))
+		}
+		if scv, exists := node["skip-cert-verify"]; exists && scv != nil {
+			if dlvTruthy(scv) {
+				parts = append(parts, "skip-cert-verify=true")
+			} else {
+				parts = append(parts, "skip-cert-verify=false")
+			}
 		}
 	}
 	if dlvTruthy(node["udp"]) && (proxyType == "ss" || proxyType == "socks5") {
@@ -1511,9 +1793,70 @@ func dlvSurgeNodeLine(node map[string]any) string {
 		parts = append(parts, "tfo=true")
 	}
 	if proxyType == "anytls" {
-		parts = append(parts, "reuse=true")
+		if dlvTruthy(node["disable-reuse"]) {
+			parts = append(parts, "reuse=false")
+		} else {
+			parts = append(parts, "reuse=true")
+		}
 	}
 	return fmt.Sprintf("%s = %s", name, strings.Join(parts, ", "))
+}
+
+func dlvSurgeRuleSetLine(item map[string]any, targetPolicy, managedURL string) string {
+	id := strings.TrimSpace(dlvString(item["id"]))
+	rawURL := strings.TrimSpace(dlvString(item["url"]))
+	if rawURL == "" {
+		return ""
+	}
+	behavior := strings.ToLower(strings.TrimSpace(dlvString(item["behavior"])))
+	if behavior == "" {
+		behavior = "classical"
+	}
+	fmtName := strings.ToLower(strings.TrimSpace(dlvString(item["format"])))
+	if fmtName == "" {
+		fmtName = "text"
+	}
+	interval, ok := dlvToInt(item["interval"])
+	if !ok || interval <= 0 {
+		interval = 86400
+	}
+	if interval < 300 {
+		interval = 300
+	}
+
+	ruleKind := "RULE-SET"
+	if behavior == "domain" {
+		ruleKind = "DOMAIN-SET"
+	}
+
+	origin, isPublic := IsPublicDeliveryOrigin(managedURL)
+	var surgeURL string
+	switch {
+	case isPublic && id != "":
+		surgeURL = origin + "/sub/ruleset/" + url.PathEscape(id) + ".list"
+	case id != "" && IsCanonicalBuiltInRuleSetID(id) && (fmtName == "mrs" || strings.HasSuffix(strings.ToLower(rawURL), ".mrs")):
+		surgeURL = CanonicalSurgeRuleSetURL(id)
+	case fmtName != "mrs" && behavior != "domain":
+		surgeURL = rawURL
+	case origin != "" && id != "":
+		surgeURL = origin + "/sub/ruleset/" + url.PathEscape(id) + ".list"
+	case id != "" && IsCanonicalBuiltInRuleSetID(id):
+		surgeURL = CanonicalSurgeRuleSetURL(id)
+	default:
+		// Never emit raw binary .mrs URLs into Surge configs.
+		if fmtName == "mrs" || strings.HasSuffix(strings.ToLower(rawURL), ".mrs") {
+			return ""
+		}
+		surgeURL = rawURL
+	}
+
+	if ruleKind == "DOMAIN-SET" {
+		return fmt.Sprintf("DOMAIN-SET,%s,%s,update-interval=%d", surgeURL, targetPolicy, interval)
+	}
+	if dlvTruthy(item["noResolve"]) {
+		return fmt.Sprintf("RULE-SET,%s,%s,no-resolve,update-interval=%d", surgeURL, targetPolicy, interval)
+	}
+	return fmt.Sprintf("RULE-SET,%s,%s,update-interval=%d", surgeURL, targetPolicy, interval)
 }
 
 // RenderSurgeDelivery renders a full Surge managed configuration file.
@@ -1540,6 +1883,10 @@ func RenderSurgeDelivery(name string, nodes []map[string]any, ruleSets []map[str
 	policyChoices = append(policyChoices, dlvMainPolicy, dlvDirectPolicy, dlvManualPolicy)
 	policyChoices = append(policyChoices, regionalGroups...)
 
+	directFirstChoices := make([]string, 0, 3+len(regionalGroups))
+	directFirstChoices = append(directFirstChoices, dlvDirectPolicy, dlvMainPolicy, dlvManualPolicy)
+	directFirstChoices = append(directFirstChoices, regionalGroups...)
+
 	nodeNames := make([]string, 0, len(supportedNodes))
 	for _, node := range supportedNodes {
 		nodeNames = append(nodeNames, dlvSurgeScalar(node["name"]))
@@ -1548,14 +1895,30 @@ func RenderSurgeDelivery(name string, nodes []map[string]any, ruleSets []map[str
 	mainList := append(append([]string(nil), regionalGroups...), dlvManualPolicy, "DIRECT")
 	manualList := append(append([]string(nil), nodeNames...), "DIRECT")
 
+	validPolicies := make(map[string]bool, 6+len(dlvServicePolicies)+3*len(regions)+len(supportedNodes))
+	for _, node := range supportedNodes {
+		if n := dlvString(node["name"]); n != "" {
+			validPolicies[n] = true
+		}
+	}
+	for _, base := range []string{dlvMainPolicy, dlvManualPolicy, dlvDirectPolicy, dlvRejectPolicy, dlvCleanPolicy, dlvFinalPolicy} {
+		validPolicies[base] = true
+	}
+
 	groupLines := make([]string, 0, 6+len(dlvServicePolicies)+3*len(regions))
 	groupLines = append(groupLines,
 		fmt.Sprintf("%s = select, %s", dlvMainPolicy, strings.Join(mainList, ", ")),
 		fmt.Sprintf("%s = select, %s", dlvManualPolicy, strings.Join(manualList, ", ")),
 	)
 	policyChoicesJoined := strings.Join(policyChoices, ", ")
+	directFirstChoicesJoined := strings.Join(directFirstChoices, ", ")
 	for _, policy := range dlvServicePolicies {
-		groupLines = append(groupLines, fmt.Sprintf("%s = select, %s", policy, policyChoicesJoined))
+		validPolicies[policy] = true
+		choices := policyChoicesJoined
+		if dlvDirectFirstServicePolicies[policy] {
+			choices = directFirstChoicesJoined
+		}
+		groupLines = append(groupLines, fmt.Sprintf("%s = select, %s", policy, choices))
 	}
 	groupLines = append(groupLines,
 		fmt.Sprintf("%s = select, DIRECT, %s", dlvDirectPolicy, dlvMainPolicy),
@@ -1568,6 +1931,9 @@ func RenderSurgeDelivery(name string, nodes []map[string]any, ruleSets []map[str
 		policy := dlvDeliveryRegionPolicy(r.region)
 		best := policy + "最佳"
 		sticky := policy + "智能"
+		validPolicies[policy] = true
+		validPolicies[best] = true
+		validPolicies[sticky] = true
 		escapedMembers := make([]string, len(r.members))
 		for i, m := range r.members {
 			escapedMembers[i] = dlvSurgeScalar(m)
@@ -1580,22 +1946,18 @@ func RenderSurgeDelivery(name string, nodes []map[string]any, ruleSets []map[str
 		)
 	}
 
-	ruleLines := make([]string, 0, len(ruleSets))
+	ruleLines := make([]string, 0, len(dlvSurgeBuiltinFastRules)+len(ruleSets))
+	ruleLines = append(ruleLines, dlvSurgeBuiltinFastRules...)
 	for _, item := range ruleSets {
-		interval, ok := dlvToInt(item["interval"])
-		if !ok || interval <= 0 {
-			interval = 86400
+		targetPolicy := dlvDeliveryPolicy(dlvString(item["policy"]), regions, validPolicies, true)
+		if line := dlvSurgeRuleSetLine(item, targetPolicy, managedURL); line != "" {
+			ruleLines = append(ruleLines, line)
 		}
-		if interval < 300 {
-			interval = 300
-		}
-		targetPolicy := dlvDeliveryPolicy(dlvString(item["policy"]), regions)
-		ruleLines = append(ruleLines, fmt.Sprintf("RULE-SET,%s,%s,update-interval=%d", dlvString(item["url"]), targetPolicy, interval))
 	}
 
 	lines := make([]string, 0, 20+len(proxyLines)+len(groupLines)+len(ruleLines))
 	if strings.TrimSpace(managedURL) != "" {
-		lines = append(lines, fmt.Sprintf("#!MANAGED-CONFIG %s interval=86400 strict=true", managedURL), "")
+		lines = append(lines, fmt.Sprintf("#!MANAGED-CONFIG %s interval=86400 strict=false", managedURL), "")
 	}
 	lines = append(lines,
 		"[General]",
@@ -1615,7 +1977,7 @@ func RenderSurgeDelivery(name string, nodes []map[string]any, ruleSets []map[str
 	lines = append(lines, ruleLines...)
 	lines = append(lines,
 		fmt.Sprintf("GEOIP,CN,%s", dlvDirectPolicy),
-		fmt.Sprintf("FINAL,%s", dlvFinalPolicy),
+		fmt.Sprintf("FINAL,%s,dns-failed", dlvFinalPolicy),
 		"",
 	)
 	return strings.Join(lines, "\n"), nil

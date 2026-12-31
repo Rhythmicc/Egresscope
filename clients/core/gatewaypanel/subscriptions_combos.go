@@ -3650,17 +3650,42 @@ func subPathToken(r *http.Request, token string) string {
 	return strings.TrimSpace(r.PathValue("token"))
 }
 
+func subFirstForwardedValue(raw string) string {
+	first := strings.TrimSpace(raw)
+	if idx := strings.Index(first, ","); idx >= 0 {
+		first = strings.TrimSpace(first[:idx])
+	}
+	return first
+}
+
+func subSafeForwardedHost(raw string) string {
+	host := subFirstForwardedValue(raw)
+	if host == "" || len(host) > 255 {
+		return ""
+	}
+	for _, r := range host {
+		if r <= 32 || r == 127 || r == '/' || r == '\\' || r == '@' || r == '?' || r == '#' {
+			return ""
+		}
+	}
+	return host
+}
+
 func subRequestURL(r *http.Request) string {
-	if r.Host == "" {
+	host := subSafeForwardedHost(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
 		return ""
 	}
 	scheme := "http"
-	if proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto == "https" || proto == "http" {
+	if proto := strings.ToLower(subFirstForwardedValue(r.Header.Get("X-Forwarded-Proto"))); proto == "https" || proto == "http" {
 		scheme = proto
 	} else if r.TLS != nil {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s%s", scheme, r.Host, r.URL.RequestURI())
+	return fmt.Sprintf("%s://%s%s", scheme, host, r.URL.RequestURI())
 }
 
 func subRedactItemIfAgent(user *User, item map[string]any) {

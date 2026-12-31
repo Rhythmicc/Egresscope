@@ -426,14 +426,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /sub/combo/{token}/surge.conf", func(w http.ResponseWriter, r *http.Request) {
 		s.SubHandlers.HandleComboSurgeDelivery(w, r, r.PathValue("token"))
 	})
-	mux.HandleFunc("GET /sub/{token}/clash.yaml", func(w http.ResponseWriter, r *http.Request) {
-		s.SubHandlers.HandleSubscriptionClashDelivery(w, r, r.PathValue("token"))
+	mux.HandleFunc("GET /sub/ruleset/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.SubHandlers.HandleSurgeRuleSetDelivery(w, r, r.PathValue("id"))
 	})
-	mux.HandleFunc("GET /sub/{token}/mihomo.yaml", func(w http.ResponseWriter, r *http.Request) {
-		s.SubHandlers.HandleSubscriptionClashDelivery(w, r, r.PathValue("token"))
-	})
-	mux.HandleFunc("GET /sub/{token}/surge.conf", func(w http.ResponseWriter, r *http.Request) {
-		s.SubHandlers.HandleSubscriptionSurgeDelivery(w, r, r.PathValue("token"))
+	mux.HandleFunc("GET /sub/{token}/{file}", func(w http.ResponseWriter, r *http.Request) {
+		token := r.PathValue("token")
+		switch r.PathValue("file") {
+		case "clash.yaml", "mihomo.yaml":
+			s.SubHandlers.HandleSubscriptionClashDelivery(w, r, token)
+		case "surge.conf":
+			s.SubHandlers.HandleSubscriptionSurgeDelivery(w, r, token)
+		default:
+			writeError(w, http.StatusNotFound, "订阅不存在、尚未刷新或已停用")
+		}
 	})
 
 	// --- Dashboard, Connections, Traffic Ledger, Analytics, Devices, Gateway & Audit ---
