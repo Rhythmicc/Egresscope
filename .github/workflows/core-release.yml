@@ -163,22 +163,20 @@ jobs:
           set -euo pipefail
           TAG="core-channel-${CORE_CHANNEL}"
           OUT_DIR="clients/macos/dist/core-${CORE_CHANNEL}"
+          NOTES_FILE="/tmp/egresscope-core-notes-${CORE_CHANNEL}.md"
           if [[ "${CORE_CHANNEL}" == "alpha" ]]; then
             TITLE="Egresscope Mihomo Core · Alpha (${MIHOMO_LABEL})"
-            EXTRA_CREATE_FLAGS=(--prerelease)
           else
             TITLE="Egresscope Mihomo Core · Stable (${MIHOMO_LABEL})"
-            EXTRA_CREATE_FLAGS=()
           fi
 
-          NOTES="$(cat <<EOF
+          cat > "${NOTES_FILE}" <<EOF
           Standalone Ed25519-signed Egresscope core package (\`egresscoped\`) built against upstream **MetaCubeX/mihomo \`${MIHOMO_LABEL}\`** (\`${MIHOMO_REF}\`).
 
           - Preserves 100% of Egresscope Smart Bandit routing, built-in Tailscale \`tsnet\` coexistence, LAN Gateway mode, and \`/trace\` dry-run diagnostics.
           - Consumed automatically by Egresscope macOS App (**Settings -> Mihomo 内核**) for passwordless hot-upgrades.
-          - Does **not** replace the repository's \`Latest\` full App release pointer.
+          - Does **not** replace the repository \`Latest\` full App release pointer.
           EOF
-          )"
 
           if gh release view "${TAG}" -R "${GH_REPO}" >/dev/null 2>&1; then
             # Clean up superseded core tarballs before uploading the new version.
@@ -194,14 +192,21 @@ jobs:
             gh release upload "${TAG}" "${OUT_DIR}"/* -R "${GH_REPO}" --clobber
             gh release edit "${TAG}" -R "${GH_REPO}" \
               --title "${TITLE}" \
-              --notes "${NOTES}" \
+              --notes-file "${NOTES_FILE}" \
               --latest=false
+          elif [[ "${CORE_CHANNEL}" == "alpha" ]]; then
+            gh release create "${TAG}" "${OUT_DIR}"/* \
+              -R "${GH_REPO}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TITLE}" \
+              --notes-file "${NOTES_FILE}" \
+              --latest=false \
+              --prerelease
           else
             gh release create "${TAG}" "${OUT_DIR}"/* \
               -R "${GH_REPO}" \
               --target "${GITHUB_SHA}" \
               --title "${TITLE}" \
-              --notes "${NOTES}" \
-              --latest=false \
-              "${EXTRA_CREATE_FLAGS[@]}"
+              --notes-file "${NOTES_FILE}" \
+              --latest=false
           fi
