@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"runtime"
 	"time"
 
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
@@ -64,14 +65,34 @@ func (m *Manager) syncEmbeddedSmartHealth() {
 	}
 }
 
+func (m *Manager) embeddedMemoryFallback() int64 {
+	m.mu.Lock()
+	hasEmbedded := m.embedded != nil
+	m.mu.Unlock()
+	if !hasEmbedded {
+		return 0
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return int64(ms.HeapInuse + ms.StackInuse)
+}
+
 // GetConnections returns active connections and traffic totals.
 func (m *Manager) GetConnections(ctx context.Context) (ConnectionsSnapshot, error) {
-	return m.client.GetConnections(ctx)
+	snap, err := m.client.GetConnections(ctx)
+	if err == nil && snap.Memory == 0 {
+		snap.Memory = m.embeddedMemoryFallback()
+	}
+	return snap, err
 }
 
 // GetConnectionsSummary returns a short-lived cached summary of active connections and traffic totals.
 func (m *Manager) GetConnectionsSummary(ctx context.Context) (ConnectionsSummary, error) {
-	return m.client.GetConnectionsSummary(ctx)
+	sum, err := m.client.GetConnectionsSummary(ctx)
+	if err == nil && sum.Memory == 0 {
+		sum.Memory = m.embeddedMemoryFallback()
+	}
+	return sum, err
 }
 
 // CloseConnection terminates one connection or all connections when id is empty.

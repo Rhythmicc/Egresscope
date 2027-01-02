@@ -596,4 +596,88 @@ final class EgresscopeAppTests: XCTestCase {
         XCTAssertFalse(olderState.isRunningHotUpgradedCore)
         XCTAssertTrue(olderState.serviceNeedsUpgrade, "Older Service Mode daemon must trigger upgrade prompt")
     }
+
+    func testConnectionRateTrackerComputesDeltasWithoutInitialSpikeAndSortsDeterministically() {
+        let baseTime = Date(timeIntervalSince1970: 1_800_000_000)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let oldStart = iso.string(from: baseTime.addingTimeInterval(-300))
+        let midStart = iso.string(from: baseTime.addingTimeInterval(-10))
+        let newStart = iso.string(from: baseTime.addingTimeInterval(0.5))
+
+        let cOld = ProxyConnection(
+            id: "c-old",
+            metadata: ConnectionMetadata(network: "tcp", type: "Tun", destinationPort: "443", host: "b.example.com"),
+            upload: 50_000_000,
+            download: 500_000_000,
+            start: oldStart,
+            chains: ["US-01", "💬 Ai平台"],
+            rule: "RuleSet",
+            rulePayload: "egresscope-ai"
+        )
+        let cIdle = ProxyConnection(
+            id: "c-idle",
+            metadata: ConnectionMetadata(network: "udp", type: "Tun", destinationPort: "443", host: "a.example.com"),
+            upload: 1_000,
+            download: 2_000,
+            start: midStart,
+            chains: ["DIRECT"],
+            rule: "Match",
+            rulePayload: ""
+        )
+
+        // Tick 0 (initial tab open): historical 500 MB cumulative must report 0 B/s (no fake spike).
+        let snap0 = ConnectionsSnapshot(downloadTotal: 500_002_000, uploadTotal: 50_001_000, memory: 0, connections: [cOld, cIdle])
+        let tick0 = ConnectionRateTracker.computeRates(previousTotals: [:], previousAt: nil, snapshot: snap0, now: baseTime)
+        XCTAssertEqual(tick0.rates["c-old"], ConnectionRateSample.zero)
+        XCTAssertEqual(tick0.rates["c-idle"], ConnectionRateSample.zero)
+
+        // Tick 1 (1.0s later): cOld transferred +20 KB up / +200 KB down; cNew opened 0.5s after baseTime with +10 KB down.
+        let cOldNext = ProxyConnection(
+            id: "c-old",
+            metadata: cOld.metadata,
+            upload: 50_020_000,
+            download: 500_200_000,
+            start: oldStart,
+            chains: cOld.chains,
+            rule: cOld.rule,
+            rulePayload: cOld.rulePayload
+        )
+        let cNew = ProxyConnection(
+            id: "c-new",
+            metadata: ConnectionMetadata(network: "tcp", type: "Tun", destinationPort: "443", host: "c.example.com"),
+            upload: 500,
+            download: 10_000,
+            start: newStart,
+            chains: ["JP-01", "🇯🇵 日本"],
+            rule: "RuleSet",
+            rulePayload: "egresscope-jp"
+        )
+        let snap1 = ConnectionsSnapshot(downloadTotal: 500_212_000, uploadTotal: 50_021_500, memory: 0, connections: [cIdle, cOldNext, cNew])
+        let tick1 = ConnectionRateTracker.computeRates(
+            previousTotals: tick0.nextTotals,
+            previousAt: baseTime,
+            snapshot: snap1,
+            now: baseTime.addingTimeInterval(1.0)
+        )
+        XCTAssertEqual(tick1.rates["c-old"], ConnectionRateSample(upBytesPerSec: 20_000, downBytesPerSec: 200_000))
+        XCTAssertEqual(tick1.rates["c-idle"], ConnectionRateSample.zero)
+        XCTAssertEqual(tick1.rates["c-new"], ConnectionRateSample(upBytesPerSec: 1_000, downBytesPerSec: 20_000))
+
+        // Sort by live speed descending -> c-old (220 KB/s), c-new (21 KB/s), c-idle (0 B/s).
+        let bySpeed = ConnectionRateTracker.sortConnections(snap1.connections, rates: tick1.rates, key: .speed, descending: true)
+        XCTAssertEqual(bySpeed.map(\.id), ["c-old", "c-new", "c-idle"])
+
+        // Sort by host ascending -> a.example.com (c-idle), b.example.com (c-old), c.example.com (c-new).
+        let byHost = ConnectionRateTracker.sortConnections(snap1.connections, rates: tick1.rates, key: .host, descending: false)
+        XCTAssertEqual(byHost.map(\.id), ["c-idle", "c-old", "c-new"])
+
+        // Sort by time descending -> newest first (c-new, c-idle, c-old).
+        let byTime = ConnectionRateTracker.sortConnections(snap1.connections, rates: tick1.rates, key: .time, descending: true)
+        XCTAssertEqual(byTime.map(\.id), ["c-new", "c-idle", "c-old"])
+
+        // Sort by total traffic ascending -> smallest first (c-idle, c-new, c-old).
+        let byTrafficAsc = ConnectionRateTracker.sortConnections(snap1.connections, rates: tick1.rates, key: .totalTraffic, descending: false)
+        XCTAssertEqual(byTrafficAsc.map(\.id), ["c-idle", "c-new", "c-old"])
+    }
 }

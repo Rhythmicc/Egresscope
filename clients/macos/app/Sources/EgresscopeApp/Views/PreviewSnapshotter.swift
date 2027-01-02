@@ -315,6 +315,13 @@ enum PreviewSnapshotter {
         capture(
             MainWindowView().environmentObject(activeState).environmentObject(activeState.telemetry),
             size: CGSize(width: 1120, height: 740),
+            dark: false,
+            reduceTransparency: false,
+            to: "\(outputDir)/connections-light.png"
+        )
+        capture(
+            MainWindowView().environmentObject(activeState).environmentObject(activeState.telemetry),
+            size: CGSize(width: 1120, height: 740),
             dark: true,
             reduceTransparency: false,
             to: "\(outputDir)/connections-dark.png"
@@ -763,16 +770,26 @@ enum PreviewSnapshotter {
             uploadTotal: st.uploadTotal,
             memory: st.memory,
             connections: [
-                makeConn(id: "c1", host: "moment.bytedance.com", port: "443", process: "WeChat", rule: "GEOIP", chain: ["DIRECT"], up: 2_900, down: 1_300, start: nowISO),
-                makeConn(id: "c2", host: "api.openai.com", port: "443", process: "Cursor", rule: "RULE-SET", chain: ["US-West-03", "💬 Ai平台"], up: 42_000, down: 860_000, start: nowISO),
-                makeConn(id: "c3", host: "api.github.com", port: "443", process: "git-remote", rule: "RULE-SET", chain: ["Tokyo-01", "🇯🇵 日本"], up: 18_500, down: 240_000, start: nowISO),
+                makeConn(id: "c1", host: "moment.bytedance.com", port: "443", process: "WeChat", rule: "GEOIP", chain: ["DIRECT", "🎯 全球直连"], up: 2_900, down: 1_300, start: nowISO),
+                makeConn(id: "c2", host: "api.openai.com", port: "443", process: "Cursor", rule: "RuleSet", rulePayload: "egresscope-demo2", chain: ["🇺🇸 [Amy] 美国 12", "🇺🇸 美国智能", "🇺🇸 美国", "🚀 节点选择", "💬 Ai平台"], up: 42_000, down: 18_500_000, start: nowISO),
+                makeConn(id: "c3", host: "api.github.com", port: "443", process: "git-remote", rule: "RuleSet", rulePayload: "egresscope-demo1", chain: ["Tokyo-01", "🇯🇵 日本智能", "🇯🇵 日本"], up: 18_500, down: 240_000, start: nowISO),
                 makeConn(id: "c4", host: "nas.tail8f21.ts.net", port: "443", process: "Safari", rule: "DOMAIN-SUFFIX", chain: ["Tailscale", "🌐 Tailscale"], up: 12_400, down: 520_000, start: nowISO),
-                makeConn(id: "c5", host: "amp-api.apple.com", port: "443", process: "Music", rule: "RULE-SET", chain: ["DIRECT"], up: 6_700, down: 7_200, network: "udp", start: nowISO),
-                makeConn(id: "c6", host: "generativelanguage.googleapis.com", port: "443", process: "Antigravity", rule: "RULE-SET", chain: ["US-West-03", "💬 Ai平台"], up: 9_700, down: 128_000, start: nowISO),
-                makeConn(id: "c7", host: "ws.chatgpt.com", port: "443", process: "Chrome", rule: "RULE-SET", chain: ["US-West-03", "💬 Ai平台"], up: 5_400, down: 34_200, start: nowISO),
-                makeConn(id: "c8", host: "a.nel.cloudflare.com", port: "443", process: "Chrome", rule: "RULE-SET", chain: ["Hong Kong-01", "🇭🇰 香港"], up: 1_800, down: 4_600, network: "udp", start: nowISO)
+                makeConn(id: "c5", host: "amp-api.apple.com", port: "443", process: "", rule: "RuleSet", rulePayload: "egresscope-demo3", chain: ["DIRECT", "🎯 全球直连", "🍎 苹果服务"], up: 6_700, down: 7_200, network: "udp", start: nowISO),
+                makeConn(id: "c6", host: "generativelanguage.googleapis.com", port: "443", process: "Antigravity", rule: "RuleSet", rulePayload: "egresscope-demo2", chain: ["🇺🇸 [奶昔] USA Seattle 01", "🇺🇸 美国智能", "🇺🇸 美国", "🚀 节点选择", "💬 Ai平台"], up: 9_700, down: 1_280_000, start: nowISO),
+                makeConn(id: "c7", host: "ws.chatgpt.com", port: "443", process: "Chrome", rule: "RuleSet", rulePayload: "egresscope-demo2", chain: ["🇺🇸 [Amy] 美国 12", "🇺🇸 美国智能", "🇺🇸 美国", "🚀 节点选择", "💬 Ai平台"], up: 5_400, down: 34_200, start: nowISO),
+                makeConn(id: "c8", host: "a.nel.cloudflare.com", port: "443", process: "", rule: "Match", chain: ["Hong Kong-01", "🇭🇰 香港"], up: 1_800, down: 4_600, network: "udp", start: nowISO)
             ]
         )
+        let demoRates: [String: ConnectionRateSample] = [
+            "c2": ConnectionRateSample(upBytesPerSec: 38_400, downBytesPerSec: 1_280_000),
+            "c6": ConnectionRateSample(upBytesPerSec: 12_600, downBytesPerSec: 318_000),
+            "c4": ConnectionRateSample(upBytesPerSec: 8_200, downBytesPerSec: 94_500),
+            "c1": .zero,
+            "c3": .zero,
+            "c5": .zero,
+            "c7": .zero,
+            "c8": .zero,
+        ]
         let logs: [LogEntry] = [
             LogEntry(seq: 1, timestamp: Date().addingTimeInterval(-12), source: "daemon", level: "info", message: "started mihomo (pid=42102, tun=false, mixedPort=7890)"),
             LogEntry(seq: 2, timestamp: Date().addingTimeInterval(-9), source: "mihomo", level: "info", message: "RESTful API listening at: 127.0.0.1:9090"),
@@ -805,6 +822,7 @@ enum PreviewSnapshotter {
             proxies: proxies,
             groupDelays: ["Tokyo-01": 54, "Hong Kong-01": 38, "Singapore-02": 142, "Japan-IPLC": 61, "US-West-03": 168, "Tailscale": 46, "🇺🇸 美国": 168, "🇭🇰 香港": 38, "🇯🇵 日本": 54, "🚀 节点选择": 168],
             connections: conns,
+            connectionRates: demoRates,
             logs: logs,
             rulesWorkspace: demoRules,
             appMemoryBytes: 127_500_000
@@ -819,32 +837,29 @@ enum PreviewSnapshotter {
         return base
     }
 
-    private static func makeConn(id: String, host: String, port: String, process: String, rule: String, chain: [String], up: Int64, down: Int64, network: String = "tcp", start: String = "2026-11-19T18:45:00Z") -> ProxyConnection {
-        let json = """
-        {
-          "id": "\(id)",
-          "metadata": {
-            "network": "\(network)",
-            "type": "HTTP",
-            "sourceIP": "127.0.0.1",
-            "destinationIP": "",
-            "sourcePort": "58102",
-            "destinationPort": "\(port)",
-            "host": "\(host)",
-            "dnsMode": "normal",
-            "processPath": "/Applications/\(process).app",
-            "process": "\(process)",
-            "remoteDestination": ""
-          },
-          "upload": \(up),
-          "download": \(down),
-          "start": "\(start)",
-          "chains": \(chain.description),
-          "rule": "\(rule)",
-          "rulePayload": ""
-        }
-        """
-        return try! JSONDecoder().decode(ProxyConnection.self, from: Data(json.utf8))
+    private static func makeConn(id: String, host: String, port: String, process: String, rule: String, rulePayload: String = "", chain: [String], up: Int64, down: Int64, network: String = "tcp", start: String = "2026-11-19T18:45:00Z") -> ProxyConnection {
+        ProxyConnection(
+            id: id,
+            metadata: ConnectionMetadata(
+                network: network,
+                type: process.isEmpty ? "Tun" : "HTTP",
+                sourceIP: process.isEmpty ? "198.18.0.1" : "127.0.0.1",
+                destinationIP: "",
+                sourcePort: "58102",
+                destinationPort: port,
+                host: host,
+                dnsMode: "normal",
+                processPath: process.isEmpty ? "" : "/Applications/\(process).app",
+                process: process,
+                remoteDestination: ""
+            ),
+            upload: up,
+            download: down,
+            start: start,
+            chains: chain,
+            rule: rule,
+            rulePayload: rulePayload
+        )
     }
 }
 

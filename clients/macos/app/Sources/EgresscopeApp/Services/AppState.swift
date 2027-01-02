@@ -73,6 +73,7 @@ final class AppState: ObservableObject {
     @Published private(set) var sortedProxyGroups: [ProxyNode] = []
     @Published var groupDelays: [String: Int] = [:]
     @Published var connections: ConnectionsSnapshot = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
+    @Published var connectionRates: [String: ConnectionRateSample] = [:]
     @Published var logs: [LogEntry] = []
     @Published var rulesWorkspace: RulesWorkspace = .empty
     @Published var smartStatus: SmartStatus = .empty
@@ -119,6 +120,8 @@ final class AppState: ObservableObject {
     private var previewBundledBaseline: CoreBundledBaseline?
     private var isMenuBarVisible: Bool = false
     private var latestStatusSnapshot: DaemonStatus = .empty
+    private var prevConnectionTotals: [String: (up: Int64, down: Int64)] = [:]
+    private var prevConnectionsSampleAt: Date?
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -168,6 +171,7 @@ final class AppState: ObservableObject {
         proxies: [String: ProxyNode] = [:],
         groupDelays: [String: Int] = [:],
         connections: ConnectionsSnapshot = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: []),
+        connectionRates: [String: ConnectionRateSample] = [:],
         logs: [LogEntry] = [],
         rulesWorkspace: RulesWorkspace = .empty,
         errorBanner: String? = nil,
@@ -187,6 +191,7 @@ final class AppState: ObservableObject {
         self.proxies = proxies
         self.groupDelays = groupDelays
         self.connections = connections
+        self.connectionRates = connectionRates
         self.logs = logs
         self.rulesWorkspace = rulesWorkspace
         self.errorBanner = errorBanner
@@ -641,6 +646,7 @@ final class AppState: ObservableObject {
                 if !connections.connections.isEmpty || connections.downloadTotal != 0 || connections.uploadTotal != 0 || connections.memory != 0 {
                     self.connections = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
                 }
+                clearConnectionRateHistory()
             }
             if visible && selectedTab == .logs {
                 await refreshLogs()
@@ -742,11 +748,31 @@ final class AppState: ObservableObject {
         }
     }
 
+    func clearConnectionRateHistory() {
+        prevConnectionTotals = [:]
+        prevConnectionsSampleAt = nil
+        if !connectionRates.isEmpty {
+            connectionRates = [:]
+        }
+    }
+
     func refreshConnections(userInitiated: Bool = false) async {
         do {
             let next = try await client.getConnections()
+            let now = Date()
+            let computed = ConnectionRateTracker.computeRates(
+                previousTotals: prevConnectionTotals,
+                previousAt: prevConnectionsSampleAt,
+                snapshot: next,
+                now: now
+            )
+            prevConnectionTotals = computed.nextTotals
+            prevConnectionsSampleAt = now
             if self.connections != next {
                 self.connections = next
+            }
+            if self.connectionRates != computed.rates {
+                self.connectionRates = computed.rates
             }
             if userInitiated {
                 errorBanner = nil
@@ -1533,6 +1559,7 @@ final class AppState: ObservableObject {
     func closeAllConnections() async {
         do {
             try await client.closeAllConnections()
+            clearConnectionRateHistory()
             await refreshConnections()
             showToast("已断开全部活跃连接")
         } catch {

@@ -999,6 +999,26 @@ struct ProxyConnection: Codable, Identifiable, Equatable {
         case id, metadata, upload, download, start, chains, rule, rulePayload
     }
 
+    init(
+        id: String,
+        metadata: ConnectionMetadata,
+        upload: Int64,
+        download: Int64,
+        start: String,
+        chains: [String],
+        rule: String,
+        rulePayload: String
+    ) {
+        self.id = id
+        self.metadata = metadata
+        self.upload = upload
+        self.download = download
+        self.start = start
+        self.chains = chains
+        self.rule = rule
+        self.rulePayload = rulePayload
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
@@ -1009,6 +1029,200 @@ struct ProxyConnection: Codable, Identifiable, Equatable {
         chains = try c.decodeIfPresent([String].self, forKey: .chains) ?? []
         rule = try c.decodeIfPresent(String.self, forKey: .rule) ?? ""
         rulePayload = try c.decodeIfPresent(String.self, forKey: .rulePayload) ?? ""
+    }
+
+    var leafOutbound: String {
+        chains.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var entryPolicy: String {
+        chains.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var isDirect: Bool {
+        let leaf = leafOutbound.uppercased()
+        return leaf == "DIRECT" || leaf.contains("直连")
+    }
+
+    var isReject: Bool {
+        let leaf = leafOutbound.uppercased()
+        return leaf == "REJECT" || leaf == "REJECT-DROP" || leaf.contains("拦截")
+    }
+}
+
+struct ConnectionRateSample: Equatable, Sendable {
+    let upBytesPerSec: Int64
+    let downBytesPerSec: Int64
+
+    var totalBytesPerSec: Int64 { upBytesPerSec + downBytesPerSec }
+
+    static let zero = ConnectionRateSample(upBytesPerSec: 0, downBytesPerSec: 0)
+}
+
+enum ConnectionSortKey: String, CaseIterable, Identifiable, Sendable {
+    case speed = "speed"
+    case totalTraffic = "total"
+    case download = "download"
+    case upload = "upload"
+    case time = "time"
+    case host = "host"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .speed: return "实时速率"
+        case .totalTraffic: return "累计流量"
+        case .download: return "累计下载"
+        case .upload: return "累计上传"
+        case .time: return "连接时间"
+        case .host: return "目标域名"
+        }
+    }
+
+    var defaultDescending: Bool {
+        self != .host
+    }
+}
+
+enum ConnectionScopeFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "all"
+    case active = "active"
+    case proxy = "proxy"
+    case direct = "direct"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .active: return "活跃"
+        case .proxy: return "代理"
+        case .direct: return "直连"
+        }
+    }
+}
+
+enum ConnectionRateTracker {
+    private static let lock = NSLock()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func parseStartDate(_ iso: String) -> Date? {
+        let trimmed = iso.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return isoFractional.date(from: trimmed) ?? isoStandard.date(from: trimmed)
+    }
+
+    static func computeRates(
+        previousTotals: [String: (up: Int64, down: Int64)],
+        previousAt: Date?,
+        snapshot: ConnectionsSnapshot,
+        now: Date = Date()
+    ) -> (rates: [String: ConnectionRateSample], nextTotals: [String: (up: Int64, down: Int64)]) {
+        var nextTotals: [String: (up: Int64, down: Int64)] = Dictionary(minimumCapacity: snapshot.connections.count)
+        var rates: [String: ConnectionRateSample] = Dictionary(minimumCapacity: snapshot.connections.count)
+
+        let validDelta: TimeInterval? = {
+            guard let prevAt = previousAt else { return nil }
+            let dt = now.timeIntervalSince(prevAt)
+            return (dt >= 0.2 && dt <= 12.0) ? dt : nil
+        }()
+
+        for conn in snapshot.connections {
+            nextTotals[conn.id] = (up: conn.upload, down: conn.download)
+
+            guard let dt = validDelta, let prevAt = previousAt else {
+                rates[conn.id] = .zero
+                continue
+            }
+
+            if let prev = previousTotals[conn.id] {
+                let dUp = max(0, conn.upload - prev.up)
+                let dDown = max(0, conn.download - prev.down)
+                let upRate = Int64((Double(dUp) / dt).rounded())
+                let downRate = Int64((Double(dDown) / dt).rounded())
+                rates[conn.id] = ConnectionRateSample(upBytesPerSec: upRate, downBytesPerSec: downRate)
+            } else if let start = parseStartDate(conn.start), start >= prevAt {
+                let elapsed = max(0.25, min(dt, now.timeIntervalSince(start)))
+                let upRate = Int64((Double(max(0, conn.upload)) / elapsed).rounded())
+                let downRate = Int64((Double(max(0, conn.download)) / elapsed).rounded())
+                rates[conn.id] = ConnectionRateSample(upBytesPerSec: upRate, downBytesPerSec: downRate)
+            } else {
+                rates[conn.id] = .zero
+            }
+        }
+
+        return (rates, nextTotals)
+    }
+
+    static func sortConnections(
+        _ connections: [ProxyConnection],
+        rates: [String: ConnectionRateSample],
+        key: ConnectionSortKey,
+        descending: Bool
+    ) -> [ProxyConnection] {
+        var startEpochs: [String: TimeInterval] = [:]
+        if key == .time || key == .speed || key == .totalTraffic {
+            startEpochs.reserveCapacity(connections.count)
+            for conn in connections {
+                startEpochs[conn.id] = parseStartDate(conn.start)?.timeIntervalSince1970 ?? 0
+            }
+        }
+
+        return connections.sorted { lhs, rhs in
+            let primary: ComparisonResult = {
+                switch key {
+                case .speed:
+                    let l = rates[lhs.id]?.totalBytesPerSec ?? 0
+                    let r = rates[rhs.id]?.totalBytesPerSec ?? 0
+                    if l != r { return l < r ? .orderedAscending : .orderedDescending }
+                    let lDown = rates[lhs.id]?.downBytesPerSec ?? 0
+                    let rDown = rates[rhs.id]?.downBytesPerSec ?? 0
+                    if lDown != rDown { return lDown < rDown ? .orderedAscending : .orderedDescending }
+                    return .orderedSame
+                case .totalTraffic:
+                    let l = lhs.download + lhs.upload
+                    let r = rhs.download + rhs.upload
+                    return l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+                case .download:
+                    return lhs.download == rhs.download ? .orderedSame : (lhs.download < rhs.download ? .orderedAscending : .orderedDescending)
+                case .upload:
+                    return lhs.upload == rhs.upload ? .orderedSame : (lhs.upload < rhs.upload ? .orderedAscending : .orderedDescending)
+                case .time:
+                    let l = startEpochs[lhs.id] ?? 0
+                    let r = startEpochs[rhs.id] ?? 0
+                    return l == r ? .orderedSame : (l < r ? .orderedAscending : .orderedDescending)
+                case .host:
+                    return lhs.metadata.displayHost.localizedCaseInsensitiveCompare(rhs.metadata.displayHost)
+                }
+            }()
+
+            if primary != .orderedSame {
+                return descending ? (primary == .orderedDescending) : (primary == .orderedAscending)
+            }
+
+            // Deterministic tie-breakers so idle 0 B/s rows stay stable across 1s ticks.
+            let lTotal = lhs.download + lhs.upload
+            let rTotal = rhs.download + rhs.upload
+            if lTotal != rTotal { return lTotal > rTotal }
+
+            let lStart = startEpochs[lhs.id] ?? 0
+            let rStart = startEpochs[rhs.id] ?? 0
+            if lStart != rStart { return lStart > rStart }
+
+            return lhs.id < rhs.id
+        }
     }
 }
 
