@@ -494,9 +494,8 @@ private struct ConnectionsVisualOverviewCard: View {
             return a < b
         }
 
-        let topItems: [OutboundBarItem] = sortedKeys.prefix(3).compactMap { key in
+        let topItems: [OutboundBarItem] = sortedKeys.prefix(3).map { key in
             let val = sourceMap[key] ?? 0
-            if useRate && val <= 0 { return nil }
             return OutboundBarItem(
                 id: key,
                 label: labelByNode[key] ?? key,
@@ -509,6 +508,8 @@ private struct ConnectionsVisualOverviewCard: View {
 
         return (total, activeTransfer, tcp, udp, proxy, direct, reject, topItems, useRate)
     }
+
+    private static let panelHeight: CGFloat = 64
 
     private var downValues: [Double] {
         let hist = telemetry.trafficHistory
@@ -531,9 +532,9 @@ private struct ConnectionsVisualOverviewCard: View {
         let displayTotal = max(s.total, telemetry.activeConnections)
 
         WorkspaceCard(inset: 12, radius: 16) {
-            HStack(alignment: .center, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
                 // Panel 1: Live Throughput Sparkline + Cumulative Totals
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 3.5) {
@@ -570,22 +571,24 @@ private struct ConnectionsVisualOverviewCard: View {
                         }
                     }
 
+                    Spacer(minLength: 0)
+
                     ConnectionsThroughputSparkline(
                         downValues: downValues,
                         upValues: upValues,
                         yMax: yMax
                     )
-                    .frame(height: 24)
+                    .frame(height: 26)
                     .allowsHitTesting(false)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: Self.panelHeight, maxHeight: Self.panelHeight, alignment: .topLeading)
 
                 Rectangle()
                     .fill(EgressTheme.divider)
-                    .frame(width: 1, height: 54)
+                    .frame(width: 1, height: Self.panelHeight)
 
                 // Panel 2: Connection Split Distribution Bar (Proxy / Direct / Reject + TCP/UDP)
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 6) {
                         Text("\(displayTotal)")
                             .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
@@ -606,9 +609,14 @@ private struct ConnectionsVisualOverviewCard: View {
                             .font(.system(size: 10.5).monospacedDigit())
                             .foregroundStyle(EgressTheme.tertiaryText)
                     }
+                    .frame(height: 20)
+
+                    Spacer(minLength: 0)
 
                     stackedSplitBar(proxy: s.proxy, direct: s.direct, reject: s.reject)
                         .frame(height: 7)
+
+                    Spacer(minLength: 0)
 
                     HStack(spacing: 10) {
                         let denom = max(1, s.total)
@@ -631,14 +639,15 @@ private struct ConnectionsVisualOverviewCard: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .frame(height: 16)
                 }
-                .frame(width: 248, alignment: .leading)
+                .frame(width: 248, height: Self.panelHeight, alignment: .topLeading)
 
                 Rectangle()
                     .fill(EgressTheme.divider)
-                    .frame(width: 1, height: 54)
+                    .frame(width: 1, height: Self.panelHeight)
 
-                // Panel 3: Top-3 Outbound Nodes Horizontal Bar Chart
+                // Panel 3: Top-3 Outbound Nodes Horizontal Bar Chart (always 3 fixed slots)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("出口分布 Top 3")
@@ -649,17 +658,15 @@ private struct ConnectionsVisualOverviewCard: View {
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(EgressTheme.tertiaryText)
                     }
+                    .frame(height: 14)
 
-                    if s.topOutbounds.isEmpty {
-                        Text("暂无活跃出口流量")
-                            .font(.system(size: 11))
-                            .foregroundStyle(EgressTheme.tertiaryText)
-                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                    } else {
-                        let maxVal = max(1, s.topOutbounds.first?.value ?? 1)
-                        VStack(spacing: 3.5) {
-                            ForEach(s.topOutbounds) { item in
-                                let ratio = min(1.0, max(0.08, Double(item.value) / Double(maxVal)))
+                    let maxVal = max(1, s.topOutbounds.first?.value ?? 1)
+                    VStack(spacing: 2) {
+                        ForEach(0..<3, id: \.self) { idx in
+                            if idx < s.topOutbounds.count {
+                                let item = s.topOutbounds[idx]
+                                let hasBarValue = item.value > 0
+                                let ratio = hasBarValue ? min(1.0, max(0.08, Double(item.value) / Double(maxVal))) : 0
                                 let barColor: Color = item.isReject ? EgressTheme.destructive : (item.isDirect ? EgressTheme.teal : EgressTheme.accent)
                                 let isSelected = activeFilter == item.filterQuery
 
@@ -669,7 +676,7 @@ private struct ConnectionsVisualOverviewCard: View {
                                     HStack(spacing: 6) {
                                         Text(item.label)
                                             .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                            .foregroundStyle(isSelected ? EgressTheme.accentText : EgressTheme.primaryText)
+                                            .foregroundStyle(isSelected ? EgressTheme.accentText : (hasBarValue ? EgressTheme.primaryText : EgressTheme.secondaryText))
                                             .lineLimit(1)
                                             .truncationMode(.tail)
                                             .frame(width: 112, alignment: .leading)
@@ -678,29 +685,49 @@ private struct ConnectionsVisualOverviewCard: View {
                                             ZStack(alignment: .leading) {
                                                 Capsule()
                                                     .fill(EgressTheme.bentoInsetSurface)
-                                                Capsule()
-                                                    .fill(barColor.opacity(isSelected ? 0.95 : 0.72))
-                                                    .frame(width: max(5, geo.size.width * ratio))
+                                                if hasBarValue {
+                                                    Capsule()
+                                                        .fill(barColor.opacity(isSelected ? 0.95 : 0.72))
+                                                        .frame(width: max(5, geo.size.width * ratio))
+                                                }
                                             }
                                         }
                                         .frame(height: 5)
 
                                         Text(s.rankedByRate ? MenuBarSpeedFormatter.format(item.value) : ByteFormat.bytes(item.value))
                                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                            .foregroundStyle(EgressTheme.secondaryText)
+                                            .foregroundStyle(hasBarValue ? EgressTheme.secondaryText : EgressTheme.tertiaryText)
                                             .lineLimit(1)
                                             .frame(width: 58, alignment: .trailing)
                                     }
+                                    .frame(height: 14)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .help("点击按「\(item.label)」筛选连接")
+                            } else {
+                                HStack(spacing: 6) {
+                                    Text("—")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(EgressTheme.tertiaryText.opacity(0.6))
+                                        .frame(width: 112, alignment: .leading)
+                                    Capsule()
+                                        .fill(EgressTheme.bentoInsetSurface.opacity(0.65))
+                                        .frame(height: 5)
+                                    Text(s.rankedByRate ? "0 B/s" : "0 B")
+                                        .font(.system(size: 10.5).monospacedDigit())
+                                        .foregroundStyle(EgressTheme.tertiaryText.opacity(0.55))
+                                        .lineLimit(1)
+                                        .frame(width: 58, alignment: .trailing)
+                                }
+                                .frame(height: 14)
                             }
                         }
                     }
                 }
-                .frame(width: 246, alignment: .leading)
+                .frame(width: 246, height: Self.panelHeight, alignment: .topLeading)
             }
+            .frame(height: Self.panelHeight)
         }
     }
 
