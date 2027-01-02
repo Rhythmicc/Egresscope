@@ -50,9 +50,13 @@ jobs:
           fi
       - name: Build macOS arm64 DMG
         working-directory: clients/macos
+        env:
+          EGRESSCOPE_SIGNING_KEY: ${{ secrets.EGRESSCOPE_SIGNING_KEY }}
         run: TARGET_ARCH=arm64 ./scripts/package-dmg.sh
       - name: Build macOS universal DMG
         working-directory: clients/macos
+        env:
+          EGRESSCOPE_SIGNING_KEY: ${{ secrets.EGRESSCOPE_SIGNING_KEY }}
         run: TARGET_ARCH=universal ./scripts/package-dmg.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -168,5 +172,6 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" release-artifacts/* \
               -R "${GITHUB_REPOSITORY}" \
               --title "Egresscope App ${GITHUB_REF_NAME#app-} (macOS, Android & iOS)" \
+              --latest \
               --generate-notes
           fi

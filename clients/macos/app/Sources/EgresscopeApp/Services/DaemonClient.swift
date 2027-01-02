@@ -448,11 +448,17 @@ final class DaemonClient {
         )
     }
 
-    func selfUpgradeService(appDaemonBin: String, appSigPath: String, appCoreDir: String) async throws -> Int {
+    func selfUpgradeService(
+        appDaemonBin: String,
+        appSigPath: String,
+        appCoreDir: String,
+        allowRollback: Bool = false
+    ) async throws -> Int {
         struct Body: Encodable {
             let appDaemonBin: String
             let appSigPath: String
             let appCoreDir: String
+            let allowRollback: Bool
         }
         struct Resp: Codable {
             let ok: Bool
@@ -464,7 +470,8 @@ final class DaemonClient {
             body: Body(
                 appDaemonBin: appDaemonBin,
                 appSigPath: appSigPath,
-                appCoreDir: appCoreDir
+                appCoreDir: appCoreDir,
+                allowRollback: allowRollback
             )
         )
         return resp.installedBuild

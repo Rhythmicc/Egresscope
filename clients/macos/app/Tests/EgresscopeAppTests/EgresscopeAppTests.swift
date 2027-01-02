@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import XCTest
 @testable import EgresscopeApp
 
@@ -333,5 +334,266 @@ final class EgresscopeAppTests: XCTestCase {
         XCTAssertEqual(snap.devices.count, 1)
         XCTAssertEqual(snap.devices[0].sfSymbol, "appletv")
         XCTAssertEqual(snap.devices[0].effectivePolicy, "🇯🇵 日本")
+    }
+
+    func testMenuBarSpeedFormatterTabularBounds() {
+        XCTAssertEqual(MenuBarSpeedFormatter.format(0), "0 B/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(-128), "0 B/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(512), "512 B/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(12_800), "12.5 KB/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(430_080), "420 KB/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(3_774_874), "3.6 MB/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(262_144_000), "250 MB/s")
+        XCTAssertEqual(MenuBarSpeedFormatter.format(1_610_612_736), "1.5 GB/s")
+
+        for sample: Int64 in [0, 999, 1024, 102_399, 102_400, 999_999, 1_048_576, 104_857_600, 1_073_741_824] {
+            let formatted = MenuBarSpeedFormatter.format(sample)
+            XCTAssertLessThanOrEqual(formatted.count, 9, "Rate \(formatted) exceeded 9-char budget")
+        }
+    }
+
+    func testMenuBarStatusRendererZeroJitterAndStyles() {
+        XCTAssertEqual(MenuBarDisplayStyle.resolve("unknown"), .iconAndSpeed)
+        XCTAssertEqual(MenuBarDisplayStyle.resolve("icon_flag_speed"), .iconFlagAndSpeed)
+        XCTAssertEqual(MenuBarDisplayStyle.resolve("icon_only"), .iconOnly)
+        XCTAssertTrue(MenuBarDisplayStyle.iconAndSpeed.showsLiveSpeed)
+        XCTAssertTrue(MenuBarDisplayStyle.iconFlagAndSpeed.showsLiveSpeed)
+        XCTAssertFalse(MenuBarDisplayStyle.iconOnly.showsLiveSpeed)
+
+        let states: [MenuBarVisualState] = [
+            .disconnected,
+            .tailscaleOnly,
+            .systemProxy,
+            .tunProxy(gateway: false),
+            .tunProxy(gateway: true),
+        ]
+        for state in states {
+            let idleSpeed = MenuBarStatusRenderer.renderImage(
+                style: .iconAndSpeed,
+                visualState: state,
+                upBytesPerSec: 0,
+                downBytesPerSec: 0
+            )
+            let burstSpeed = MenuBarStatusRenderer.renderImage(
+                style: .iconAndSpeed,
+                visualState: state,
+                upBytesPerSec: 12_800_000,
+                downBytesPerSec: 88_600_000
+            )
+            XCTAssertEqual(idleSpeed.size.height, MenuBarStatusRenderer.barHeight)
+            XCTAssertEqual(idleSpeed.size.width, MenuBarStatusRenderer.iconAndSpeedWidth)
+            XCTAssertEqual(idleSpeed.size, burstSpeed.size, "Menu bar width must remain constant to prevent jitter")
+            XCTAssertTrue(idleSpeed.isTemplate)
+            XCTAssertTrue(burstSpeed.isTemplate)
+
+            let iconOnly = MenuBarStatusRenderer.renderImage(
+                style: .iconOnly,
+                visualState: state,
+                upBytesPerSec: 1024,
+                downBytesPerSec: 2048
+            )
+            XCTAssertEqual(iconOnly.size, NSSize(width: MenuBarStatusRenderer.iconOnlyWidth, height: MenuBarStatusRenderer.barHeight))
+            XCTAssertTrue(iconOnly.isTemplate)
+
+            let flagAndSpeed = MenuBarStatusRenderer.renderImage(
+                style: .iconFlagAndSpeed,
+                visualState: state,
+                upBytesPerSec: 24_500,
+                downBytesPerSec: 4_820_000,
+                flagBadge: "🇺🇸"
+            )
+            XCTAssertEqual(flagAndSpeed.size, NSSize(width: MenuBarStatusRenderer.iconFlagAndSpeedWidth, height: MenuBarStatusRenderer.barHeight))
+            XCTAssertFalse(flagAndSpeed.isTemplate, "Color flag badge must disable template masking")
+        }
+
+        XCTAssertEqual(MenuBarStatusRenderer.leadingFlagEmoji(in: "🇺🇸 美国-01"), "🇺🇸")
+        XCTAssertEqual(MenuBarStatusRenderer.leadingFlagEmoji(in: "🇯🇵 Tokyo"), "🇯🇵")
+        XCTAssertNil(MenuBarStatusRenderer.leadingFlagEmoji(in: "US-West-03"))
+
+        // Verify cache returns identical NSImage instance when formatted rates and state match.
+        let cachedA = MenuBarStatusRenderer.renderImage(
+            style: .iconAndSpeed,
+            visualState: .tunProxy(gateway: false),
+            upBytesPerSec: 12_800,
+            downBytesPerSec: 4_820_000
+        )
+        let cachedB = MenuBarStatusRenderer.renderImage(
+            style: .iconAndSpeed,
+            visualState: .tunProxy(gateway: false),
+            upBytesPerSec: 12_801,
+            downBytesPerSec: 4_820_000
+        )
+        XCTAssertTrue(cachedA === cachedB, "Identical formatted menu bar ticks should reuse cached NSImage")
+    }
+
+    func testCoreUpdaterEd25519VerificationAndTamperRejection() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("egresscope-core-sig-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let binURL = dir.appendingPathComponent("egresscoped")
+        try Data("signed-egresscoped-v1.19.36".utf8).write(to: binURL)
+        let shaHex = try AppUpdater.sha256Hex(ofFileAt: binURL)
+
+        let priv = Curve25519.Signing.PrivateKey()
+        let wrongPriv = Curve25519.Signing.PrivateKey()
+        let pubHex = priv.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+        let buildNo = 179890500
+        let msg = CoreUpdater.signingMessage(buildNumber: buildNo, sha256Hex: shaHex)
+        let sig = try priv.signature(for: msg)
+        let sigHex = sig.map { String(format: "%02x", $0) }.joined()
+        let sigText = "v1:\(buildNo):\(sigHex)\n"
+
+        // Valid signature passes.
+        let verified = try CoreUpdater.verifyEd25519Signature(
+            binaryURL: binURL,
+            sigText: sigText,
+            trustedKeysText: "# comment\n\(pubHex)\n"
+        )
+        XCTAssertEqual(verified, buildNo)
+
+        // Wrong build number fails.
+        XCTAssertThrowsError(
+            try CoreUpdater.verifyEd25519Signature(
+                binaryURL: binURL,
+                sigText: "v1:\(buildNo + 1):\(sigHex)",
+                trustedKeysText: pubHex
+            )
+        ) { err in
+            XCTAssertEqual(err as? CoreUpdaterError, .invalidEd25519Signature)
+        }
+
+        // Wrong signing key fails.
+        let wrongSig = try wrongPriv.signature(for: msg)
+        let wrongSigHex = wrongSig.map { String(format: "%02x", $0) }.joined()
+        XCTAssertThrowsError(
+            try CoreUpdater.verifyEd25519Signature(
+                binaryURL: binURL,
+                sigText: "v1:\(buildNo):\(wrongSigHex)",
+                trustedKeysText: pubHex
+            )
+        ) { err in
+            XCTAssertEqual(err as? CoreUpdaterError, .invalidEd25519Signature)
+        }
+
+        // Tampered binary fails.
+        let tamperedURL = dir.appendingPathComponent("tampered")
+        try Data("evil-binary".utf8).write(to: tamperedURL)
+        XCTAssertThrowsError(
+            try CoreUpdater.verifyEd25519Signature(
+                binaryURL: tamperedURL,
+                sigText: sigText,
+                trustedKeysText: pubHex
+            )
+        ) { err in
+            XCTAssertEqual(err as? CoreUpdaterError, .invalidEd25519Signature)
+        }
+    }
+
+    func testCoreUpdaterChannelComparisonLogic() {
+        let stableManifest = CoreManifestDTO(
+            channel: "stable",
+            mihomoVersion: "v1.19.36",
+            mihomoRef: "v1.19.36",
+            goModuleVersion: "v1.19.36",
+            daemonVersion: "0.2.3-179890500",
+            buildNumber: 179890500,
+            publishedAt: "2027-01-02T16:00:00Z",
+            htmlUrl: nil,
+            assets: [:]
+        )
+        let alphaManifest = CoreManifestDTO(
+            channel: "alpha",
+            mihomoVersion: "alpha-795bfe3",
+            mihomoRef: "795bfe3a3cd3",
+            goModuleVersion: "v1.19.37-0.20270102-795bfe3a3cd3",
+            daemonVersion: "0.2.3-179890600",
+            buildNumber: 179890600,
+            publishedAt: "2027-01-02T16:05:00Z",
+            htmlUrl: nil,
+            assets: [:]
+        )
+
+        // Stable channel: v1.19.34 -> v1.19.36 offers upgrade.
+        XCTAssertTrue(CoreUpdater.shouldOfferCoreUpdate(
+            manifest: stableManifest,
+            channel: .stable,
+            liveCoreVersion: "v1.19.34",
+            liveDaemonBuild: 24
+        ))
+        // Stable channel: already on v1.19.36 -> up-to-date.
+        XCTAssertFalse(CoreUpdater.shouldOfferCoreUpdate(
+            manifest: stableManifest,
+            channel: .stable,
+            liveCoreVersion: "v1.19.36",
+            liveDaemonBuild: 179890500
+        ))
+        // Stable channel while currently on Alpha -> offers switch back to Stable.
+        XCTAssertTrue(CoreUpdater.shouldOfferCoreUpdate(
+            manifest: stableManifest,
+            channel: .stable,
+            liveCoreVersion: "alpha-795bfe3",
+            liveDaemonBuild: 179890600
+        ))
+        // Alpha channel: v1.19.36 -> alpha-795bfe3 offers upgrade.
+        XCTAssertTrue(CoreUpdater.shouldOfferCoreUpdate(
+            manifest: alphaManifest,
+            channel: .alpha,
+            liveCoreVersion: "v1.19.36",
+            liveDaemonBuild: 179890500
+        ))
+        // Alpha channel: already on alpha-795bfe3 -> up-to-date.
+        XCTAssertFalse(CoreUpdater.shouldOfferCoreUpdate(
+            manifest: alphaManifest,
+            channel: .alpha,
+            liveCoreVersion: "alpha-795bfe3",
+            liveDaemonBuild: 179890600
+        ))
+    }
+
+    @MainActor
+    func testHotUpgradedCoreSuppressesServiceNeedsUpgrade() {
+        let baseline = CoreBundledBaseline(
+            mihomoVersion: "v1.19.34",
+            daemonVersion: "0.2.3-24",
+            buildNumber: 24
+        )
+
+        // 1. Live Service Mode is running independently hot-upgraded build 179890500 (> bundled 24).
+        let hotStatus = DaemonStatus(
+            running: true,
+            mode: "service",
+            privileged: true,
+            serviceInstalled: true,
+            serviceLoaded: true,
+            daemonVersion: "0.2.3-179890500",
+            daemonPid: 1001,
+            corePid: 1001,
+            coreVersion: "v1.19.36",
+            lastError: "",
+            settings: .default,
+            activeProfile: nil,
+            traffic: TrafficSample(up: 0, down: 0, timestamp: Date()),
+            trafficHistory: [],
+            memory: 0,
+            uploadTotal: 0,
+            downloadTotal: 0,
+            sysproxyServices: [],
+            tunInterfaceActive: true,
+            geoip: .empty
+        )
+        let hotState = AppState(previewTab: .settings, connected: true, status: hotStatus, bundledBaseline: baseline)
+        hotState.serviceBinaryMismatch = true
+        XCTAssertTrue(hotState.isRunningHotUpgradedCore)
+        XCTAssertFalse(hotState.serviceNeedsUpgrade, "Hot-upgraded core must NOT trigger false Service Mode upgrade prompt")
+
+        // 2. Live Service Mode is older than bundled App (build 20 < bundled 24) -> MUST request upgrade.
+        var olderStatus = hotStatus
+        olderStatus.daemonVersion = "0.2.3-20"
+        olderStatus.coreVersion = "v1.19.33"
+        let olderState = AppState(previewTab: .settings, connected: true, status: olderStatus, bundledBaseline: baseline)
+        olderState.serviceBinaryMismatch = true
+        XCTAssertFalse(olderState.isRunningHotUpgradedCore)
+        XCTAssertTrue(olderState.serviceNeedsUpgrade, "Older Service Mode daemon must trigger upgrade prompt")
     }
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rhythmicc/Egresscope/clients/core/authorize"
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
@@ -96,6 +97,8 @@ type Dependencies struct {
 	IPCPort            int
 	ServiceInspector   func(ctx context.Context, runningMode string) service.Status
 	ConnectivityProber ConnectivityProber
+	SelfUpgradeInstall func(authorize.VerifyOptions) (int, error)
+	SelfUpgradeRestart func()
 	OnShutdown         func()
 }
 type handler struct {

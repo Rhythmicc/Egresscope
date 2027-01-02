@@ -141,4 +141,48 @@ func TestVerifyAndInstallSecurityChecks(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected symlink candidate to be rejected")
 	}
+
+	// 8. Verified rollback (AllowRollback=true) permits signed candBuild >= MinRollbackBuild even when < CurrentBuild.
+	sig23, _, err := SignBinaryFile(candBin, 23, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBuild, err := VerifyAndInstall(VerifyOptions{
+		TrustedKeysPath:  trustFile,
+		CandidateBinPath: candBin,
+		SigText:          sig23,
+		CurrentBuild:     179890500,
+		TargetBinPath:    targetBin,
+		AllowRollback:    true,
+	}); err != nil || gotBuild != 23 {
+		t.Fatalf("expected verified rollback 179890500 -> 23 to succeed, got build=%d err=%v", gotBuild, err)
+	}
+
+	// 9. Rollback below MinRollbackBuild (17 < 18) is still rejected.
+	sig17, _, err := SignBinaryFile(candBin, MinRollbackBuild-1, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyAndInstall(VerifyOptions{
+		TrustedKeysPath:  trustFile,
+		CandidateBinPath: candBin,
+		SigText:          sig17,
+		CurrentBuild:     179890500,
+		TargetBinPath:    targetBin,
+		AllowRollback:    true,
+	}); !errors.Is(err, ErrDowngradeRejected) {
+		t.Fatalf("expected ErrDowngradeRejected below MinRollbackBuild, got %v", err)
+	}
+
+	// 10. Rollback still enforces Ed25519 signature verification on tampered binary.
+	if _, err := VerifyAndInstall(VerifyOptions{
+		TrustedKeysPath:  trustFile,
+		CandidateBinPath: tamperedBin,
+		SigText:          sig23,
+		CurrentBuild:     179890500,
+		TargetBinPath:    targetBin,
+		AllowRollback:    true,
+	}); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for tampered rollback binary, got %v", err)
+	}
 }

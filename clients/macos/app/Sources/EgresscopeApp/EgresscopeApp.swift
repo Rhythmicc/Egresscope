@@ -91,11 +91,7 @@ struct EgresscopeApp: App {
                 .environmentObject(appState.telemetry)
                 .tint(EgressTheme.accent)
         } label: {
-            Label {
-                Text("Egresscope")
-            } icon: {
-                Image(systemName: appState.status.running ? (appState.status.tunInterfaceActive ? "shield.lefthalf.filled" : "network") : "network.slash")
-            }
+            MenuBarExtraLabelView(appState: appState, speedStore: appState.menuBarSpeed)
         }
         .menuBarExtraStyle(.window)
     }

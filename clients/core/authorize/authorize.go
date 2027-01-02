@@ -19,8 +19,10 @@ const (
 	// SignaturePrefix versions the signed daemon payload format.
 	SignaturePrefix = "v1"
 	domainSeparator = "egresscope-daemon/darwin/v1"
-	maxBinaryBytes  = 256 << 20
-	maxGeoIPBytes   = 64 << 20
+	// MinRollbackBuild is the lowest signed build number accepted during verified rollback or channel switch.
+	MinRollbackBuild = 18
+	maxBinaryBytes   = 256 << 20
+	maxGeoIPBytes    = 64 << 20
 )
 
 var (
@@ -43,6 +45,7 @@ type VerifyOptions struct {
 	TargetGeoIPPath    string
 	ValidateGeoIPFn    func([]byte) error
 	RequireRoot        bool
+	AllowRollback      bool
 }
 
 // ParseDaemonBuildNumber extracts the trailing positive build integer from "<version>-<build>".
@@ -221,7 +224,11 @@ func VerifyAndInstall(opts VerifyOptions) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 	}
-	if opts.CurrentBuild > 0 && candBuild < opts.CurrentBuild {
+	if opts.AllowRollback {
+		if candBuild < MinRollbackBuild {
+			return 0, fmt.Errorf("%w: candidate=%d below minimum=%d", ErrDowngradeRejected, candBuild, MinRollbackBuild)
+		}
+	} else if opts.CurrentBuild > 0 && candBuild < opts.CurrentBuild {
 		return 0, fmt.Errorf("%w: candidate=%d current=%d", ErrDowngradeRejected, candBuild, opts.CurrentBuild)
 	}
 

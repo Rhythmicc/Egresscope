@@ -212,6 +212,11 @@ func TestManagerEmbeddedEngineLifecycle(t *testing.T) {
 	mgr.SetAndroidMode(true)
 	mgr.SetEmbeddedEngine(eng)
 
+	// CoreVersion must be reported even in standby mode before Start() is called.
+	if standbySt := mgr.Status(); standbySt.Running || standbySt.CoreVersion != "v1.19.34-embedded" {
+		t.Fatalf("expected standby CoreVersion from embedded engine before Start, got %+v", standbySt)
+	}
+
 	if err := mgr.Start(context.Background()); err != nil {
 		t.Fatalf("embedded Start failed: %v", err)
 	}

@@ -32,6 +32,17 @@ enum ServiceBinaryVerifier {
 }
 
 @MainActor
+final class MenuBarSpeedStore: ObservableObject {
+    @Published private(set) var up: Int64 = 0
+    @Published private(set) var down: Int64 = 0
+
+    func apply(up: Int64, down: Int64) {
+        if self.up != up { self.up = up }
+        if self.down != down { self.down = down }
+    }
+}
+
+@MainActor
 final class TelemetryStore: ObservableObject {
     @Published var traffic: TrafficSample = TrafficSample(up: 0, down: 0, timestamp: Date())
     @Published var trafficHistory: [TrafficSample] = []
@@ -83,14 +94,18 @@ final class AppState: ObservableObject {
     @Published var switchingExitNode: Bool = false
     @Published var refreshingRuleSets: Bool = false
     @Published var updateState: AppUpdateState = AppUpdateState()
+    @Published var coreUpdateState: CoreUpdateState = CoreUpdateState()
     @Published var serviceBinaryMismatch: Bool = false
     @Published var agentIntegrationInstalled: Bool = false
     @Published var installingAgentIntegration: Bool = false
 
     let telemetry = TelemetryStore()
+    let menuBarSpeed = MenuBarSpeedStore()
     let client = DaemonClient()
     let dataDir: String
     let ipcPort: Int
+
+    @Published private(set) var isMenuBarOpen: Bool = false
 
     private var spawnedDaemon: Process?
     private var pollingTask: Task<Void, Never>?
@@ -98,9 +113,12 @@ final class AppState: ObservableObject {
     private var serviceBinaryCheckTask: Task<Void, Never>?
     private var lastVerifiedServiceKey: String?
     private var activeDownloadHandle: UpdateDownloadHandle?
+    private var activeCoreDownloadHandle: UpdateDownloadHandle?
     private var bootstrapping: Bool = false
     private let previewMode: Bool
+    private var previewBundledBaseline: CoreBundledBaseline?
     private var isMenuBarVisible: Bool = false
+    private var latestStatusSnapshot: DaemonStatus = .empty
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -133,6 +151,7 @@ final class AppState: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.previewMode, self.connected else { return }
+                self.telemetry.apply(from: self.latestStatusSnapshot)
                 await self.pollTick(tick: 0)
                 self.scheduleServiceBinaryCheck(force: true)
             }
@@ -152,11 +171,13 @@ final class AppState: ObservableObject {
         logs: [LogEntry] = [],
         rulesWorkspace: RulesWorkspace = .empty,
         errorBanner: String? = nil,
-        appMemoryBytes: Int64 = 96 * 1024 * 1024
+        appMemoryBytes: Int64 = 96 * 1024 * 1024,
+        bundledBaseline: CoreBundledBaseline? = nil
     ) {
         self.dataDir = "/tmp/egresscope-preview"
         self.ipcPort = 19098
         self.previewMode = true
+        self.previewBundledBaseline = bundledBaseline
         self.selectedTab = previewTab
         self.connected = connected
         self.status = status
@@ -170,6 +191,8 @@ final class AppState: ObservableObject {
         self.rulesWorkspace = rulesWorkspace
         self.errorBanner = errorBanner
         self.appMemoryBytes = appMemoryBytes
+        self.latestStatusSnapshot = status
+        self.menuBarSpeed.apply(up: status.traffic.up, down: status.traffic.down)
         self.telemetry.apply(from: status)
         self.rebuildSortedProxyGroups()
     }
@@ -212,8 +235,14 @@ final class AppState: ObservableObject {
 
     func setMenuBarVisible(_ visible: Bool) {
         isMenuBarVisible = visible
-        if visible && !previewMode && connected {
-            Task { await pollTick(tick: 0) }
+        if isMenuBarOpen != visible {
+            isMenuBarOpen = visible
+        }
+        if visible {
+            telemetry.apply(from: latestStatusSnapshot)
+            if !previewMode && connected {
+                Task { await pollTick(tick: 0) }
+            }
         }
     }
 
@@ -308,7 +337,11 @@ final class AppState: ObservableObject {
     }
 
     private func applyStatus(_ next: DaemonStatus) {
-        telemetry.apply(from: next)
+        latestStatusSnapshot = next
+        menuBarSpeed.apply(up: next.traffic.up, down: next.traffic.down)
+        if previewMode || isForegroundOrVisible {
+            telemetry.apply(from: next)
+        }
         let modeChanged = status.settings.mode != next.settings.mode
         if !Self.isStructurallyEqual(status, next) {
             status = next
@@ -390,6 +423,8 @@ final class AppState: ObservableObject {
         serviceBinaryCheckTask = nil
         activeDownloadHandle?.cancel()
         activeDownloadHandle = nil
+        activeCoreDownloadHandle?.cancel()
+        activeCoreDownloadHandle = nil
         if let proc = spawnedDaemon, proc.isRunning {
             proc.terminate()
         }
@@ -439,7 +474,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func resolvedDaemonBinary() -> URL? {
+    private func bundledDaemonBinary() -> URL? {
         let fm = FileManager.default
         var candidates: [URL] = []
 
@@ -455,6 +490,42 @@ final class AppState: ObservableObject {
             return url
         }
         return nil
+    }
+
+    private var userCoreOverrideDir: URL {
+        URL(fileURLWithPath: dataDir)
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("core-override", isDirectory: true)
+    }
+
+    private func verifiedUserCoreOverrideBinary() -> (binaryURL: URL, sigURL: URL, buildNumber: Int)? {
+        let fm = FileManager.default
+        let binURL = userCoreOverrideDir.appendingPathComponent("egresscoped")
+        let sigURL = userCoreOverrideDir.appendingPathComponent("egresscoped.sig")
+        guard fm.isExecutableFile(atPath: binURL.path),
+              fm.isReadableFile(atPath: sigURL.path),
+              let sigText = try? String(contentsOf: sigURL, encoding: .utf8),
+              let trustedKeys = CoreUpdater.loadBundledTrustedKeysText(),
+              let verifiedBuild = try? CoreUpdater.verifyEd25519Signature(
+                binaryURL: binURL,
+                sigText: sigText,
+                trustedKeysText: trustedKeys
+              ) else {
+            return nil
+        }
+        return (binURL, sigURL, verifiedBuild)
+    }
+
+    private func resolvedDaemonBinary() -> URL? {
+        let bundledBuild = bundledCoreBaseline.buildNumber
+        if let override = verifiedUserCoreOverrideBinary() {
+            if bundledBuild <= 0 || override.buildNumber >= bundledBuild {
+                return override.binaryURL
+            }
+            // A newer full App bundle was installed; clean up stale user-mode override.
+            try? FileManager.default.removeItem(at: userCoreOverrideDir)
+        }
+        return bundledDaemonBinary()
     }
 
     private func resolvedCoreDirectory() -> URL? {
@@ -507,6 +578,11 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var menuBarShowsLiveSpeed: Bool {
+        let raw = UserDefaults.standard.string(forKey: MenuBarDisplayStyle.defaultsKey) ?? MenuBarDisplayStyle.iconAndSpeed.rawValue
+        return MenuBarDisplayStyle.resolve(raw).showsLiveSpeed
+    }
+
     private func startPollingLoop() {
         pollingTask = Task { [weak self] in
             var tick = 0
@@ -514,7 +590,7 @@ final class AppState: ObservableObject {
                 guard let self else { return }
                 await self.pollTick(tick: tick)
                 tick += 1
-                let delayMs = self.isForegroundOrVisible ? 1000 : 5000
+                let delayMs: Int = (self.isForegroundOrVisible || (self.menuBarShowsLiveSpeed && self.status.running)) ? 1000 : 5000
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
         }
@@ -530,24 +606,27 @@ final class AppState: ObservableObject {
             return
         }
 
+        let visible = isForegroundOrVisible
         do {
             let nextStatus = try await client.getStatus()
             applyStatus(nextStatus)
-            let rss = Self.currentAppResidentMemory()
-            if abs(rss - appMemoryBytes) > 512 * 1024 || appMemoryBytes == 0 {
-                appMemoryBytes = rss
+            if visible || tick % 15 == 0 {
+                let rss = Self.currentAppResidentMemory()
+                if abs(rss - appMemoryBytes) > 512 * 1024 || appMemoryBytes == 0 {
+                    appMemoryBytes = rss
+                }
             }
             if !nextStatus.lastError.isEmpty && errorBanner != nextStatus.lastError {
                 self.errorBanner = nextStatus.lastError
             }
-            if tick % 4 == 0 {
+            if (visible && tick % 4 == 0) || (!visible && tick % 15 == 0) {
                 await refreshProfiles()
             }
             if nextStatus.proxyRunning {
-                if selectedTab == .proxies || selectedTab == .overview || isMenuBarVisible || tick % 4 == 0 {
+                if (visible && (selectedTab == .proxies || selectedTab == .overview || isMenuBarVisible || tick % 4 == 0)) || (!visible && tick % 15 == 0) {
                     await refreshProxies()
                 }
-                if selectedTab == .proxies && tick % 2 == 0 {
+                if visible && selectedTab == .proxies && tick % 2 == 0 {
                     await refreshSmartStatus()
                 }
             } else if !proxies.isEmpty {
@@ -555,7 +634,7 @@ final class AppState: ObservableObject {
                 rebuildSortedProxyGroups()
             }
             if nextStatus.running {
-                if selectedTab == .connections || (selectedTab == .overview && tick % 2 == 0) {
+                if visible && (selectedTab == .connections || (selectedTab == .overview && tick % 2 == 0)) {
                     await refreshConnections()
                 }
             } else {
@@ -563,15 +642,15 @@ final class AppState: ObservableObject {
                     self.connections = ConnectionsSnapshot(downloadTotal: 0, uploadTotal: 0, memory: 0, connections: [])
                 }
             }
-            if selectedTab == .logs {
+            if visible && selectedTab == .logs {
                 await refreshLogs()
             }
-            if selectedTab == .rules && tick % 4 == 0 {
+            if visible && selectedTab == .rules && tick % 4 == 0 {
                 await refreshRules()
             }
-            if selectedTab == .gateway && tick % 2 == 0 {
+            if visible && selectedTab == .gateway && tick % 2 == 0 {
                 await refreshGatewayDevices()
-            } else if nextStatus.gatewayActive && tick % 6 == 0 {
+            } else if nextStatus.gatewayActive && ((visible && tick % 6 == 0) || (!visible && tick % 15 == 0)) {
                 await refreshGatewayDevices()
             }
         } catch {
@@ -840,6 +919,48 @@ final class AppState: ObservableObject {
         await saveTailscale(req)
     }
 
+    var bundledCoreBaseline: CoreBundledBaseline {
+        if let previewBundledBaseline {
+            return previewBundledBaseline
+        }
+        return CoreBundledBaseline.loadFromBundle()
+    }
+
+    var liveDaemonBuild: Int {
+        CoreUpdater.parseDaemonBuildNumber(status.daemonVersion)
+    }
+
+    var isRunningHotUpgradedCore: Bool {
+        guard connected else { return false }
+        let liveBuild = liveDaemonBuild
+        let bundledBuild = bundledCoreBaseline.buildNumber
+        let liveCore = status.coreVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundledCore = bundledCoreBaseline.mihomoVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if status.mode == "service" {
+            if liveBuild > 0 && bundledBuild > 0 {
+                if liveBuild < bundledBuild {
+                    return false
+                }
+                if liveBuild > bundledBuild {
+                    return true
+                }
+            }
+            if serviceBinaryMismatch && !liveCore.isEmpty && !bundledCore.isEmpty && liveCore != bundledCore {
+                return true
+            }
+            return false
+        }
+
+        if liveBuild > 0 && bundledBuild > 0 && liveBuild > bundledBuild {
+            return true
+        }
+        if !previewMode, verifiedUserCoreOverrideBinary() != nil {
+            return true
+        }
+        return false
+    }
+
     var expectedDaemonVersion: String {
         let info = Bundle.main.infoDictionary
         let shortVer = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -850,16 +971,30 @@ final class AppState: ObservableObject {
 
     var serviceNeedsUpgrade: Bool {
         guard connected, status.mode == "service" else { return false }
+        let live = status.daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if live == "dev" { return false }
+
+        let liveBuild = liveDaemonBuild
+        let bundledBuild = bundledCoreBaseline.buildNumber
+        if liveBuild > 0 && bundledBuild > 0 {
+            if liveBuild > bundledBuild {
+                // Service Mode is running an independently hot-upgraded newer core package.
+                return false
+            }
+            if liveBuild < bundledBuild {
+                return true
+            }
+            return serviceBinaryMismatch
+        }
+
         if serviceBinaryMismatch { return true }
         let expected = expectedDaemonVersion
         guard !expected.isEmpty else { return false }
-        let live = status.daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
-        if live == "dev" { return false }
         return live.isEmpty || live != expected
     }
 
     var serviceUpgradeReasonIsBinaryHash: Bool {
-        guard serviceBinaryMismatch else { return false }
+        guard serviceBinaryMismatch, serviceNeedsUpgrade else { return false }
         let expected = expectedDaemonVersion
         let live = status.daemonVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         return !expected.isEmpty && live == expected
@@ -881,7 +1016,7 @@ final class AppState: ObservableObject {
             return
         }
         lastVerifiedServiceKey = checkKey
-        guard let bundledURL = resolvedDaemonBinary() else {
+        guard let bundledURL = bundledDaemonBinary() else {
             if serviceBinaryMismatch {
                 serviceBinaryMismatch = false
             }
@@ -900,7 +1035,7 @@ final class AppState: ObservableObject {
     }
 
     private func refreshServiceBinaryMismatchNow() async {
-        guard !previewMode, connected, status.mode == "service", let bundledURL = resolvedDaemonBinary() else {
+        guard !previewMode, connected, status.mode == "service", let bundledURL = bundledDaemonBinary() else {
             serviceBinaryMismatch = false
             lastVerifiedServiceKey = nil
             return
@@ -1619,13 +1754,14 @@ final class AppState: ObservableObject {
     }
 
     func installServiceMode(enableTUNAfterward: Bool) async {
-        guard let daemonBin = resolvedDaemonBinary(),
+        let wasServiceMode = status.mode == "service"
+        let chosenBin = wasServiceMode ? bundledDaemonBinary() : resolvedDaemonBinary()
+        guard let daemonBin = chosenBin,
               let coreDir = resolvedCoreDirectory() else {
             errorBanner = "找不到 Egresscope 内置核心组件，无法安装 Service Mode"
             return
         }
 
-        let wasServiceMode = status.mode == "service"
         let previousDaemonPid = status.daemonPid
         let pubKeyPath = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.pub").path
         let sigURL = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.sig")
@@ -1914,5 +2050,350 @@ final class AppState: ObservableObject {
 
     func dismissOverviewUpdateBanner() {
         updateState.dismissedBannerTag = updateState.available?.tagName
+    }
+
+    // MARK: - Independent Mihomo Core Hot-Upgrade
+
+    var coreUpdateChannel: CoreUpdateChannel {
+        get { CoreUpdateChannel.saved }
+        set {
+            let old = CoreUpdateChannel.saved
+            guard old != newValue else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: CoreUpdateChannel.defaultsKey)
+            coreUpdateState.available = nil
+            coreUpdateState.upToDate = false
+            coreUpdateState.error = nil
+            objectWillChange.send()
+        }
+    }
+
+    func checkForCoreUpdates(silent: Bool = false) async {
+        guard !previewMode, !coreUpdateState.checking, !coreUpdateState.upgrading, !coreUpdateState.rollingBack else {
+            return
+        }
+        coreUpdateState.checking = true
+        coreUpdateState.error = nil
+        if !silent {
+            coreUpdateState.upToDate = false
+        }
+
+        let channel = coreUpdateChannel
+        let liveCore = status.coreVersion
+        let liveBuild = liveDaemonBuild
+
+        do {
+            let found = try await CoreUpdater.checkForCoreUpdate(
+                channel: channel,
+                liveCoreVersion: liveCore,
+                liveDaemonBuild: liveBuild,
+                proxyPort: effectiveProxyPortForNetwork
+            )
+            coreUpdateState.checking = false
+            coreUpdateState.checkedOnce = true
+            if let info = found {
+                coreUpdateState.available = info
+                coreUpdateState.upToDate = false
+                if !silent {
+                    showToast("发现可升级内核：Mihomo \(info.mihomoVersion)（\(channel.shortTitle)）")
+                }
+            } else {
+                coreUpdateState.available = nil
+                coreUpdateState.upToDate = true
+                if !silent {
+                    let currentLabel = liveCore.isEmpty ? bundledCoreBaseline.mihomoVersion : liveCore
+                    showToast("当前内核已是 \(channel.shortTitle) 最新版本（\(currentLabel)）")
+                }
+            }
+        } catch {
+            coreUpdateState.checking = false
+            coreUpdateState.checkedOnce = true
+            if !silent {
+                coreUpdateState.error = error.localizedDescription
+                showToast("检查内核更新失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func applyAvailableCoreUpdate() {
+        guard !previewMode,
+              let info = coreUpdateState.available,
+              !coreUpdateState.upgrading,
+              !coreUpdateState.rollingBack else {
+            return
+        }
+        guard let trustedKeys = CoreUpdater.loadBundledTrustedKeysText() else {
+            coreUpdateState.error = CoreUpdaterError.missingTrustedPublicKey.localizedDescription
+            return
+        }
+
+        activeCoreDownloadHandle?.cancel()
+        coreUpdateState.upgrading = true
+        coreUpdateState.progress = 0
+        coreUpdateState.stageMessage = "正在下载签名内核包…"
+        coreUpdateState.error = nil
+
+        let proxyPort = effectiveProxyPortForNetwork
+        activeCoreDownloadHandle = CoreUpdater.startDownloadAndStage(
+            info: info,
+            dataDir: dataDir,
+            trustedKeysText: trustedKeys,
+            proxyPort: proxyPort,
+            onProgress: { [weak self] ratio in
+                Task { @MainActor [weak self] in
+                    guard let self, self.coreUpdateState.upgrading else { return }
+                    self.coreUpdateState.progress = ratio
+                    if ratio >= 0.99 {
+                        self.coreUpdateState.stageMessage = "正在校验 SHA-256 与 Ed25519 数字签名…"
+                    }
+                }
+            },
+            onFinish: { [weak self] result in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.activeCoreDownloadHandle = nil
+                    switch result {
+                    case .success(let staged):
+                        await self.installStagedCorePackage(staged, info: info)
+                    case .failure(let error):
+                        self.coreUpdateState.upgrading = false
+                        self.coreUpdateState.progress = nil
+                        self.coreUpdateState.stageMessage = nil
+                        let nsError = error as NSError
+                        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                            return
+                        }
+                        self.coreUpdateState.error = error.localizedDescription
+                    }
+                }
+            }
+        )
+    }
+
+    func cancelCoreUpdateDownload() {
+        activeCoreDownloadHandle?.cancel()
+        activeCoreDownloadHandle = nil
+        coreUpdateState.upgrading = false
+        coreUpdateState.progress = nil
+        coreUpdateState.stageMessage = nil
+    }
+
+    private func installStagedCorePackage(_ staged: StagedCorePackage, info: CoreUpdateInfo) async {
+        defer {
+            try? FileManager.default.removeItem(at: staged.stagingDir)
+            coreUpdateState.upgrading = false
+            coreUpdateState.progress = nil
+            coreUpdateState.stageMessage = nil
+        }
+
+        let isService = status.mode == "service" && status.privileged
+        let previousPid = status.daemonPid
+        let allowRollback = liveDaemonBuild > 0 && staged.verifiedBuild < liveDaemonBuild
+
+        do {
+            if isService {
+                coreUpdateState.stageMessage = "正在免密热切换 Service Mode 内核…"
+                let coreDirPath = resolvedCoreDirectory()?.path ?? ""
+                do {
+                    _ = try await client.selfUpgradeService(
+                        appDaemonBin: staged.binaryURL.path,
+                        appSigPath: staged.sigURL.path,
+                        appCoreDir: coreDirPath,
+                        allowRollback: allowRollback
+                    )
+                } catch let err as DaemonClientError where err.apiCode == "trust_not_enrolled" || (allowRollback && err.apiCode == "downgrade_rejected") {
+                    guard let coreDir = resolvedCoreDirectory() else { throw err }
+                    let pubKeyPath = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.pub").path
+                    let scripts = try await client.getServiceScripts(
+                        appDaemonBin: staged.binaryURL.path,
+                        appCoreDir: coreDir.path,
+                        appPubKeyPath: (pubKeyPath.map { FileManager.default.isReadableFile(atPath: $0) } == true) ? pubKeyPath : nil,
+                        dataDir: dataDir,
+                        ownerUID: Int(getuid()),
+                        ownerGID: Int(getgid()),
+                        ipcPort: ipcPort
+                    )
+                    coreUpdateState.stageMessage = "正在请求管理员授权完成首次签名信任注册…"
+                    try runAdminShellScript(scripts.installScript)
+                }
+
+                // Keep user-mode override clean when Service Mode owns the active core.
+                try? FileManager.default.removeItem(at: userCoreOverrideDir)
+
+                if await waitForDaemonSwap(previousPid: previousPid, expectPrivileged: true) {
+                    await refreshAll()
+                    await refreshServiceBinaryMismatchNow()
+                    coreUpdateState.available = nil
+                    coreUpdateState.upToDate = true
+                    coreUpdateState.error = nil
+                    errorBanner = nil
+                    showToast("内核已免密热更至 Mihomo \(info.mihomoVersion)")
+                    return
+                }
+                throw NSError(
+                    domain: "EgresscopeCoreUpdate",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "内核热更后等待后台守护进程重连超时，请检查 /Library/Logs/egresscope-daemon.err.log"]
+                )
+            } else {
+                coreUpdateState.stageMessage = "正在安装并重启 User Mode 内核…"
+                let fm = FileManager.default
+                let overrideDir = userCoreOverrideDir
+                try fm.createDirectory(at: overrideDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let dstBin = overrideDir.appendingPathComponent("egresscoped")
+                let dstSig = overrideDir.appendingPathComponent("egresscoped.sig")
+                if fm.fileExists(atPath: dstBin.path) { try fm.removeItem(at: dstBin) }
+                if fm.fileExists(atPath: dstSig.path) { try fm.removeItem(at: dstSig) }
+                try fm.copyItem(at: staged.binaryURL, to: dstBin)
+                try fm.copyItem(at: staged.sigURL, to: dstSig)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dstBin.path)
+
+                try? await client.shutdownDaemon()
+                spawnedDaemon?.terminate()
+                spawnedDaemon = nil
+                connected = false
+                client.reset()
+                try? await Task.sleep(for: .milliseconds(250))
+
+                await connectOrStartDaemon()
+                if connected {
+                    coreUpdateState.available = nil
+                    coreUpdateState.upToDate = true
+                    coreUpdateState.error = nil
+                    errorBanner = nil
+                    showToast("内核已热更至 Mihomo \(info.mihomoVersion)")
+                    return
+                }
+                throw NSError(
+                    domain: "EgresscopeCoreUpdate",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "User Mode 内核重启失败，请尝试回退内置内核"]
+                )
+            }
+        } catch {
+            coreUpdateState.error = error.localizedDescription
+            errorBanner = "内核热更失败：\(error.localizedDescription)"
+            if !connected {
+                await connectOrStartDaemon()
+            }
+        }
+    }
+
+    func rollbackToBundledCore() async {
+        guard !previewMode, !coreUpdateState.upgrading, !coreUpdateState.rollingBack else { return }
+        guard let bundledBin = bundledDaemonBinary() else {
+            coreUpdateState.error = "未找到 App 内置 egresscoped 内核文件"
+            return
+        }
+
+        coreUpdateState.rollingBack = true
+        coreUpdateState.error = nil
+        coreUpdateState.stageMessage = "正在回退至 App 内置内核…"
+        defer {
+            coreUpdateState.rollingBack = false
+            coreUpdateState.stageMessage = nil
+        }
+
+        let isService = status.mode == "service" && status.privileged
+        let previousPid = status.daemonPid
+
+        do {
+            try? FileManager.default.removeItem(at: userCoreOverrideDir)
+
+            if isService {
+                guard let coreDir = resolvedCoreDirectory(),
+                      let sigURL = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.sig"),
+                      FileManager.default.isReadableFile(atPath: sigURL.path) else {
+                    throw NSError(
+                        domain: "EgresscopeCoreRollback",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "缺少 App 内置内核签名文件（egresscoped.sig），无法执行免密回退"]
+                    )
+                }
+
+                do {
+                    _ = try await client.selfUpgradeService(
+                        appDaemonBin: bundledBin.path,
+                        appSigPath: sigURL.path,
+                        appCoreDir: coreDir.path,
+                        allowRollback: true
+                    )
+                } catch let err as DaemonClientError where err.apiCode == "downgrade_rejected" || err.apiCode == "trust_not_enrolled" {
+                    let pubKeyPath = Bundle.main.resourceURL?.appendingPathComponent("egresscoped.pub").path
+                    let scripts = try await client.getServiceScripts(
+                        appDaemonBin: bundledBin.path,
+                        appCoreDir: coreDir.path,
+                        appPubKeyPath: (pubKeyPath.map { FileManager.default.isReadableFile(atPath: $0) } == true) ? pubKeyPath : nil,
+                        dataDir: dataDir,
+                        ownerUID: Int(getuid()),
+                        ownerGID: Int(getgid()),
+                        ipcPort: ipcPort
+                    )
+                    coreUpdateState.stageMessage = "当前运行内核版本较旧，正在请求管理员授权完成回退…"
+                    try runAdminShellScript(scripts.installScript)
+                }
+
+                if await waitForDaemonSwap(previousPid: previousPid, expectPrivileged: true) {
+                    await refreshAll()
+                    await refreshServiceBinaryMismatchNow()
+                    coreUpdateState.available = nil
+                    coreUpdateState.upToDate = false
+                    coreUpdateState.error = nil
+                    errorBanner = nil
+                    showToast("已免密回退至内置内核 \(bundledCoreBaseline.mihomoVersion)")
+                    return
+                }
+                throw NSError(
+                    domain: "EgresscopeCoreRollback",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "回退内核后等待后台服务重连超时"]
+                )
+            } else {
+                try? await client.shutdownDaemon()
+                spawnedDaemon?.terminate()
+                spawnedDaemon = nil
+                connected = false
+                client.reset()
+                try? await Task.sleep(for: .milliseconds(250))
+
+                await connectOrStartDaemon()
+                if connected {
+                    coreUpdateState.available = nil
+                    coreUpdateState.upToDate = false
+                    coreUpdateState.error = nil
+                    errorBanner = nil
+                    showToast("已回退至内置内核 \(bundledCoreBaseline.mihomoVersion)")
+                    return
+                }
+                throw NSError(
+                    domain: "EgresscopeCoreRollback",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "重启内置 User Mode 内核失败"]
+                )
+            }
+        } catch {
+            coreUpdateState.error = error.localizedDescription
+            errorBanner = "回退内置内核失败：\(error.localizedDescription)"
+            if !connected {
+                await connectOrStartDaemon()
+            }
+        }
+    }
+
+    private func waitForDaemonSwap(previousPid: Int, expectPrivileged: Bool) async -> Bool {
+        connected = false
+        client.reset()
+        lastVerifiedServiceKey = nil
+
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(150))
+            if await tryAttachRunningDaemon(),
+               let st = try? await client.getStatus() {
+                if (!expectPrivileged || st.privileged) && (previousPid <= 0 || st.daemonPid != previousPid) {
+                    applyStatus(st)
+                    return true
+                }
+            }
+        }
+        return false
     }
 }

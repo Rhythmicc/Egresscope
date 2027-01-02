@@ -3,16 +3,20 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Rhythmicc/Egresscope/clients/core/authorize"
 	"github.com/Rhythmicc/Egresscope/clients/core/config"
 	"github.com/Rhythmicc/Egresscope/clients/core/core"
 	"github.com/Rhythmicc/Egresscope/clients/core/profile"
@@ -1859,5 +1863,98 @@ func TestGatewayDevicesAPILifecycle(t *testing.T) {
 	}
 	if len(store.GetState().Devices) != 0 || fc.reloadCalls != 2 {
 		t.Fatalf("expected devices cleared and reloadCalls=2, got len=%d reloads=%d", len(store.GetState().Devices), fc.reloadCalls)
+	}
+}
+
+func TestServiceSelfUpgradeRollbackAndAgentGuard(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir, -1, -1)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candBin := filepath.Join(dir, "cand-egresscoped")
+	sigPath := filepath.Join(dir, "egresscoped.sig")
+	trustPath := filepath.Join(dir, "trusted_keys.pub")
+	targetBin := filepath.Join(dir, "installed-egresscoped")
+	if err := os.WriteFile(candBin, []byte("signed-core-v24"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sig24, pubHex, err := authorize.SignBinaryFile(candBin, 24, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sigPath, []byte(sig24), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trustPath, []byte(pubHex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restarts := 0
+	var lastOpts authorize.VerifyOptions
+	srv := NewHTTPServer("127.0.0.1:0", Dependencies{
+		Store:      store,
+		Core:       &fakeCore{running: true},
+		Sysproxy:   &fakeSysproxy{},
+		Fetcher:    profile.NewFetcher(5 * time.Second),
+		Mode:       "service",
+		Privileged: true,
+		IPCToken:   "gui-tok",
+		AgentToken: "agent-tok",
+		SelfUpgradeInstall: func(opts authorize.VerifyOptions) (int, error) {
+			lastOpts = opts
+			opts.TrustedKeysPath = trustPath
+			opts.TargetBinPath = targetBin
+			opts.CurrentBuild = 179890500
+			opts.RequireRoot = false
+			return authorize.VerifyAndInstall(opts)
+		},
+		SelfUpgradeRestart: func() {
+			restarts++
+		},
+	})
+
+	bodyNoRollback, _ := json.Marshal(map[string]any{
+		"appDaemonBin": candBin,
+		"appSigPath":   sigPath,
+	})
+	bodyWithRollback, _ := json.Marshal(map[string]any{
+		"appDaemonBin":  candBin,
+		"appSigPath":    sigPath,
+		"allowRollback": true,
+	})
+
+	// 1. Agent token must be rejected with 403.
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19098/api/v1/service/self-upgrade", bytes.NewReader(bodyWithRollback))
+	req.Header.Set("Authorization", "Bearer agent-tok")
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for agent principal on self-upgrade, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if restarts != 0 {
+		t.Fatalf("expected 0 restarts after agent rejection, got %d", restarts)
+	}
+
+	// 2. GUI without allowRollback rejects build 24 < 179890500.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19098/api/v1/service/self-upgrade", bytes.NewReader(bodyNoRollback))
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "downgrade_rejected") {
+		t.Fatalf("expected 403 downgrade_rejected without allowRollback, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. GUI with allowRollback=true passes Ed25519 verification and restarts service.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19098/api/v1/service/self-upgrade", bytes.NewReader(bodyWithRollback))
+	req.Header.Set("Authorization", "Bearer gui-tok")
+	rec = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !lastOpts.AllowRollback || restarts != 1 {
+		t.Fatalf("expected 200 on verified GUI rollback, got code=%d allowRollback=%v restarts=%d body=%s", rec.Code, lastOpts.AllowRollback, restarts, rec.Body.String())
 	}
 }

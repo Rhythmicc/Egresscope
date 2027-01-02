@@ -226,6 +226,11 @@ func (m *Manager) SetEmbeddedEngine(engine EmbeddedEngine) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.embedded = engine
+	if engine != nil && strings.TrimSpace(m.coreVersion) == "" {
+		if v := strings.TrimSpace(engine.Version()); v != "" {
+			m.coreVersion = v
+		}
+	}
 }
 
 // SetAndroidMode toggles Android-specific config rendering (TUN file-descriptor mode and non-system DNS).
@@ -401,6 +406,9 @@ func (m *Manager) Status() RuntimeStatus {
 	}
 	if !running {
 		tunScope = config.TUNScopeNone
+	}
+	if coreVersion == "" && embedded != nil {
+		coreVersion = strings.TrimSpace(embedded.Version())
 	}
 	st := RuntimeStatus{
 		Running:                running,

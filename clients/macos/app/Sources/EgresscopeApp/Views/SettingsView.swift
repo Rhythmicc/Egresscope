@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @AppStorage(AppDockPolicy.defaultsKey) private var showInDock: Bool = false
+    @AppStorage(MenuBarDisplayStyle.defaultsKey) private var menuBarStyleRaw: String = MenuBarDisplayStyle.iconAndSpeed.rawValue
     @FocusState private var focusedField: SettingsField?
     @State private var draftPort: String = "7890"
     @State private var draftController: String = "127.0.0.1:9090"
@@ -23,6 +24,7 @@ struct SettingsView: View {
                 coreConfigCard
                 agentAccessCard
                 geoIPCard
+                coreEngineUpdateCard
                 softwareUpdateCard
                 runtimeInfoCard
             }
@@ -260,6 +262,17 @@ struct SettingsView: View {
                         }
                     ))
                     .toggleStyle(.egressSwitch(showsLabel: false))
+                }
+
+                settingRow("菜单栏显示样式") {
+                    EgressMenuPicker(
+                        title: "菜单栏显示样式",
+                        selection: $menuBarStyleRaw,
+                        options: MenuBarDisplayStyle.allCases.map {
+                            EgressPickerOption($0.title, value: $0.rawValue)
+                        }
+                    )
+                    .frame(width: 196)
                 }
 
                 Rectangle()
@@ -510,6 +523,240 @@ struct SettingsView: View {
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    private var coreEngineUpdateCard: some View {
+        let coreUpd = appState.coreUpdateState
+        let baseline = appState.bundledCoreBaseline
+        let liveCore = appState.status.coreVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentCoreLabel = liveCore.isEmpty ? baseline.mihomoVersion : liveCore
+        let isHotUpgraded = appState.isRunningHotUpgradedCore
+        let liveBuild = appState.liveDaemonBuild
+        let subtitleLine: String = {
+            let buildLabel = liveBuild > 0 ? "Build \(liveBuild)" : (appState.status.daemonVersion.isEmpty ? "-" : appState.status.daemonVersion)
+            if isHotUpgraded {
+                return "当前 \(currentCoreLabel) · 内置基线 \(baseline.mihomoVersion) · \(buildLabel)"
+            }
+            return "当前 \(currentCoreLabel) · \(buildLabel) · \(AppUpdater.hostArchLabel)"
+        }()
+        let busy = coreUpd.checking || coreUpd.upgrading || coreUpd.rollingBack
+
+        return WorkspaceCard(inset: 20, radius: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
+                    FeatureIcon(
+                        symbol: coreUpd.available != nil ? "arrow.triangle.2.circlepath.circle.fill" : "cpu.fill",
+                        tone: coreUpd.available != nil ? EgressTheme.accent : (coreUpd.error != nil ? .orange : (isHotUpgraded ? EgressTheme.teal : .green)),
+                        size: 40
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("Mihomo 内核")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundStyle(EgressTheme.primaryText)
+                            if let avail = coreUpd.available {
+                                StatusPill(
+                                    label: "可升级 \(avail.mihomoVersion)",
+                                    symbol: "sparkles",
+                                    tone: EgressTheme.accent
+                                )
+                            } else if isHotUpgraded {
+                                StatusPill(
+                                    label: "已热更",
+                                    symbol: "bolt.shield.fill",
+                                    tone: EgressTheme.teal
+                                )
+                            } else if coreUpd.upToDate {
+                                StatusPill(
+                                    label: "已是最新",
+                                    symbol: "checkmark.circle.fill",
+                                    tone: .green
+                                )
+                            } else if coreUpd.error != nil {
+                                StatusPill(
+                                    label: "检查失败",
+                                    symbol: "exclamationmark.triangle",
+                                    tone: .orange
+                                )
+                            }
+                        }
+                        Text(subtitleLine)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    GlassCluster(spacing: 8) {
+                        if isHotUpgraded {
+                            Button {
+                                Task { await appState.rollbackToBundledCore() }
+                            } label: {
+                                if coreUpd.rollingBack {
+                                    HStack(spacing: 6) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("回退中…")
+                                    }
+                                } else {
+                                    Text("回退内置")
+                                }
+                            }
+                            .secondaryGlassButton()
+                            .disabled(busy || !appState.connected)
+                        }
+
+                        if coreUpd.available != nil {
+                            Button {
+                                Task { await appState.checkForCoreUpdates(silent: false) }
+                            } label: {
+                                if coreUpd.checking {
+                                    HStack(spacing: 6) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("检查中…")
+                                    }
+                                } else {
+                                    Text("检查内核")
+                                }
+                            }
+                            .secondaryGlassButton()
+                            .disabled(busy)
+                        } else {
+                            Button {
+                                Task { await appState.checkForCoreUpdates(silent: false) }
+                            } label: {
+                                if coreUpd.checking {
+                                    HStack(spacing: 6) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("检查中…")
+                                    }
+                                } else {
+                                    Text("检查内核")
+                                }
+                            }
+                            .primaryGlassButton()
+                            .disabled(busy)
+                        }
+                    }
+                }
+
+                Rectangle()
+                    .fill(EgressTheme.divider)
+                    .frame(height: 1)
+
+                settingRow("内核通道") {
+                    EgressMenuPicker(
+                        title: "内核通道",
+                        selection: Binding(
+                            get: { appState.coreUpdateChannel.rawValue },
+                            set: { raw in
+                                if let ch = CoreUpdateChannel(rawValue: raw) {
+                                    appState.coreUpdateChannel = ch
+                                }
+                            }
+                        ),
+                        options: CoreUpdateChannel.allCases.map {
+                            EgressPickerOption($0.title, value: $0.rawValue)
+                        }
+                    )
+                    .frame(width: 170)
+                    .disabled(busy)
+                }
+
+                if let avail = coreUpd.available {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("Mihomo \(avail.mihomoVersion)")
+                                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(EgressTheme.primaryText)
+                            if avail.assetSizeBytes > 0 {
+                                Text(ByteCountFormatter.string(fromByteCount: avail.assetSizeBytes, countStyle: .file))
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(EgressTheme.secondaryText)
+                            }
+                            StatusPill(
+                                label: "Ed25519 免密签名",
+                                symbol: "checkmark.shield.fill",
+                                tone: EgressTheme.teal
+                            )
+                            Spacer(minLength: 4)
+                        }
+
+                        if coreUpd.upgrading {
+                            HStack(spacing: 10) {
+                                ProgressView(value: coreUpd.progress ?? 0)
+                                    .progressViewStyle(.linear)
+                                    .tint(EgressTheme.accent)
+                                Text(coreUpd.stageMessage ?? "\(Int(((coreUpd.progress ?? 0) * 100).rounded()))%")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(EgressTheme.secondaryText)
+                                    .lineLimit(1)
+                                if (coreUpd.progress ?? 0) < 0.99 {
+                                    Button("取消") {
+                                        appState.cancelCoreUpdateDownload()
+                                    }
+                                    .secondaryGlassButton(destructive: true)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button(coreUpd.upgrading ? "正在热更…" : (appState.status.privileged ? "免密热更内核" : "热更内核")) {
+                                appState.applyAvailableCoreUpdate()
+                            }
+                            .primaryGlassButton()
+                            .disabled(busy || !appState.connected)
+
+                            Button("发布页") {
+                                NSWorkspace.shared.open(avail.htmlUrl)
+                            }
+                            .secondaryGlassButton()
+
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .padding(12)
+                    .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(EgressTheme.border, lineWidth: 1)
+                    }
+                } else if coreUpd.rollingBack, let msg = coreUpd.stageMessage {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(msg)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(EgressTheme.bentoInsetSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if let err = coreUpd.error, !err.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+        }
     }
 
     private var softwareUpdateCard: some View {

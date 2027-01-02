@@ -178,14 +178,19 @@ func (h *handler) handleServiceScripts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 func (h *handler) handleServiceSelfUpgrade(w http.ResponseWriter, r *http.Request) {
+	if principalFromContext(r.Context()) != principalGUI {
+		writeError(w, http.StatusForbidden, "agent_forbidden", "AI Agent 不允许执行后台服务热升级")
+		return
+	}
 	if !h.deps.Privileged || h.deps.Mode != "service" {
 		writeError(w, http.StatusConflict, "service_not_active", "当前未运行在特权 Service Mode，无法执行免密自升级")
 		return
 	}
 	var req struct {
-		AppDaemonBin string `json:"appDaemonBin"`
-		AppSigPath   string `json:"appSigPath"`
-		AppCoreDir   string `json:"appCoreDir"`
+		AppDaemonBin  string `json:"appDaemonBin"`
+		AppSigPath    string `json:"appSigPath"`
+		AppCoreDir    string `json:"appCoreDir"`
+		AllowRollback bool   `json:"allowRollback,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -204,7 +209,7 @@ func (h *handler) handleServiceSelfUpgrade(w http.ResponseWriter, r *http.Reques
 	if trimmedCore := strings.TrimSpace(req.AppCoreDir); trimmedCore != "" {
 		geoCandidate = filepath.Join(trimmedCore, "geoip.metadb")
 	}
-	installedBuild, err := authorize.VerifyAndInstall(authorize.VerifyOptions{
+	verifyOpts := authorize.VerifyOptions{
 		TrustedKeysPath:    service.TrustedKeysPath,
 		CandidateBinPath:   req.AppDaemonBin,
 		SigText:            string(sigBytes),
@@ -214,7 +219,13 @@ func (h *handler) handleServiceSelfUpgrade(w http.ResponseWriter, r *http.Reques
 		TargetGeoIPPath:    filepath.Join(service.InstalledCoreDir, "geoip.metadb"),
 		ValidateGeoIPFn:    core.ValidateGeoIPDatabase,
 		RequireRoot:        true,
-	})
+		AllowRollback:      req.AllowRollback,
+	}
+	installer := authorize.VerifyAndInstall
+	if h.deps.SelfUpgradeInstall != nil {
+		installer = h.deps.SelfUpgradeInstall
+	}
+	installedBuild, err := installer(verifyOpts)
 	if err != nil {
 		switch {
 		case errors.Is(err, authorize.ErrTrustNotEnrolled):
@@ -235,6 +246,10 @@ func (h *handler) handleServiceSelfUpgrade(w http.ResponseWriter, r *http.Reques
 		flusher.Flush()
 	}
 
+	if h.deps.SelfUpgradeRestart != nil {
+		h.deps.SelfUpgradeRestart()
+		return
+	}
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		cmd := exec.Command("/bin/launchctl", "kickstart", "-k", "system/"+service.Label)

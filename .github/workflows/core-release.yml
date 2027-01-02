@@ -1,0 +1,207 @@
+name: Build & Publish Standalone Mihomo Core
+
+on:
+  schedule:
+    - cron: "25 */12 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Core channel(s) to check and publish"
+        type: choice
+        default: both
+        options:
+          - both
+          - stable
+          - alpha
+      mihomo_ref:
+        description: "Optional upstream MetaCubeX/mihomo tag or commit SHA override (single channel)"
+        type: string
+        required: false
+        default: ""
+      force:
+        description: "Rebuild and republish even when upstream Mihomo version has not changed"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: core-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.resolve.outputs.targets }}
+      has_targets: ${{ steps.resolve.outputs.has_targets }}
+    steps:
+      - name: Resolve upstream MetaCubeX/mihomo versions
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel || 'both' }}
+          INPUT_REF: ${{ github.event.inputs.mihomo_ref || '' }}
+          INPUT_FORCE: ${{ github.event.inputs.force || 'false' }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          import urllib.error
+
+          token = os.environ.get("GH_TOKEN", "").strip()
+          repo = os.environ["REPO"]
+          req_channel = os.environ.get("INPUT_CHANNEL", "both").strip() or "both"
+          manual_ref = os.environ.get("INPUT_REF", "").strip()
+          force = os.environ.get("INPUT_FORCE", "false").lower() == "true"
+
+          def fetch_json(url, use_auth=True):
+              headers = {"User-Agent": "Egresscope-Core-Release-CI"}
+              if use_auth and token:
+                  headers["Authorization"] = f"Bearer {token}"
+                  headers["Accept"] = "application/vnd.github+json"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def current_published_version(channel):
+              url = f"https://github.com/{repo}/releases/download/core-channel-{channel}/core-manifest.json"
+              try:
+                  data = fetch_json(url, use_auth=False)
+                  return (data.get("mihomoVersion") or "").strip(), (data.get("mihomoRef") or "").strip()
+              except Exception:
+                  return "", ""
+
+          channels = ["stable", "alpha"] if req_channel == "both" else [req_channel]
+          targets = []
+
+          for ch in channels:
+              if ch == "stable":
+                  if manual_ref and len(channels) == 1:
+                      ref = manual_ref
+                      label = manual_ref
+                  else:
+                      rel = fetch_json("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
+                      ref = (rel.get("tag_name") or "").strip()
+                      label = ref
+              else:
+                  if manual_ref and len(channels) == 1:
+                      ref = manual_ref
+                      label = f"alpha-{manual_ref[:7]}" if not manual_ref.startswith("alpha") else manual_ref
+                  else:
+                      br = fetch_json("https://api.github.com/repos/MetaCubeX/mihomo/branches/Alpha")
+                      ref = (br.get("commit", {}).get("sha") or "").strip()
+                      label = f"alpha-{ref[:7]}" if ref else ""
+
+              if not ref or not label:
+                  print(f"::warning::Failed to resolve upstream MetaCubeX/mihomo for channel={ch}")
+                  continue
+
+              pub_ver, pub_ref = current_published_version(ch)
+              print(f"Channel {ch}: upstream={label} ({ref}), published={pub_ver} ({pub_ref}), force={force}")
+              if force or pub_ver != label or (ch == "alpha" and pub_ref != ref):
+                  targets.append({
+                      "channel": ch,
+                      "mihomo_ref": ref,
+                      "mihomo_label": label,
+                  })
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"targets={json.dumps(targets)}\n")
+              f.write(f"has_targets={'true' if targets else 'false'}\n")
+          print("Selected build targets:", json.dumps(targets))
+          PY
+
+  publish-core:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.has_targets == 'true'
+    runs-on: macos-26-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.check-upstream.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25"
+          cache-dependency-path: clients/macos/daemon/go.sum
+
+      - name: Verify Ed25519 signing key is configured
+        env:
+          EGRESSCOPE_SIGNING_KEY: ${{ secrets.EGRESSCOPE_SIGNING_KEY }}
+        run: |
+          if [[ -z "${EGRESSCOPE_SIGNING_KEY}" ]]; then
+            echo "ERROR: secrets.EGRESSCOPE_SIGNING_KEY is not configured; refusing to publish untrusted core." >&2
+            exit 1
+          fi
+
+      - name: Build, test & Ed25519-sign standalone macOS core (${{ matrix.channel }} / ${{ matrix.mihomo_label }})
+        working-directory: clients/macos
+        env:
+          EGRESSCOPE_SIGNING_KEY: ${{ secrets.EGRESSCOPE_SIGNING_KEY }}
+          CORE_CHANNEL: ${{ matrix.channel }}
+          MIHOMO_REF: ${{ matrix.mihomo_ref }}
+          MIHOMO_VERSION_LABEL: ${{ matrix.mihomo_label }}
+          TARGET_ARCH: both
+          RELEASE_REPO: ${{ github.repository }}
+        run: ./scripts/package-core.sh
+
+      - name: Publish rolling core release (${{ matrix.channel }}) without moving Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          CORE_CHANNEL: ${{ matrix.channel }}
+          MIHOMO_LABEL: ${{ matrix.mihomo_label }}
+          MIHOMO_REF: ${{ matrix.mihomo_ref }}
+        run: |
+          set -euo pipefail
+          TAG="core-channel-${CORE_CHANNEL}"
+          OUT_DIR="clients/macos/dist/core-${CORE_CHANNEL}"
+          if [[ "${CORE_CHANNEL}" == "alpha" ]]; then
+            TITLE="Egresscope Mihomo Core · Alpha (${MIHOMO_LABEL})"
+            EXTRA_CREATE_FLAGS=(--prerelease)
+          else
+            TITLE="Egresscope Mihomo Core · Stable (${MIHOMO_LABEL})"
+            EXTRA_CREATE_FLAGS=()
+          fi
+
+          NOTES="$(cat <<EOF
+          Standalone Ed25519-signed Egresscope core package (\`egresscoped\`) built against upstream **MetaCubeX/mihomo \`${MIHOMO_LABEL}\`** (\`${MIHOMO_REF}\`).
+
+          - Preserves 100% of Egresscope Smart Bandit routing, built-in Tailscale \`tsnet\` coexistence, LAN Gateway mode, and \`/trace\` dry-run diagnostics.
+          - Consumed automatically by Egresscope macOS App (**Settings -> Mihomo 内核**) for passwordless hot-upgrades.
+          - Does **not** replace the repository's \`Latest\` full App release pointer.
+          EOF
+          )"
+
+          if gh release view "${TAG}" -R "${GH_REPO}" >/dev/null 2>&1; then
+            # Clean up superseded core tarballs before uploading the new version.
+            NEW_NAMES="$(cd "${OUT_DIR}" && ls -1 Egresscope-Core-*.tar.gz)"
+            EXISTING_ASSETS="$(gh release view "${TAG}" -R "${GH_REPO}" --json assets --jq '.assets[].name')"
+            while IFS= read -r asset; do
+              [[ -z "${asset}" ]] && continue
+              if [[ "${asset}" == Egresscope-Core-*.tar.gz ]] && ! grep -Fxq "${asset}" <<< "${NEW_NAMES}"; then
+                gh release delete-asset "${TAG}" "${asset}" -R "${GH_REPO}" --yes || true
+              fi
+            done <<< "${EXISTING_ASSETS}"
+
+            gh release upload "${TAG}" "${OUT_DIR}"/* -R "${GH_REPO}" --clobber
+            gh release edit "${TAG}" -R "${GH_REPO}" \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              --latest=false
+          else
+            gh release create "${TAG}" "${OUT_DIR}"/* \
+              -R "${GH_REPO}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              --latest=false \
+              "${EXTRA_CREATE_FLAGS[@]}"
+          fi

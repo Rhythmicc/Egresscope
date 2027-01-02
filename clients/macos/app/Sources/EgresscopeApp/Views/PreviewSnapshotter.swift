@@ -377,19 +377,76 @@ enum PreviewSnapshotter {
             to: "\(outputDir)/settings-unfocused-dark.png"
         )
 
+        // Settings Mihomo Core Hot-Upgrade card preview (Light & Dark, scrolled tall canvas)
+        let coreUpdState = makeActiveDemoState()
+        coreUpdState.selectedTab = .settings
+        coreUpdState.status.daemonVersion = "0.2.3-179890500"
+        coreUpdState.status.coreVersion = "v1.19.36"
+        coreUpdState.serviceBinaryMismatch = true
+        coreUpdState.coreUpdateState = CoreUpdateState(
+            checking: false,
+            checkedOnce: true,
+            upToDate: false,
+            available: CoreUpdateInfo(
+                channel: .stable,
+                mihomoVersion: "v1.19.36",
+                daemonVersion: "0.2.3-179890500",
+                buildNumber: 179890500,
+                publishedAt: "2027-01-02T16:00:00Z",
+                htmlUrl: CoreUpdateChannel.stable.releasePageURL,
+                assetName: "Egresscope-Core-v1.19.36-macos-arm64.tar.gz",
+                downloadUrl: CoreUpdateChannel.stable.manifestCDNURL,
+                assetSizeBytes: 18_450_000,
+                expectedArchiveSha256: String(repeating: "a", count: 64),
+                expectedBinarySig: nil
+            )
+        )
+        capture(
+            SettingsView().environmentObject(coreUpdState).environmentObject(coreUpdState.telemetry)
+                .frame(width: 860, height: 1800)
+                .background(Color(nsColor: .windowBackgroundColor)),
+            size: CGSize(width: 860, height: 1800),
+            dark: false,
+            reduceTransparency: false,
+            to: "\(outputDir)/settings-core-upgrade-light.png"
+        )
+        capture(
+            SettingsView().environmentObject(coreUpdState).environmentObject(coreUpdState.telemetry)
+                .frame(width: 860, height: 1800)
+                .background(Color(nsColor: .windowBackgroundColor)),
+            size: CGSize(width: 860, height: 1800),
+            dark: true,
+            reduceTransparency: false,
+            to: "\(outputDir)/settings-core-upgrade-dark.png"
+        )
+
         capture(
             MenuBarView().environmentObject(activeState).environmentObject(activeState.telemetry),
-            size: CGSize(width: 340, height: 420),
+            size: CGSize(width: 352, height: 610),
             dark: false,
             reduceTransparency: false,
             to: "\(outputDir)/menubar-light.png"
         )
         capture(
             MenuBarView().environmentObject(activeState).environmentObject(activeState.telemetry),
-            size: CGSize(width: 340, height: 420),
+            size: CGSize(width: 352, height: 610),
             dark: true,
             reduceTransparency: false,
             to: "\(outputDir)/menubar-dark.png"
+        )
+        capture(
+            MenuBarStripShowcaseView(dark: false),
+            size: CGSize(width: 570, height: 124),
+            dark: false,
+            reduceTransparency: false,
+            to: "\(outputDir)/menubar-strip-light.png"
+        )
+        capture(
+            MenuBarStripShowcaseView(dark: true),
+            size: CGSize(width: 570, height: 124),
+            dark: true,
+            reduceTransparency: false,
+            to: "\(outputDir)/menubar-strip-dark.png"
         )
     }
 
@@ -788,5 +845,83 @@ enum PreviewSnapshotter {
         }
         """
         return try! JSONDecoder().decode(ProxyConnection.self, from: Data(json.utf8))
+    }
+}
+
+private struct MenuBarStripShowcaseView: View {
+    let dark: Bool
+
+    private struct SampleSlot: Identifiable {
+        let id: String
+        let title: String
+        let style: MenuBarDisplayStyle
+        let state: MenuBarVisualState
+        let up: Int64
+        let down: Int64
+        let flag: String?
+    }
+
+    private let slots: [SampleSlot] = [
+        SampleSlot(id: "s1", title: "图标 + 网速（默认）", style: .iconAndSpeed, state: .tunProxy(gateway: false), up: 128_400, down: 4_820_000, flag: nil),
+        SampleSlot(id: "s2", title: "图标 + 国旗 + 网速", style: .iconFlagAndSpeed, state: .tunProxy(gateway: true), up: 24_600, down: 18_400_000, flag: "🇺🇸"),
+        SampleSlot(id: "s3", title: "仅图标 · 网关", style: .iconOnly, state: .tunProxy(gateway: true), up: 0, down: 0, flag: nil),
+        SampleSlot(id: "s4", title: "独立 Tailscale", style: .iconAndSpeed, state: .tailscaleOnly, up: 4_200, down: 61_500, flag: nil),
+        SampleSlot(id: "s5", title: "已停止", style: .iconAndSpeed, state: .disconnected, up: 0, down: 0, flag: nil),
+    ]
+
+    var body: some View {
+        let barBg = dark
+            ? Color(nsColor: NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 0.96))
+            : Color(nsColor: NSColor(srgbRed: 0.92, green: 0.93, blue: 0.95, alpha: 0.96))
+        let pillBg = dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+        let fg = dark ? Color.white : Color.black
+
+        VStack(alignment: .leading, spacing: 12) {
+            Text(dark ? "macOS 顶部菜单栏效果预览 · 深色模式" : "macOS 顶部菜单栏效果预览 · 浅色模式")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(EgressTheme.secondaryText)
+
+            HStack(spacing: 10) {
+                ForEach(slots) { slot in
+                    let img = MenuBarStatusRenderer.renderImage(
+                        style: slot.style,
+                        visualState: slot.state,
+                        upBytesPerSec: slot.up,
+                        downBytesPerSec: slot.down,
+                        flagBadge: slot.flag
+                    )
+                    VStack(spacing: 6) {
+                        HStack(spacing: 0) {
+                            if img.isTemplate {
+                                Image(nsImage: img)
+                                    .renderingMode(.template)
+                                    .foregroundStyle(fg)
+                            } else {
+                                Image(nsImage: img)
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(pillBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                        Text(slot.title)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(EgressTheme.secondaryText)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(barBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(EgressTheme.border, lineWidth: 1)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(EgressTheme.canvas)
     }
 }

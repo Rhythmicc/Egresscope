@@ -42,9 +42,10 @@ if [[ -f "${REPO_VERSION_FILE}" ]]; then
   DEFAULT_APP_VERSION="$(tr -d '[:space:]' < "${REPO_VERSION_FILE}")"
 fi
 APP_VERSION="${APP_VERSION:-${DEFAULT_APP_VERSION}}"
-APP_BUILD="${APP_BUILD:-18}"
+APP_BUILD="${APP_BUILD:-$(($(date -u +%s) / 10))}"
+MIHOMO_VERSION="${MIHOMO_VERSION:-$(cd "${ROOT_DIR}/daemon" && go list -m -f '{{.Version}}' github.com/metacubex/mihomo)}"
 
-DAEMON_LDFLAGS="-s -w -X github.com/Rhythmicc/Egresscope/clients/core/service.DaemonVersion=${APP_VERSION}-${APP_BUILD} -X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/tailscale/version.shortStamp=1.102.3 -X github.com/metacubex/tailscale/version.longStamp=1.102.3-tff0ecd818 -X github.com/metacubex/tailscale/version.gitCommitStamp=ff0ecd818181"
+DAEMON_LDFLAGS="-s -w -X github.com/Rhythmicc/Egresscope/clients/core/service.DaemonVersion=${APP_VERSION}-${APP_BUILD} -X github.com/metacubex/mihomo/constant.Version=${MIHOMO_VERSION} -X github.com/metacubex/tailscale/version.shortStamp=1.102.3 -X github.com/metacubex/tailscale/version.longStamp=1.102.3-tff0ecd818 -X github.com/metacubex/tailscale/version.gitCommitStamp=ff0ecd818181"
 
 build_daemon_slice() {
   local goarch="$1"
@@ -119,6 +120,14 @@ install -m 0755 "${BUILD_DIR}/egresscoped" "${APP_BUNDLE}/Contents/MacOS/egressc
 install -m 0644 "${CORE_DIR}/geoip.metadb" "${APP_BUNDLE}/Contents/Resources/core/geoip.metadb"
 install -m 0644 "${BUILD_DIR}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 install -m 0644 "${BUILD_DIR}/AppIcon.png" "${APP_BUNDLE}/Contents/Resources/AppIcon.png"
+
+cat > "${APP_BUNDLE}/Contents/Resources/core-info.json" <<COREINFO
+{
+  "mihomoVersion": "${MIHOMO_VERSION}",
+  "daemonVersion": "${APP_VERSION}-${APP_BUILD}",
+  "buildNumber": ${APP_BUILD}
+}
+COREINFO
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
